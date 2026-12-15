@@ -41,7 +41,7 @@ jobs:
 
       # Gradle 8.8 runs on Java 17-21; the on-device build uses JDK 21.
       - name: Set up JDK 21
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"

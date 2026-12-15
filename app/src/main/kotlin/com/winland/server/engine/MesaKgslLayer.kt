@@ -38,11 +38,11 @@ class MesaKgslLayer(private val context: Context) {
         /** Portal's `mesa-26.3.0-devel-portal-20261126` release asset. */
         const val LAYER_VERSION = "26.3.0-20261126"
         const val LAYER_URL =
-            "https://github.com/Retrorerr/Portal/releases/download/mesa-26.3.0-devel-portal-20261126/" +
+            "https://github.com/eirkkk/Winalnd/releases/download/mesa-layer-26.3.0-winland1/" +
                 "mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz"
         const val LAYER_COMPRESSED_BYTES = 11_650_676L
         const val LAYER_SHA256 =
-            "72d92dc4030ce19900b4bbc1114ba1b7466743361d3722288e57acbdc34e33a7"
+            "b367b87b4b62dbf9dcd5c8ca8c42d4d93a9181fc13bd018668889b9987931df9"
 
         private const val LAYER_DIR = "mesa-kgsl-layer"
         private const val TURNIP_DIR = "portal-turnip"

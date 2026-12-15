@@ -304,7 +304,7 @@ chmod 0644 "/home/$DESKTOP_USER/.config/kscreenlockerrc"
 # A stock Debian trixie rootfs has no kgsl winsys, so keep the rootfs fallback
 # in sync with the Kotlin/Rust pin. The app normally binds its verified layer;
 # this only repairs a rootfs that lost it.
-PORTAL_MESA_URL="https://github.com/Retrorerr/Portal/releases/download/mesa-26.3.0-devel-portal-20261126/mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz"
+PORTAL_MESA_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-layer-26.3.0-winland1/mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz"
 PORTAL_MESA_TAR=/tmp/portal-mesa.tar.gz
 if [ ! -f /usr/lib/aarch64-linux-gnu/libgallium-26.3.0-devel.so ] || \
    [ ! -f /usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so ]; then

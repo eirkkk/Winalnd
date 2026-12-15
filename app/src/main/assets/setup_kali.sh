@@ -73,8 +73,8 @@ install_with_retry \
 # client falls back to llvmpipe. The tarball is pinned by SHA-256; a mismatch
 # aborts the overlay instead of breaking a working guest.
 # ---------------------------------------------------------------------------
-MESA_URL="https://github.com/Retrorerr/Portal/releases/download/mesa-26.3.0-devel-portal-20261126/mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz"
-MESA_SHA="72d92dc4030ce19900b4bbc1114ba1b7466743361d3722288e57acbdc34e33a7"
+MESA_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-layer-26.3.0-winland1/mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz"
+MESA_SHA="b367b87b4b62dbf9dcd5c8ca8c42d4d93a9181fc13bd018668889b9987931df9"
 MESA_TAR="/tmp/anland-mesa.tar.gz"
 
 install_mesa_deps() {
@@ -118,8 +118,8 @@ install_mesa_263() {
 
 install_va_layer() {
     # termux-va: VA-API bridge to MediaCodec (H.264/HEVC/AV1).
-    VA_URL="https://github.com/Retrorerr/Portal/releases/download/va-layer-r1-20261127b/termuxva_drv_video.so"
-    VA_SHA="fe208899b64dd04db54a4f395201360c46d06ead0e8da24f08e8f30c5d9fcbee"
+    VA_URL="https://github.com/eirkkk/Winalnd/releases/download/va-layer-r1-winland1/termuxva_drv_video.so"
+    VA_SHA="99772d5562e3341b18ec6715f3b84a17e5534c142eabbe31e95872e547263eb1"
     VA_DIR=/usr/local/lib/winland-va
     mkdir -p "$VA_DIR"
     [ -s "$VA_DIR/termuxva_drv_video.so" ] && return 0

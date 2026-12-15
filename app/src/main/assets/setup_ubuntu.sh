@@ -132,12 +132,12 @@ install_kde_plasma_anland() {
 
     echo "INFO: Installing Anland Xwayland..."
     curl -fL -o /tmp/xwayland_24.1.10-92_arm64.deb \
-        https://github.com/lfdevs/anland-termux/releases/download/5.13.4/xwayland_24.1.10-92_arm64.deb
+        https://github.com/eirkkk/Winalnd/releases/download/ubuntu-anland-5.13.4-winland1/xwayland_24.1.10-92_arm64.deb
     dpkg -i /tmp/xwayland_24.1.10-92_arm64.deb || apt-get -yq -f install
 
     echo "INFO: Installing Anland KWin..."
     curl -fL -o /tmp/kwin_anland.zip \
-        https://github.com/lfdevs/anland-termux/releases/download/5.13.4/kwin_anland-5.13-4_6.6.6-0ubuntu91.zip
+        https://github.com/eirkkk/Winalnd/releases/download/ubuntu-anland-5.13.4-winland1/kwin_anland-5.13-4_6.6.6-0ubuntu91.zip
     rm -rf /tmp/kwin_anland && mkdir -p /tmp/kwin_anland
     (cd /tmp/kwin_anland && unzip -o /tmp/kwin_anland.zip)
     # Install the whole .deb set in one transaction. Installing them one by
@@ -171,7 +171,7 @@ echo "INFO: Installing GPU drivers (Anland Mesa for Ubuntu resolute)..."
 # Portal's pinned 26.3 KGSL layer. The old lfdevs resolute asset is gone;
 # Portal's 20261126 release ships the matching Debian trixie arm64 tree and
 # is the same build the app binds for the session.
-GPU_URL="https://github.com/Retrorerr/Portal/releases/download/mesa-26.3.0-devel-portal-20261126/mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz"
+GPU_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-layer-26.3.0-winland1/mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz"
 GPU_TAR="/tmp/anland-mesa.tar.gz"
 # Do not trust DESKTOP_READY here: a previous run could have marked the
 # desktop ready while the Anland Mesa tarball was never applied. KWin then
@@ -237,7 +237,7 @@ done
 # anland-termux release; package sources are tracked in
 # native/anland/images/packages.json.
 # ---------------------------------------------------------------------------
-ANLAND_RELEASE_BASE="https://github.com/lfdevs/anland-termux/releases/download/5.13.4"
+ANLAND_RELEASE_BASE="https://github.com/eirkkk/Winalnd/releases/download/ubuntu-anland-5.13.4-winland1"
 ANLAND_XWAYLAND_URL="$ANLAND_RELEASE_BASE/xwayland_24.1.10-92_arm64.deb"
 ANLAND_KWIN_URL="$ANLAND_RELEASE_BASE/kwin_anland-5.13-4_6.6.6-0ubuntu91.zip"
 ANLAND_WESTON_URL="$ANLAND_RELEASE_BASE/weston_anland-5.13-ubuntu-14.0.2-92.zip"

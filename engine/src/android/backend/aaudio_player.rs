@@ -82,14 +82,16 @@ mod aaudio {
         pub set_sharing_mode: unsafe extern "C" fn(*mut Builder, i32),
         pub set_sample_rate: unsafe extern "C" fn(*mut Builder, i32),
         pub set_channel_count: unsafe extern "C" fn(*mut Builder, i32),
-        pub set_usage: unsafe extern "C" fn(*mut Builder, i32),
-        pub set_content_type: unsafe extern "C" fn(*mut Builder, i32),
-        pub set_session_id: unsafe extern "C" fn(*mut Builder, i32),
+        // Optional below API 27/28: absent on Android 8's libaaudio, where
+        // playback must work with the builder defaults instead.
+        pub set_usage: Option<unsafe extern "C" fn(*mut Builder, i32)>,
+        pub set_content_type: Option<unsafe extern "C" fn(*mut Builder, i32)>,
+        pub set_session_id: Option<unsafe extern "C" fn(*mut Builder, i32)>,
         pub set_error_callback: unsafe extern "C" fn(*mut Builder, ErrorCallback, *mut c_void),
         pub open_stream: unsafe extern "C" fn(*mut Builder, *mut *mut Stream) -> Res,
         pub sample_rate: unsafe extern "C" fn(*mut Stream) -> i32,
         pub channel_count: unsafe extern "C" fn(*mut Stream) -> i32,
-        pub session_id: unsafe extern "C" fn(*mut Stream) -> i32,
+        pub session_id: Option<unsafe extern "C" fn(*mut Stream) -> i32>,
         pub frames_per_burst: unsafe extern "C" fn(*mut Stream) -> i32,
         pub buffer_capacity: unsafe extern "C" fn(*mut Stream) -> i32,
         pub buffer_size: unsafe extern "C" fn(*mut Stream) -> i32,
@@ -131,14 +133,14 @@ mod aaudio {
                     set_sharing_mode: sym(&lib, b"AAudioStreamBuilder_setSharingMode\0")?,
                     set_sample_rate: sym(&lib, b"AAudioStreamBuilder_setSampleRate\0")?,
                     set_channel_count: sym(&lib, b"AAudioStreamBuilder_setChannelCount\0")?,
-                    set_usage: sym(&lib, b"AAudioStreamBuilder_setUsage\0")?,
-                    set_content_type: sym(&lib, b"AAudioStreamBuilder_setContentType\0")?,
-                    set_session_id: sym(&lib, b"AAudioStreamBuilder_setSessionId\0")?,
+                    set_usage: sym(&lib, b"AAudioStreamBuilder_setUsage\0").ok(),
+                    set_content_type: sym(&lib, b"AAudioStreamBuilder_setContentType\0").ok(),
+                    set_session_id: sym(&lib, b"AAudioStreamBuilder_setSessionId\0").ok(),
                     set_error_callback: sym(&lib, b"AAudioStreamBuilder_setErrorCallback\0")?,
                     open_stream: sym(&lib, b"AAudioStreamBuilder_openStream\0")?,
                     sample_rate: sym(&lib, b"AAudioStream_getSampleRate\0")?,
                     channel_count: sym(&lib, b"AAudioStream_getChannelCount\0")?,
-                    session_id: sym(&lib, b"AAudioStream_getSessionId\0")?,
+                    session_id: sym(&lib, b"AAudioStream_getSessionId\0").ok(),
                     frames_per_burst: sym(&lib, b"AAudioStream_getFramesPerBurst\0")?,
                     buffer_capacity: sym(&lib, b"AAudioStream_getBufferCapacityInFrames\0")?,
                     buffer_size: sym(&lib, b"AAudioStream_getBufferSizeInFrames\0")?,
@@ -209,8 +211,12 @@ impl Player {
 
             (api.set_direction)(builder, aaudio::DIRECTION_OUTPUT);
             (api.set_format)(builder, aaudio::FORMAT_PCM_FLOAT);
-            (api.set_usage)(builder, aaudio::USAGE_MEDIA);
-            (api.set_content_type)(builder, aaudio::CONTENT_TYPE_MUSIC);
+            if let Some(set_usage) = api.set_usage {
+                (set_usage)(builder, aaudio::USAGE_MEDIA);
+            }
+            if let Some(set_content_type) = api.set_content_type {
+                (set_content_type)(builder, aaudio::CONTENT_TYPE_MUSIC);
+            }
             (api.set_sharing_mode)(builder, aaudio::SHARING_MODE_SHARED);
             (api.set_sample_rate)(builder, rate as i32);
             (api.set_channel_count)(builder, channels as i32);
@@ -223,7 +229,9 @@ impl Player {
                 // mixer has them.
                 Output::Media => {
                     (api.set_performance_mode)(builder, aaudio::PERFORMANCE_MODE_POWER_SAVING);
-                    (api.set_session_id)(builder, aaudio::SESSION_ID_ALLOCATE);
+                    if let Some(set_session_id) = api.set_session_id {
+                        (set_session_id)(builder, aaudio::SESSION_ID_ALLOCATE);
+                    }
                 }
                 Output::LowLatency => {
                     (api.set_performance_mode)(builder, aaudio::PERFORMANCE_MODE_LOW_LATENCY);
@@ -292,7 +300,10 @@ impl Player {
     /// The stream's audio session, or 0 when it has none.
     fn session(&self) -> i32 {
         // SAFETY: the stream is open.
-        unsafe { (self.api.session_id)(self.stream) }.max(0)
+        match self.api.session_id {
+            Some(session_id) => unsafe { (session_id)(self.stream) }.max(0),
+            None => 0,
+        }
     }
 
     /// Start playing, with the buffer primed with silence up to where it

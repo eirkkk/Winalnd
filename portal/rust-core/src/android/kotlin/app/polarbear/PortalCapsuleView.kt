@@ -1,0 +1,316 @@
+package app.polarbear
+
+import android.annotation.SuppressLint
+import android.os.Build
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.PointerIcon
+import android.view.VelocityTracker
+import android.view.View
+import android.view.ViewConfiguration
+import android.widget.FrameLayout
+import androidx.annotation.RequiresApi
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.*
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.AndroidUiDispatcher
+import androidx.compose.ui.platform.ComposeView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import kotlinx.coroutines.*
+
+internal enum class UtilityPage {
+    Dock, Menu, Keyboard, Gaming, Settings;
+
+    val isSettings get() = this == Gaming || this == Settings
+}
+
+/** The host is transparent outside its actual controls; guest touches pass through. */
+@SuppressLint("ViewConstructor")
+internal class PortalCapsuleView(
+    private val host: PortalActivity,
+    private val onPositionChanged: (Float, Float) -> Unit,
+    private val onSizeChanged: () -> Unit,
+    private val onOpen: (String?) -> Unit,
+    private val onEditController: () -> Unit,
+    private val onToggleController: () -> Unit,
+) : FrameLayout(host) {
+    private val density get() = resources.displayMetrics.density
+    private val slop get() = ViewConfiguration.get(context).scaledTouchSlop
+    private var scope = CoroutineScope(AndroidUiDispatcher.Main + SupervisorJob())
+    private val anchor = Animatable(Offset.Zero, Offset.VectorConverter)
+    private var settle: Job? = null
+    private var tracker: VelocityTracker? = null
+    private var down = Offset.Zero
+    private var dragStart = Offset.Zero
+    private var chord = false
+    private var dragEligible = false
+    private var touchOwned = false
+    private var settledPage: UtilityPage? = null
+    private val inputOwner = Any()
+    private var presentationId by mutableIntStateOf(0)
+    private var pendingAction: (() -> Unit)? = null
+    private var dragPoint by mutableStateOf(Offset.Zero)
+    private var freeMotion by mutableStateOf(false)
+    private val actionBounds = mutableMapOf<String, android.graphics.RectF>()
+    private var ready by mutableStateOf(false)
+    private var page by mutableStateOf(UtilityPage.Dock)
+    private var area by mutableStateOf(UtilityMenuGeometry.Area(0f,0f,0f,0f))
+    private var dockRight by mutableStateOf(true)
+    var dragging by mutableStateOf(false); private set
+    private var highRefresh: Boolean? = null
+    private var hubBounds = android.graphics.RectF()
+    private var keyboardBounds = android.graphics.RectF()
+    private var keyboardMinimized by mutableStateOf(false)
+    // Opened in place of Android's keyboard, so it also leaves with the text focus.
+    private var keyboardForText = false
+    // The user minimised that keyboard: it returns as the chip until they tap it or close it.
+    private var textKeyboardTucked = false
+    private val composition = ComposeView(context).apply {
+        setContent { app.polarbear.setup.PortalTheme {
+            app.polarbear.setup.components.PortalUiDensity {
+            UtilityRoundtable(host, ready, page, presentationId, { if (dragging) dragPoint else anchor.value }, area,
+                dockRight, { dragging }, directPosition = { freeMotion },
+                onHub = { if (page == UtilityPage.Dock) reveal() else dismiss() },
+                onAction = { action -> when (action) {
+                    "settings" -> changePage(UtilityPage.Settings)
+                    "keyboard" -> changePage(UtilityPage.Keyboard)
+                    "controller" -> onToggleController()
+                    "game" -> changePage(UtilityPage.Gaming)
+                    "files", "apps", "report" -> handoff { onOpen(action) }
+                    else -> handoff { onOpen(null) }
+                } },
+                onBack = { changePage(UtilityPage.Menu) }, onOutside = { dismiss() },
+                onAnimating = { if (isAttachedToWindow) updateFrameRate(it || SessionControls.isUtilityVisible()) },
+                onHubBounds = { hubBounds = it }, onActionBounds = { id, rect -> actionBounds[id] = rect },
+                onKeyboardBounds = { keyboardBounds = it },
+                onEditController = { handoff(onEditController) },
+                keyboardMinimized = keyboardMinimized,
+                onKeyboardMinimized = { minimized ->
+                    keyboardMinimized = minimized
+                    if (keyboardForText) textKeyboardTucked = minimized
+                },
+                onClose = { textKeyboardTucked = false; pendingAction = null; requestPage(UtilityPage.Dock) },
+                onSettled = ::onPresentationSettled)
+        } } }
+    }
+    init {
+        clipChildren = false; clipToPadding = false
+        addView(composition, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets -> post { onSizeChanged() }; insets }
+    }
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!scope.isActive) scope = CoroutineScope(AndroidUiDispatcher.Main + SupervisorJob())
+        post { if (isAttachedToWindow) onSizeChanged() }
+    }
+    private fun updateArea() {
+        val insets = ViewCompat.getRootWindowInsets(this)
+        val bars = insets?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        val bottom = maxOf(bars?.bottom ?: 0, insets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0)
+        area = UtilityMenuGeometry.Area((bars?.left ?: 0).toFloat(), (bars?.top ?: 0).toFloat(),
+            (width - (bars?.right ?: 0)).toFloat(), (height-bottom).coerceAtLeast(bars?.top ?: 0).toFloat())
+    }
+    fun place(centerFraction: Float, topFraction: Float) {
+        if (width <= 0 || height <= 0 || dragging) return
+        updateArea()
+        freeMotion = false
+        dockRight = !centerFraction.isFinite() || centerFraction >= 0.5f
+        val y = if (topFraction.isFinite() && topFraction >= 0f) topFraction * height else area.top + area.height * 0.24f
+        val target = UtilityMenuGeometry.dock(area, dockRight, y, density, resources.configuration.fontScale)
+        settle?.cancel()
+        settle = scope.launch {
+            val destination = Offset(target.x,target.y)
+            if (!ready) { anchor.snapTo(destination); ready = true }
+            else anchor.animateTo(destination, spring(dampingRatio = 0.88f, stiffness = 230f))
+        }
+    }
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w,h,oldw,oldh)
+        if (dragging) { dragging = false; recycleTracker() }
+        updateArea(); onSizeChanged()
+    }
+    override fun onConfigurationChanged(configuration: android.content.res.Configuration) {
+        super.onConfigurationChanged(configuration)
+        updateArea()
+        if (!dragging) onSizeChanged()
+    }
+    private fun changePage(next: UtilityPage) {
+        if (next != UtilityPage.Dock && !SessionControls.acquireUtility(inputOwner)) return
+        pendingAction = null
+        freeMotion = false
+        requestPage(next)
+        if (next == UtilityPage.Menu || next == UtilityPage.Settings) composition.requestFocus() else composition.clearFocus()
+    }
+    private fun requestPage(next: UtilityPage) {
+        if (next != page) {
+            TouchControls.cancelInput()
+            SessionControls.setDesktopKeyboard(next == UtilityPage.Keyboard)
+            if (next != UtilityPage.Keyboard) { keyboardMinimized = false; keyboardForText = false }
+        }
+        presentationId++
+        settledPage = null
+        page = next
+    }
+    private fun onPresentationSettled(settled: UtilityPage, request: Int) {
+        // An old Dock completion can arrive after a new Menu request, even
+        // before Compose has observed that request. It owns no later input.
+        if (!isAttachedToWindow || request != presentationId || settled != page || dragging || freeMotion) return
+        settledPage = settled
+        if (settled == UtilityPage.Dock) {
+            val action = pendingAction.also { pendingAction = null }
+            try { action?.invoke() } finally { releaseInput() }
+        }
+    }
+    fun reveal() { changePage(UtilityPage.Menu) }
+    fun showGameOptions() { changePage(UtilityPage.Gaming) }
+    fun dismiss(): Boolean {
+        if (page == UtilityPage.Dock) return false
+        pendingAction = null
+        requestPage(if (page == UtilityPage.Keyboard && keyboardForText) UtilityPage.Dock
+            else if (page == UtilityPage.Keyboard || page.isSettings) UtilityPage.Menu else UtilityPage.Dock)
+        return true
+    }
+    /** A guest text field wants a keyboard and Portal's stands in for Android's. */
+    fun showTextKeyboard() {
+        if (page != UtilityPage.Dock || !ready || dragging || freeMotion) return
+        if (!SessionControls.acquireUtility(inputOwner, keyboard = true)) return
+        pendingAction = null
+        keyboardForText = true
+        keyboardMinimized = textKeyboardTucked
+        requestPage(UtilityPage.Keyboard)
+        composition.clearFocus()
+    }
+    /** That field lost focus, or a hardware keyboard took over. */
+    fun closeTextKeyboard() {
+        if (page != UtilityPage.Keyboard || !keyboardForText) return
+        pendingAction = null
+        requestPage(UtilityPage.Dock)
+    }
+    fun openVeil() { handoff { onOpen(null) } }
+    private fun handoff(action: () -> Unit) {
+        pendingAction = action
+        requestPage(UtilityPage.Dock)
+    }
+    private fun releaseInput() {
+        val released = SessionControls.releaseUtility(inputOwner)
+        composition.clearFocus()
+        if (released || !SessionControls.isUtilityVisible()) updateFrameRate(false)
+    }
+    private fun ownsPointerAt(x: Float, y: Float): Boolean =
+        if (page == UtilityPage.Keyboard) keyboardBounds.contains(x, y)
+        else SessionControls.isUtilityVisible() || hubBounds.contains(x, y)
+
+    @RequiresApi(Build.VERSION_CODES.N)
+    override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
+        if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) return super.onResolvePointerIcon(event, pointerIndex)
+        // This Compose host fills the screen. Let the desktop surface resolve
+        // the icon wherever the controls let pointer input through.
+        if (!ownsPointerAt(event.getX(pointerIndex), event.getY(pointerIndex))) return null
+        return super.onResolvePointerIcon(event, pointerIndex)
+            ?: PointerIcon.getSystemIcon(context, PointerIcon.TYPE_ARROW)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (page == UtilityPage.Keyboard && !keyboardBounds.contains(event.x,event.y)) return false
+        if (!SessionControls.isUtilityVisible() && !hubBounds.contains(event.x,event.y)) return false
+        return super.dispatchGenericMotionEvent(event)
+    }
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            touchOwned = ownsPointerAt(event.x, event.y)
+            if (!touchOwned) return false
+        }
+        if (!touchOwned) return false
+        val result = super.dispatchTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) touchOwned = false
+        return result || SessionControls.isUtilityVisible()
+    }
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                down = Offset(event.x,event.y); chord = false
+                dragEligible = page == UtilityPage.Dock && !SessionControls.isUtilityVisible() && hubBounds.contains(event.x,event.y)
+                dragStart = Offset(hubBounds.centerX(),hubBounds.centerY())
+                settle?.cancel()
+                recycleTracker()
+                if (dragEligible) tracker = VelocityTracker.obtain().also { it.addMovement(event) }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> { chord = true; return dragEligible }
+            MotionEvent.ACTION_MOVE -> {
+                tracker?.addMovement(event)
+                val delta = Offset(event.x,event.y)-down
+                if (dragEligible && !chord && delta.getDistance() > slop) {
+                    dragPoint = dragStart + delta
+                    freeMotion = true; dragging = true; page = UtilityPage.Dock; pendingAction = null
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (!dragging) recycleTracker()
+        }
+        return dragging || chord && dragEligible
+    }
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        tracker?.addMovement(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> if (dragging && !chord) {
+                val x = dragStart.x + event.x-down.x
+                val y = dragStart.y + event.y-down.y
+                dragPoint = Offset(x.coerceIn(area.left+24*density,(area.right-24*density).coerceAtLeast(area.left+24*density)),
+                    y.coerceIn(area.top+24*density,(area.bottom-24*density).coerceAtLeast(area.top+24*density)))
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> chord = true
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (dragging) {
+                    tracker?.computeCurrentVelocity(1000)
+                    val velocity = if (chord || event.actionMasked == MotionEvent.ACTION_CANCEL) Offset.Zero
+                        else Offset(tracker?.xVelocity ?: 0f, tracker?.yVelocity ?: 0f)
+                    val current = if (event.actionMasked == MotionEvent.ACTION_CANCEL || chord) dragStart else dragPoint
+                    val (target, right) = UtilityMenuGeometry.released(area,
+                        UtilityMenuGeometry.Point(current.x,current.y), UtilityMenuGeometry.Point(velocity.x,velocity.y),density,resources.configuration.fontScale)
+                    dockRight = right
+                    settle?.cancel()
+                    settle = scope.launch {
+                        anchor.snapTo(current); dragging = false
+                        anchor.animateTo(Offset(target.x,target.y), spring(dampingRatio = 0.86f, stiffness = 210f),
+                            initialVelocity = velocity.let { Offset(it.x.coerceIn(-2400*density,2400*density),it.y.coerceIn(-2000*density,2000*density)) })
+                        freeMotion = false
+                        onPositionChanged(if (dockRight) 1f else 0f, anchor.value.y/height.coerceAtLeast(1))
+                    }
+                }
+                parent?.requestDisallowInterceptTouchEvent(false)
+                recycleTracker(); chord = false
+            }
+        }
+        return true
+    }
+    private fun recycleTracker() { tracker?.recycle(); tracker = null }
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) SessionControls.resetDesktopKeyboard()
+    }
+    private fun updateFrameRate(active: Boolean) {
+        if (highRefresh == active) return
+        highRefresh = active
+        (context as? PortalActivity)?.setUtilityHighRefresh(active)
+        if (android.os.Build.VERSION.SDK_INT >= 35) post {
+            val rate = if (active) ((context as? PortalActivity)?.highRefreshTargetMillihz() ?: 0)/1000f else View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE
+            ComposeOverlay.requestFrameRate(this,if (active && rate <= 0f) View.REQUESTED_FRAME_RATE_CATEGORY_HIGH else rate)
+        }
+    }
+    override fun onDetachedFromWindow() {
+        settle?.cancel(); settle = null
+        recycleTracker(); scope.cancel()
+        pendingAction = null
+        requestPage(UtilityPage.Dock)
+        ready = false; dragging = false; freeMotion = false; touchOwned = false
+        dragEligible = false; chord = false
+        hubBounds.setEmpty(); actionBounds.clear()
+        releaseInput()
+        super.onDetachedFromWindow()
+    }
+}

@@ -1,0 +1,1768 @@
+--- meson.build	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/meson.build	2026-06-30 21:59:04.637999695 +0000
+@@ -297,9 +297,8 @@
+   elif _vulkan_drivers != [ 'freedreno' ]
+       warning('Turnip is forced to link with libdrm when built alongside other Vulkan drivers which platforms such as Android may not have available at runtime.')
+   else
+-    # If DRM support isn't needed, we can get rid of it since linking
+-    # to libdrm can be a potential compatibility hazard.
+-    system_has_kms_drm = false
++    # Keep DRI/GLX/GBM enabled (libdrm linked at build time).
++    # KGSL runtime paths handle DRM failures gracefully (no abort).
+   endif
+ endif
+ 
+--- src/egl/drivers/dri2/egl_dri2.c	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/egl/drivers/dri2/egl_dri2.c	2026-07-01 00:06:07.329996787 +0000
+@@ -800,6 +800,12 @@
+    _EGLDevice *dev;
+    int render_fd;
+ 
++   if (disp->Options.Zink && dri2_dpy->fd_render_gpu < 0)
++      software = true;
++   if (disp->Options.Zink && !software &&
++       !loader_is_device_render_capable(dri2_dpy->fd_render_gpu))
++      software = true;
++
+    /* If we're not software, we need a DRM node FD */
+    assert(software || dri2_dpy->fd_render_gpu >= 0);
+ 
+--- src/egl/drivers/dri2/platform_wayland.c	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/egl/drivers/dri2/platform_wayland.c	2026-06-30 21:59:04.641999695 +0000
+@@ -2528,6 +2528,9 @@
+       dmabuf_feedback_format_table_fini(&dri2_dpy->format_table);
+    }
+ 
++   if (dri2_dpy->kopper)
++      return true;
++
+ #ifdef HAVE_BIND_WL_DISPLAY
+    /* We couldn't retrieve a render node from the dma-buf feedback (or the
+     * feedback was not advertised at all), so we must fallback to wl_drm. */
+--- src/egl/drivers/dri2/platform_x11.c	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/egl/drivers/dri2/platform_x11.c	2026-07-01 00:05:48.785996794 +0000
+@@ -1296,10 +1296,12 @@
+    dri2_dpy->multibuffers_available = x11_dri3_has_multibuffer(dri2_dpy->conn);
+ 
+    /* If we've selected Zink and we're not taking the swrast path then we need
+-    * multibuffers or else import won't work.  We shouldn't enable Zink in
+-    * this case.  The user is allowed to override this with LIBGL_KOPPER_DRI2.
++    * multibuffers or else import won't work with non-kopper DRI3.
++    * With kopper, multibuffers are not required since buffer management
++    * goes through the Vulkan WSI layer.  The user is also allowed to
++    * override this with LIBGL_KOPPER_DRI2.
+     */
+-   if (disp->Options.Zink && !disp->Options.ForceSoftware &&
++   if (!disp->Options.Zink && !disp->Options.ForceSoftware &&
+        !force_zink && !dri2_dpy->multibuffers_available)
+       return EGL_FALSE;
+ #endif
+--- src/egl/drivers/dri2/platform_x11_dri3.c	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/egl/drivers/dri2/platform_x11_dri3.c	2026-07-01 00:05:59.477996790 +0000
+@@ -527,6 +527,13 @@
+    dri2_dpy->fd_render_gpu =
+       x11_dri3_open(dri2_dpy->conn, dri2_dpy->screen->root, 0);
+    if (dri2_dpy->fd_render_gpu < 0) {
++      if (dri2_dpy->driver_name && !strcmp(dri2_dpy->driver_name, "zink")) {
++         dri2_dpy->fd_render_gpu = open("/dev/kgsl-3d0", O_RDWR);
++         if (dri2_dpy->fd_render_gpu < 0)
++            dri2_dpy->fd_render_gpu = open("/dev/ion", O_RDONLY);
++         if (dri2_dpy->fd_render_gpu >= 0)
++            goto kgsl_fallback;
++      }
+       int conn_error = xcb_connection_has_error(dri2_dpy->conn);
+       if (!swrast) {
+          _eglLog(_EGL_WARNING, "DRI3 error: Could not get DRI3 device");
+@@ -538,6 +545,8 @@
+       return false;
+    }
+ 
++kgsl_fallback:
++
+    loader_get_user_preferred_fd(&dri2_dpy->fd_render_gpu,
+                                 &dri2_dpy->fd_display_gpu);
+ 
+--- src/freedreno/vulkan/tu_wsi.cc	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/freedreno/vulkan/tu_wsi.cc	2026-06-30 21:59:04.641999695 +0000
+@@ -14,6 +14,18 @@
+ 
+ #include "tu_device.h"
+ 
++static void
++kgsl_get_info(VkPhysicalDevice _pdevice,
++                       VkDeviceMemory _memory,
++                       int *fd,
++                       uint32_t *offset)
++{
++   VK_FROM_HANDLE(tu_physical_device, pdevice, _pdevice);
++   VK_FROM_HANDLE(tu_device_memory, memory, _memory);
++   *fd = pdevice->local_fd;
++   *offset = memory->bo->gem_handle << 12;
++}
++
+ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+ tu_wsi_proc_addr(VkPhysicalDevice physicalDevice, const char *pName)
+ {
+@@ -22,14 +34,9 @@
+ }
+ 
+ static bool
+-tu_wsi_can_present_on_device(VkPhysicalDevice physicalDevice, int fd)
++tu_wsi_can_present_on_device(UNUSED VkPhysicalDevice physicalDevice, UNUSED int fd)
+ {
+-#ifdef HAVE_LIBDRM
+-   VK_FROM_HANDLE(tu_physical_device, pdevice, physicalDevice);
+-   return wsi_common_drm_devices_equal(fd, pdevice->local_fd);
+-#else
+    return true;
+-#endif
+ }
+ 
+ VkResult
+@@ -48,6 +55,11 @@
+    if (result != VK_SUCCESS)
+       return result;
+ 
++   if (strcmp(physical_device->instance->knl->name, "kgsl") == 0) {
++      physical_device->wsi_device.kgsl_get_info = kgsl_get_info;
++      physical_device->wsi_device.is_tu_kgsl = true;
++   }
++
+    physical_device->wsi_device.supports_modifiers = true;
+    physical_device->wsi_device.can_present_on_device =
+       tu_wsi_can_present_on_device;
+--- src/gallium/drivers/zink/zink_kopper.c	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/gallium/drivers/zink/zink_kopper.c	2026-07-01 02:13:43.309993866 +0000
+@@ -24,6 +24,8 @@
+ 
+ #include "util/detect_os.h"
+ 
++#include "vk_format.h"
++
+ #include "zink_context.h"
+ #include "zink_screen.h"
+ #include "zink_surface.h"
+@@ -456,28 +458,95 @@
+    cdt->loader_private = (void*)loader_private;
+    cdt->info = *info;
+ 
+-   enum pipe_format srgb = PIPE_FORMAT_NONE;
+-   if (screen->info.have_KHR_swapchain_mutable_format) {
+-      srgb = util_format_is_srgb(format) ? util_format_linear(format) : util_format_srgb(format);
+-      /* why do these helpers have different default return values? */
+-      if (srgb == format)
+-         srgb = PIPE_FORMAT_NONE;
+-   }
+-   cdt->formats[0] = zink_get_format(screen, format);
+-   if (srgb) {
+-      cdt->format_list.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO;
+-      cdt->format_list.pNext = NULL;
+-      cdt->format_list.viewFormatCount = 2;
+-      cdt->format_list.pViewFormats = cdt->formats;
+-
+-      cdt->formats[1] = zink_get_format(screen, srgb);
+-   }
+-
+-   cdt->surface = kopper_CreateSurface(screen, cdt);
+-   if (!cdt->surface)
+-      goto out;
++    /* Driver workaround: Turnip/Adreno may swap R/B channels when presenting
++     * B8G8R8A8 images. Force R8G8B8A8 at the pipe format level where possible
++     * (e.g., Wayland). On X11 where the surface only supports B8G8R8A8, the
++     * surface query below will detect this and fall back.
++     */
++    if (screen->driver_workarounds.prefer_rgba_swapchain) {
++       if (format == PIPE_FORMAT_B8G8R8A8_UNORM)
++          format = PIPE_FORMAT_R8G8B8A8_UNORM;
++       else if (format == PIPE_FORMAT_B8G8R8A8_SRGB)
++          format = PIPE_FORMAT_R8G8B8A8_SRGB;
++    }
++
++    enum pipe_format srgb = PIPE_FORMAT_NONE;
++    if (screen->info.have_KHR_swapchain_mutable_format) {
++       srgb = util_format_is_srgb(format) ? util_format_linear(format) : util_format_srgb(format);
++       if (srgb == format)
++          srgb = PIPE_FORMAT_NONE;
++    }
++    cdt->formats[0] = zink_get_format(screen, format);
++    if (srgb) {
++       cdt->format_list.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO;
++       cdt->format_list.pNext = NULL;
++       cdt->format_list.viewFormatCount = 2;
++       cdt->format_list.pViewFormats = cdt->formats;
++
++       cdt->formats[1] = zink_get_format(screen, srgb);
++    }
++
++    cdt->surface = kopper_CreateSurface(screen, cdt);
++    if (!cdt->surface)
++       goto out;
++
++    /* Query surface formats and pick a compatible one */
++    {
++       uint32_t fmt_count;
++       VkResult fmt_err = VKSCR(GetPhysicalDeviceSurfaceFormatsKHR)(screen->pdev, cdt->surface, &fmt_count, NULL);
++       if (fmt_err == VK_SUCCESS && fmt_count > 0) {
++          VkSurfaceFormatKHR fmt_list[fmt_count];
++          fmt_err = VKSCR(GetPhysicalDeviceSurfaceFormatsKHR)(screen->pdev, cdt->surface, &fmt_count, fmt_list);
++          if (fmt_err == VK_SUCCESS) {
++             bool any_fmt = fmt_count == 1 && fmt_list[0].format == VK_FORMAT_UNDEFINED;
++             if (!any_fmt) {
++                bool found = false;
++                for (uint32_t i = 0; i < fmt_count; i++) {
++                   if (fmt_list[i].format == cdt->formats[0]) {
++                      found = true;
++                      break;
++                   }
++                }
++                if (!found) {
++                   VkFormat alt = cdt->formats[0] == VK_FORMAT_B8G8R8A8_UNORM ? VK_FORMAT_R8G8B8A8_UNORM :
++                                  cdt->formats[0] == VK_FORMAT_R8G8B8A8_UNORM ? VK_FORMAT_B8G8R8A8_UNORM :
++                                  cdt->formats[0] == VK_FORMAT_B8G8R8A8_SRGB ? VK_FORMAT_R8G8B8A8_SRGB :
++                                  cdt->formats[0] == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_B8G8R8A8_SRGB :
++                                  VK_FORMAT_UNDEFINED;
++                   if (alt != VK_FORMAT_UNDEFINED) {
++                      for (uint32_t i = 0; i < fmt_count; i++) {
++                         if (fmt_list[i].format == alt) {
++                            cdt->formats[0] = alt;
++                            if (cdt->formats[1]) {
++                               VkFormat alt_srgb = cdt->formats[1] == VK_FORMAT_B8G8R8A8_SRGB ? VK_FORMAT_R8G8B8A8_SRGB :
++                                                   cdt->formats[1] == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_B8G8R8A8_SRGB :
++                                                   VK_FORMAT_UNDEFINED;
++                               if (alt_srgb != VK_FORMAT_UNDEFINED)
++                                  cdt->formats[1] = alt_srgb;
++                            }
++                            break;
++                         }
++                      }
++                   }
++                }
++             }
++          }
++       }
++    }
++
++    /* Driver workaround: Turnip/Adreno may swap R/B channels when presenting
++     * B8G8R8A8 images. If the final swapchain format is still B8G8R8A8
++     * (platform doesn't support R8G8B8A8), apply R<->B swizzle to the
++     * VkImageView component mapping to compensate.
++     */
++    if (screen->driver_workarounds.prefer_rgba_swapchain) {
++       if (cdt->formats[0] == VK_FORMAT_B8G8R8A8_UNORM ||
++           cdt->formats[0] == VK_FORMAT_B8G8R8A8_SRGB) {
++          cdt->rb_swizzle = true;
++       }
++    }
+ 
+-   if (update_swapchain(screen, cdt, width, height) != VK_SUCCESS)
++    if (update_swapchain(screen, cdt, width, height) != VK_SUCCESS)
+       goto out;
+ 
+    simple_mtx_lock(&screen->dt_lock);
+--- src/gallium/drivers/zink/zink_kopper.h	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/gallium/drivers/zink/zink_kopper.h	2026-07-01 02:09:47.693993956 +0000
+@@ -103,6 +103,12 @@
+    unsigned readback_counter;
+ 
+    bool age_locked; //disables buffer age during readback
++
++   /* Driver workaround flag: Turnip/Adreno may swap R/B channels when
++    * presenting B8G8R8A8 swapchain images. Apply R<->B swizzle to
++    * the VkImageView component mapping to compensate.
++    */
++   bool rb_swizzle;
+ };
+ 
+ struct zink_kopper_present_info {
+--- src/gallium/drivers/zink/zink_resource.c	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/gallium/drivers/zink/zink_resource.c	2026-07-01 02:11:50.293993910 +0000
+@@ -1701,6 +1701,10 @@
+       res->base.b.bind |= PIPE_BIND_DISPLAY_TARGET;
+       res->linear = false;
+       res->swapchain = true;
++      /* propagate R<->B swizzle flag from displaytarget to resource */
++      if (cdt->rb_swizzle) {
++         res->obj->rb_swizzle = true;
++      }
+    }
+ 
+    if (!res->obj->host_visible) {
+--- src/gallium/drivers/zink/zink_screen.c	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/gallium/drivers/zink/zink_screen.c	2026-07-01 01:38:26.541994674 +0000
+@@ -2355,6 +2355,10 @@
+ {
+    VkSemaphore sem = VK_NULL_HANDLE;
+ #if defined(HAVE_LIBDRM) && (DETECT_OS_LINUX || DETECT_OS_BSD)
++   static bool no_dma_buf_sync_file = false;
++   if (no_dma_buf_sync_file)
++      return sem;
++
+    struct dma_buf_export_sync_file export = {
+       .flags = DMA_BUF_SYNC_RW,
+       .fd = -1,
+@@ -2369,8 +2373,8 @@
+    int ret = drmIoctl(fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &export);
+    close(fd);
+    if (ret) {
+-      if (errno == ENOTTY || errno == EBADF || errno == ENOSYS) {
+-         assert(!"how did this fail?");
++      if (errno == ENOTTY || errno == EBADF || errno == ENOSYS || errno == ENODEV) {
++         no_dma_buf_sync_file = true;
+          return VK_NULL_HANDLE;
+       } else {
+          mesa_loge("MESA: failed to import sync file '%s'", strerror(errno));
+@@ -2401,6 +2405,10 @@
+ zink_screen_import_dmabuf_semaphore(struct zink_screen *screen, struct zink_resource *res, VkSemaphore sem)
+ {
+ #if defined(HAVE_LIBDRM) && (DETECT_OS_LINUX || DETECT_OS_BSD)
++   static bool no_dma_buf_sync_file = false;
++   if (no_dma_buf_sync_file)
++      return sem;
++
+    const VkSemaphoreGetFdInfoKHR get_fd_info = {
+       .sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
+       .semaphore = sem,
+@@ -2421,8 +2429,9 @@
+       };
+       int ioctl_ret = drmIoctl(fd, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &import);
+       if (ioctl_ret) {
+-         if (errno == ENOTTY || errno == EBADF || errno == ENOSYS) {
+-            assert(!"how did this fail?");
++         if (errno == ENOTTY || errno == EBADF || errno == ENOSYS || errno == ENODEV) {
++            no_dma_buf_sync_file = true;
++            ret = true;
+          } else {
+             ret = true;
+          }
+@@ -2861,12 +2870,18 @@
+                                                         (!(zink_debug & ZINK_DEBUG_GPL) ||
+                                                          screen->info.gpl_props.graphicsPipelineLibraryFastLinking ||
+                                                          screen->is_cpu);
+-   screen->driver_workarounds.broken_l4a4 = zink_driverid(screen) == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
+-   if (zink_driverid(screen) == VK_DRIVER_ID_MESA_TURNIP) {
+-      /* performance */
+-      screen->info.border_color_feats.customBorderColorWithoutFormat = VK_FALSE;
+-   }
+-   if (!screen->info.have_KHR_maintenance5)
++    screen->driver_workarounds.broken_l4a4 = zink_driverid(screen) == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
++    if (zink_driverid(screen) == VK_DRIVER_ID_MESA_TURNIP) {
++       /* performance */
++       screen->info.border_color_feats.customBorderColorWithoutFormat = VK_FALSE;
++    }
++    /* Qualcomm Adreno (both Turnip and proprietary driver) may swap R/B channels
++     * with B8G8R8A8 in the WSI presentation path. Force RGBA as workaround.
++     */
++    if (zink_driverid(screen) == VK_DRIVER_ID_MESA_TURNIP ||
++        zink_driverid(screen) == VK_DRIVER_ID_QUALCOMM_PROPRIETARY)
++       screen->driver_workarounds.prefer_rgba_swapchain = true;
++    if (!screen->info.have_KHR_maintenance5)
+       screen->driver_workarounds.missing_a8_unorm = true;
+ 
+    if ((!screen->info.have_EXT_line_rasterization ||
+@@ -3778,8 +3793,7 @@
+    int64_t dev_major, dev_minor;
+    struct zink_screen *ret;
+ 
+-   if (zink_render_rdev(fd, &dev_major, &dev_minor))
+-      return NULL;
++   zink_render_rdev(fd, &dev_major, &dev_minor);
+ 
+    ret = zink_internal_create_screen(config, dev_major, dev_minor, 0);
+ 
+--- src/gallium/drivers/zink/zink_surface.c	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/gallium/drivers/zink/zink_surface.c	2026-07-01 02:12:01.137993905 +0000
+@@ -144,6 +144,13 @@
+       return NULL;
+ 
+    assert(ivci->image);
++   /* Apply R<->B swizzle for swapchain images working around Turnip/Adreno
++    * B8G8R8A8 present color swap bug.
++    */
++   if (zink_resource(pres)->obj->rb_swizzle) {
++      ivci->components.r = VK_COMPONENT_SWIZZLE_B;
++      ivci->components.b = VK_COMPONENT_SWIZZLE_R;
++   }
+    VkImageViewUsageCreateInfo usage_info = { VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO };
+    apply_view_usage_for_format(screen, pres, templ->format, ivci, &usage_info);
+    VkResult result = VKSCR(CreateImageView)(screen->dev, ivci, NULL,
+--- src/gallium/drivers/zink/zink_types.h	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/gallium/drivers/zink/zink_types.h	2026-07-01 02:11:41.757993913 +0000
+@@ -1223,12 +1223,13 @@
+    int handle;
+    struct zink_bo *bo;
+    // struct {
+-   struct kopper_displaytarget *dt;
+-   uint32_t dt_idx;
+-   uint32_t last_dt_idx;
+-   VkSemaphore present;
+-   bool new_dt;
+-   bool indefinite_acquire;
++    struct kopper_displaytarget *dt;
++    uint32_t dt_idx;
++    uint32_t last_dt_idx;
++    VkSemaphore present;
++    bool new_dt;
++    bool indefinite_acquire;
++    bool rb_swizzle;
+    // }
+ 
+ 
+@@ -1505,6 +1506,10 @@
+        * HI TURNIP
+        */
+       bool broken_cache_semantics;
++      /* Turnip on KGSL/Adreno may present B8G8R8A8 swapchain images with
++       * R and B channels swapped. Force RGBA format as workaround.
++       */
++      bool prefer_rgba_swapchain;
+       bool missing_a8_unorm;
+       bool implicit_sync;
+       bool disable_optimized_compile;
+--- src/gallium/frontends/dri/kopper.c	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/gallium/frontends/dri/kopper.c	2026-07-01 00:23:18.217996394 +0000
+@@ -67,14 +67,7 @@
+    screen->can_share_buffer = true;
+ 
+    bool success;
+-#ifdef HAVE_LIBDRM
+-   if (screen->fd != -1)
+-      success = pipe_loader_drm_probe_fd(&screen->dev, screen->fd, false);
+-   else
+-      success = pipe_loader_vk_probe_dri(&screen->dev);
+-#else
+    success = pipe_loader_vk_probe_dri(&screen->dev);
+-#endif
+ 
+    if (success)
+       pscreen = pipe_loader_create_screen(screen->dev, driver_name_is_inferred);
+@@ -482,6 +475,8 @@
+    drawable->swap_buffers_with_damage = kopper_swap_buffers_with_damage;
+ 
+    drawable->info.has_alpha = alphaBits > 0;
++   /* Match non-kopper DRI: default to vsync-on (interval=1) unless vblank_mode overrides */
++   drawable->info.initial_swap_interval = dri_get_initial_swap_interval(screen);
+    if (screen->kopper_loader->SetSurfaceCreateInfo)
+       screen->kopper_loader->SetSurfaceCreateInfo(drawable->loaderPrivate,
+                                                   &drawable->info);
+--- src/glx/dri3_glx.c	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/glx/dri3_glx.c	2026-06-30 21:59:04.645999695 +0000
+@@ -471,27 +471,31 @@
+ 
+    psc->fd_display_gpu = -1;
+ 
+-   psc->fd_render_gpu = x11_dri3_open(c, RootWindow(priv->dpy, screen), None);
+-   if (psc->fd_render_gpu < 0) {
+-      int conn_error = xcb_connection_has_error(c);
++   /* 🛠️ فتح كرت الشاشة الحقيقي غصباً عن منظومة الجدولة */
++   int kgsl_fd = open("/dev/kgsl-3d0", O_RDWR);
++   if (kgsl_fd < 0) {
++      kgsl_fd = open("/dev/ion", O_RDONLY);
++   }
++   if (kgsl_fd < 0) {
++      kgsl_fd = x11_dri3_open(c, RootWindow(priv->dpy, screen), None);
++   }
+ 
++   if (kgsl_fd < 0) {
+       glx_screen_cleanup(&psc->base);
+       free(psc);
+       InfoMessageF("screen %d does not appear to be DRI3 capable\n", screen);
+-
+-      if (conn_error)
+-         ErrorMessageF("Connection closed during DRI3 initialization failure");
+-
+       return NULL;
+    }
+ 
+-   loader_get_user_preferred_fd(&psc->fd_render_gpu, &psc->fd_display_gpu);
++   /* 🚨 تخطي وتدمير دالة الـ Loader التي تفضل كروت الشاشة القياسية */
++   // loader_get_user_preferred_fd(&psc->fd_render_gpu, &psc->fd_display_gpu);
+ 
+-   driverName = loader_get_driver_for_fd(psc->fd_render_gpu);
+-   if (!driverName) {
+-      ErrorMessageF("No driver found\n");
+-      goto handle_error;
+-   }
++   /* إجبار النظام على اعتبار كرت الرندرة وكرت العرض هما نفس الشيء */
++   psc->fd_render_gpu = kgsl_fd;
++   psc->fd_display_gpu = kgsl_fd;
++
++   /* 🛠️ تثبيت الهوية وإلغاء فحص الـ Driver */
++   driverName = strdup("zink");
+    psc->base.driverName = driverName;
+ 
+    if (!strcmp(driverName, "zink") && !debug_get_bool_option("LIBGL_KOPPER_DISABLE", false)) {
+@@ -499,26 +503,11 @@
+       goto handle_error;
+    }
+ 
+-   if (psc->fd_render_gpu != psc->fd_display_gpu) {
+-      driverNameDisplayGPU = loader_get_driver_for_fd(psc->fd_display_gpu);
+-      if (driverNameDisplayGPU) {
++   /* 🚨 تخطي شرط عدم التساوي بالكامل لأننا أجبرناهما على التساوي */
++   /*
++   if (psc->fd_render_gpu != psc->fd_display_gpu) { ... }
++   */
+ 
+-         /* check if driver name is matching so that non mesa drivers
+-          * will not crash. Also need this check since image extension
+-          * pointer from render gpu is shared with display gpu. Image
+-          * extension pointer is shared because it keeps things simple.
+-          */
+-         if (strcmp(driverName, driverNameDisplayGPU) == 0) {
+-            psc->driScreenDisplayGPU = driCreateNewScreen3(screen, psc->fd_display_gpu,
+-                                                           loader_extensions,
+-                                                           DRI_SCREEN_DRI3,
+-                                                           &driver_configs, driver_name_is_inferred,
+-                                                           priv->has_multibuffer, psc);
+-         }
+-
+-         free(driverNameDisplayGPU);
+-      }
+-   }
+    priv->driver = GLX_DRIVER_DRI3;
+ 
+    if (!dri_screen_init(&psc->base, priv, screen, psc->fd_render_gpu, loader_extensions, driver_name_is_inferred)) {
+@@ -526,8 +515,8 @@
+       goto handle_error;
+    }
+ 
+-   if (psc->fd_render_gpu == psc->fd_display_gpu)
+-      psc->driScreenDisplayGPU = psc->base.frontend_screen;
++   /* ربط السطح الأمامي فوراً بالـ Frontend Screen */
++   psc->driScreenDisplayGPU = psc->base.frontend_screen;
+ 
+    psc->base.context_vtable = &dri3_context_vtable;
+    psp = &psc->base.driScreen;
+@@ -546,10 +535,10 @@
+     * can have a tiling mode we can't read. Thus we can't create
+     * a texture from them.
+     */
+-   psc->base.can_EXT_texture_from_pixmap = psc->fd_render_gpu == psc->fd_display_gpu;
++   psc->base.can_EXT_texture_from_pixmap = true;
+    psp->copySubBuffer = dri3_copy_sub_buffer;
+ 
+-   InfoMessageF("Using DRI3 for screen %d\n", screen);
++   InfoMessageF("Using DRI3 KGSL FORCE-PASS for screen %d\n", screen);
+ 
+    psc->prefer_back_buffer_reuse = 1;
+    if (psc->fd_render_gpu != psc->fd_display_gpu) {
+--- src/glx/glxcmds.c	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/glx/glxcmds.c	2026-06-30 21:59:04.649999695 +0000
+@@ -1103,32 +1103,30 @@
+     ** Otherwise, create an XVisualInfo list with just the selected X visual
+     ** and return this.
+     */
+-   for (config = psc->visuals; config != NULL; config = config->next) {
+-      if (fbconfigs_compatible(&test_config, config)
+-          && ((best_config == NULL) ||
+-              (fbconfig_compare (&config, &best_config) < 0))) {
+-         XVisualInfo visualTemplate;
+-         XVisualInfo *newList;
+-         int i;
+-
+-         visualTemplate.screen = screen;
+-         visualTemplate.visualid = config->visualID;
+-         newList = XGetVisualInfo(dpy, VisualScreenMask | VisualIDMask,
+-                                  &visualTemplate, &i);
+-
+-         if (newList) {
+-            XFree(visualList);
+-            visualList = newList;
+-            best_config = config;
+-         }
++   /* 🛠️ حقن أوميجا الصخرّي: تجاوز الفلترة والتحايل على XWayland */
++   InfoMessageF("glXChooseVisual: Bypassing fbconfig matching and forcing fallback XVisual\n");
++   {
++      XVisualInfo visualTemplate;
++      int num_visuals = 0;
++      visualTemplate.screen = screen;
++      visualList = XGetVisualInfo(dpy, VisualScreenMask, &visualTemplate, &num_visuals);
++      if (visualList != NULL && num_visuals > 0) {
++         InfoMessageF("glXChooseVisual: Successfully intercepted %d native XWayland visuals, forcing root match.\n", num_visuals);
++         return visualList;
+       }
+    }
+-
+-#ifdef GLX_USE_APPLEGL
+-   if(visualList && debug_get_bool_option("LIBGL_DUMP_VISUALID", false)) {
+-      printf("visualid 0x%lx\n", visualList[0].visualid);
++   for (config = psc->visuals; config != NULL; config = config->next) {
++      XVisualInfo visualTemplate;
++      XVisualInfo *newList;
++      int i;
++      visualTemplate.screen = screen;
++      visualTemplate.visualid = config->visualID;
++      newList = XGetVisualInfo(dpy, VisualScreenMask | VisualIDMask,
++                               &visualTemplate, &i);
++      if (newList) {
++         return newList;
++      }
+    }
+-#endif
+ 
+    return visualList;
+ }
+--- src/glx/glxext.c	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/glx/glxext.c	2026-06-30 21:59:04.649999695 +0000
+@@ -1015,6 +1015,10 @@
+ #if defined(GLX_USE_DRM)
+    if (glx_direct && glx_accel)
+       dpyPriv->has_multibuffer = x11_dri3_has_multibuffer(XGetXCBConnection(dpy));
++   /* 🛠️ Force DRI3 bypass for KGSL/Android: XWayland doesn't support multibuffer */
++   if (!dpyPriv->has_multibuffer) {
++      dpyPriv->has_multibuffer = true;
++   }
+    if (glx_direct && glx_accel &&
+        (!(glx_driver & GLX_DRIVER_ZINK_YES) || !kopper)) {
+       /* dri3 is tried as long as this doesn't error; whether modifiers work is not relevant */
+@@ -1028,6 +1032,9 @@
+             glx_driver |= GLX_DRIVER_ZINK_INFER;
+ #endif /* HAVE_ZINK */
+    }
++   if (glx_direct && glx_accel && (glx_driver & GLX_DRIVER_ZINK_YES)) {
++      glx_driver |= GLX_DRIVER_DRI3;
++   }
+ #endif /* GLX_USE_DRM */
+    if (glx_direct)
+       glx_driver |= GLX_DRIVER_SW;
+--- src/loader/loader.c	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/loader/loader.c	2026-06-30 21:59:04.653999695 +0000
+@@ -723,7 +723,7 @@
+ char *
+ loader_get_device_name_for_fd(int fd)
+ {
+-   return drmGetDeviceNameFromFd2(fd);
++   return strdup("/dev/kgsl-3d0");
+ }
+ 
+ static char *
+@@ -764,30 +764,7 @@
+ char *
+ loader_get_driver_for_fd(int fd)
+ {
+-   char *driver;
+-
+-   /* Allow an environment variable to force choosing a different driver
+-    * binary.  If that driver binary can't survive on this FD, that's the
+-    * user's problem, but this allows vc4 simulator to run on an i965 host,
+-    * and may be useful for some touch testing of i915 on an i965 host.
+-    */
+-   if (__normal_user()) {
+-      const char *override = os_get_option("MESA_LOADER_DRIVER_OVERRIDE");
+-      if (override)
+-         return strdup(override);
+-   }
+-
+-#if defined(USE_DRICONF)
+-   driver = loader_get_dri_config_driver(fd);
+-   if (driver)
+-      return driver;
+-#endif
+-
+-   driver = loader_get_pci_driver(fd);
+-   if (!driver)
+-      driver = loader_get_kernel_driver_name(fd);
+-
+-   return driver;
++   return strdup("zink");
+ }
+ 
+ void
+--- src/util/libdrm.h	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/util/libdrm.h	2026-06-30 21:59:04.653999695 +0000
+@@ -34,6 +34,11 @@
+ #include <xf86drm.h>
+ #else
+ 
++#ifdef __cplusplus
++#include <cstddef>
++#include <cstdint>
++#endif
++
+ #include <errno.h>
+ #include <stddef.h>
+ #include <stdint.h>
+--- src/vulkan/wsi/wsi_common.c	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/vulkan/wsi/wsi_common.c	2026-06-30 21:59:04.653999695 +0000
+@@ -39,6 +39,16 @@
+ #include "vk_sync_dummy.h"
+ #include "vk_util.h"
+ 
++#ifndef HAVE_LIBDRM
++
++#include "drm-uapi/drm_fourcc.h"
++#include <sys/ioctl.h>
++#include <sys/mman.h>
++#include <linux/dma-heap.h>
++#include <fcntl.h>
++
++#endif
++
+ #include <time.h>
+ #include <stdlib.h>
+ #include <stdio.h>
+@@ -49,6 +59,505 @@
+ 
+ uint64_t WSI_DEBUG;
+ 
++#ifndef HAVE_LIBDRM
++
++
++#define WSI_PRIME_LINEAR_STRIDE_ALIGN 256
++
++bool
++wsi_drm_image_needs_buffer_blit(const struct wsi_device *wsi,
++const struct wsi_drm_image_params *params)
++{
++    if (!params->same_gpu)
++         return true;
++    if (params->num_modifier_lists > 0 || wsi->supports_scanout)
++         return false;
++   
++    return true;
++}
++
++static uint32_t
++prime_select_buffer_memory_type(const struct wsi_device *wsi,
++                                uint32_t type_bits)
++{
++   return wsi_select_memory_type(wsi, 0 /* req_props */,
++                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
++                                 type_bits);
++}
++
++static VkResult
++wsi_init_image_dmabuf_fd(const struct wsi_swapchain *chain,
++                          struct wsi_image *image,
++                          bool linear)
++{
++   const struct wsi_device *wsi = chain->wsi;
++   const VkMemoryGetFdInfoKHR memory_get_fd_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
++      .pNext = NULL,
++      .memory = linear ? image->blit.memory : image->memory,
++      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++   };
++
++   return wsi->GetMemoryFdKHR(chain->device, &memory_get_fd_info,
++                              &image->dma_buf_fd);
++}
++
++static VkResult
++wsi_create_prime_image_mem(const struct wsi_swapchain *chain,
++                           const struct wsi_image_info *info,
++                           struct wsi_image *image)
++{
++   VkResult result = wsi_create_buffer_blit_context(chain, info, image,
++                                      VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
++   if (result != VK_SUCCESS)
++      return result;
++
++   result = wsi_init_image_dmabuf_fd(chain, image, true);
++   if (result != VK_SUCCESS)
++      return result;
++
++   image->drm_modifier = info->prime_use_linear_modifier ?
++                         DRM_FORMAT_MOD_LINEAR : DRM_FORMAT_MOD_INVALID;
++
++   return VK_SUCCESS;
++}
++
++static VkResult
++wsi_configure_prime_image(UNUSED const struct wsi_swapchain *chain,
++                          const VkSwapchainCreateInfoKHR *pCreateInfo,
++                          bool use_modifier,
++                          wsi_memory_type_select_cb select_buffer_memory_type,
++                          struct wsi_image_info *info)
++{
++   VkResult result = wsi_configure_image(chain, pCreateInfo,
++                                         0 /* handle_types */, info);
++   if (result != VK_SUCCESS)
++      return result;
++
++   wsi_configure_buffer_image(chain, pCreateInfo,
++                              WSI_PRIME_LINEAR_STRIDE_ALIGN, 4096,
++                              info);
++   info->prime_use_linear_modifier = use_modifier;
++
++   info->create_mem = wsi_create_prime_image_mem;
++   info->select_blit_dst_memory_type = select_buffer_memory_type;
++   info->select_image_memory_type = wsi_select_device_memory_type;
++
++   return VK_SUCCESS;
++}
++
++static const struct VkDrmFormatModifierPropertiesEXT *
++get_modifier_props(const struct wsi_image_info *info, uint64_t modifier)
++{
++   for (uint32_t i = 0; i < info->modifier_prop_count; i++) {
++      if (info->modifier_props[i].drmFormatModifier == modifier)
++         return &info->modifier_props[i];
++   }
++   return NULL;
++}
++
++static VkResult
++wsi_create_native_image_mem(const struct wsi_swapchain *chain,
++                            const struct wsi_image_info *info,
++                            struct wsi_image *image)
++{
++   const struct wsi_device *wsi = chain->wsi;
++   VkResult result;
++
++   VkMemoryRequirements reqs;
++   wsi->GetImageMemoryRequirements(chain->device, image->image, &reqs);
++
++   const struct wsi_memory_allocate_info memory_wsi_info = {
++      .sType = VK_STRUCTURE_TYPE_WSI_MEMORY_ALLOCATE_INFO_MESA,
++      .pNext = NULL,
++      .implicit_sync = true,
++   };
++   const VkExportMemoryAllocateInfo memory_export_info = {
++      .sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
++      .pNext = &memory_wsi_info,
++      .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++   };
++   const VkMemoryDedicatedAllocateInfo memory_dedicated_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
++      .pNext = &memory_export_info,
++      .image = image->image,
++      .buffer = VK_NULL_HANDLE,
++   };
++   const VkMemoryAllocateInfo memory_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .pNext = &memory_dedicated_info,
++      .allocationSize = reqs.size,
++      .memoryTypeIndex =
++         wsi_select_device_memory_type(wsi, reqs.memoryTypeBits),
++   };
++   result = wsi->AllocateMemory(chain->device, &memory_info,
++                                &chain->alloc, &image->memory);
++   if (result != VK_SUCCESS)
++      return result;
++
++   result = wsi_init_image_dmabuf_fd(chain, image, false);
++   if (result != VK_SUCCESS)
++      return result;
++
++   if (info->drm_mod_list.drmFormatModifierCount > 0) {
++      VkImageDrmFormatModifierPropertiesEXT image_mod_props = {
++         .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT,
++      };
++      result = wsi->GetImageDrmFormatModifierPropertiesEXT(chain->device,
++                                                           image->image,
++                                                           &image_mod_props);
++      if (result != VK_SUCCESS)
++         return result;
++
++      image->drm_modifier = image_mod_props.drmFormatModifier;
++      assert(image->drm_modifier != DRM_FORMAT_MOD_INVALID);
++
++      const struct VkDrmFormatModifierPropertiesEXT *mod_props =
++         get_modifier_props(info, image->drm_modifier);
++      image->num_planes = mod_props->drmFormatModifierPlaneCount;
++
++      for (uint32_t p = 0; p < image->num_planes; p++) {
++         const VkImageSubresource image_subresource = {
++            .aspectMask = VK_IMAGE_ASPECT_PLANE_0_BIT << p,
++            .mipLevel = 0,
++            .arrayLayer = 0,
++         };
++         VkSubresourceLayout image_layout;
++         wsi->GetImageSubresourceLayout(chain->device, image->image,
++                                        &image_subresource, &image_layout);
++         image->sizes[p] = image_layout.size;
++         image->row_pitches[p] = image_layout.rowPitch;
++         image->offsets[p] = image_layout.offset;
++      }
++   } else {
++      const VkImageSubresource image_subresource = {
++         .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
++         .mipLevel = 0,
++         .arrayLayer = 0,
++      };
++      VkSubresourceLayout image_layout;
++      wsi->GetImageSubresourceLayout(chain->device, image->image,
++                                     &image_subresource, &image_layout);
++
++      image->drm_modifier = DRM_FORMAT_MOD_INVALID;
++      image->num_planes = 1;
++      image->sizes[0] = reqs.size;
++      image->row_pitches[0] = image_layout.rowPitch;
++      image->offsets[0] = 0;
++   }
++
++   return VK_SUCCESS;
++}
++
++static int
++dma_heap_alloc(uint64_t size)
++{
++   static const char *heap_names[] = {
++      "/dev/dma_heap/system",
++      "/dev/dma_heap/system-uncached",
++   };
++   for (int i = 0; i < ARRAY_SIZE(heap_names); i++) {
++      int heap = open(heap_names[i], O_RDONLY);
++      if (heap < 0)
++         continue;
++      struct dma_heap_allocation_data alloc_data = {.len = size, .fd_flags = O_RDWR | O_CLOEXEC};
++      if (ioctl(heap, DMA_HEAP_IOCTL_ALLOC, &alloc_data) < 0) {
++         close(heap);
++         continue;
++      }
++      int fd = alloc_data.fd;
++      close(heap);
++      return fd;
++   }
++   return -1;
++}
++
++
++static int ion_alloc(uint64_t size) {
++   int fd = -1, ion_dev = open("/dev/ion", O_RDONLY);
++   if (ion_dev < 0)
++      goto fail_open;
++   struct ion_allocation_data {
++      __u64 len;
++      __u32 heap_id_mask;
++      __u32 flags;
++      __u32 fd;
++      __u32 unused;
++   } alloc_data = {
++       .len = size,
++       /* ION_HEAP_SYSTEM | ION_SYSTEM_HEAP_ID */
++       .heap_id_mask = (1U << 0) | (1U << 25),
++       .flags = 1, /* ION_FLAG_CACHED */
++   };
++   if (ioctl(ion_dev, _IOWR('I', 0, struct ion_allocation_data), &alloc_data) <
++       0)
++      goto fail_alloc;
++   fd = alloc_data.fd;
++fail_alloc:
++   close(ion_dev);
++fail_open:
++   return fd;
++};
++
++static VkResult
++wsi_create_kgsl_image_mem(const struct wsi_swapchain *chain,
++                            const struct wsi_image_info *info,
++                            struct wsi_image *image)
++{
++   const struct wsi_device *wsi = chain->wsi;
++   VkResult result;
++
++   VkMemoryRequirements reqs;
++   wsi->GetImageMemoryRequirements(chain->device, image->image, &reqs);
++
++   if (debug_get_bool_option("USE_HEAP", true)) {
++      image->dma_buf_fd = dma_heap_alloc(reqs.size);
++      if (image->dma_buf_fd < 0)
++         image->dma_buf_fd = ion_alloc(reqs.size);
++   }
++
++   const struct wsi_memory_allocate_info memory_wsi_info = {
++      .sType = VK_STRUCTURE_TYPE_WSI_MEMORY_ALLOCATE_INFO_MESA,
++      .pNext = NULL,
++      .implicit_sync = true,
++   };
++   const VkImportMemoryFdInfoKHR memory_import_info = {
++      .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
++      .pNext = &memory_wsi_info,
++      .fd = os_dupfd_cloexec(image->dma_buf_fd),
++      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
++   };
++   const VkMemoryDedicatedAllocateInfo memory_dedicated_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
++      .pNext = (image->dma_buf_fd < 0) ? (const void *)&memory_wsi_info : (const void *)&memory_import_info,
++      .image = image->image,
++      .buffer = VK_NULL_HANDLE,
++   };
++   const VkMemoryAllocateInfo memory_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .pNext = &memory_dedicated_info,
++      .allocationSize = reqs.size,
++      .memoryTypeIndex =
++         wsi_select_device_memory_type(wsi, reqs.memoryTypeBits),
++   };
++   result = wsi->AllocateMemory(chain->device, &memory_info,
++                                &chain->alloc, &image->memory);
++   if (result != VK_SUCCESS)
++      return result;
++
++   uint32_t dma_buf_offset = 0;
++   if (image->dma_buf_fd == -1)
++      wsi->kgsl_get_info(wsi->pdevice, image->memory, &image->dma_buf_fd,
++                 &dma_buf_offset);
++
++   image->cpu_map = mmap(0, reqs.size, PROT_READ | PROT_WRITE, MAP_SHARED,
++                             image->dma_buf_fd, dma_buf_offset);
++
++   if (image->cpu_map == MAP_FAILED)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   munmap(image->cpu_map, reqs.size);
++
++   const VkImageSubresource image_subresource = {
++      .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
++      .mipLevel = 0,
++      .arrayLayer = 0,
++   };
++   VkSubresourceLayout image_layout;
++   wsi->GetImageSubresourceLayout(chain->device, image->image,
++                                  &image_subresource, &image_layout);
++
++   image->drm_modifier = DRM_FORMAT_MOD_INVALID;
++   image->num_planes = 1;
++   image->sizes[0] = reqs.size;
++   image->row_pitches[0] = image_layout.rowPitch;
++   image->offsets[0] = dma_buf_offset;
++
++   return VK_SUCCESS;
++}
++
++
++                           
++
++static VkResult
++wsi_configure_native_image(const struct wsi_swapchain *chain,
++                           const VkSwapchainCreateInfoKHR *pCreateInfo,
++                           uint32_t num_modifier_lists,
++                           const uint32_t *num_modifiers,
++                           const uint64_t *const *modifiers,
++                           struct wsi_image_info *info)
++{
++   const struct wsi_device *wsi = chain->wsi;
++
++   VkExternalMemoryHandleTypeFlags handle_type =
++      VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
++
++   VkResult result = wsi_configure_image(chain, pCreateInfo, handle_type, info);
++   if (result != VK_SUCCESS)
++      return result;
++
++   if (num_modifier_lists == 0) {
++      /* If we don't have modifiers, fall back to the legacy "scanout" flag */
++      info->wsi.scanout = true;
++   } else {
++      /* The winsys can't request modifiers if we don't support them. */
++      assert(wsi->supports_modifiers);
++      struct VkDrmFormatModifierPropertiesListEXT modifier_props_list = {
++         .sType = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
++      };
++      VkFormatProperties2 format_props = {
++         .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
++         .pNext = &modifier_props_list,
++      };
++      wsi->GetPhysicalDeviceFormatProperties2(wsi->pdevice,
++                                              pCreateInfo->imageFormat,
++                                              &format_props);
++      assert(modifier_props_list.drmFormatModifierCount > 0);
++      info->modifier_props =
++         vk_alloc(&chain->alloc,
++                  sizeof(*info->modifier_props) *
++                  modifier_props_list.drmFormatModifierCount,
++                  8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++      if (info->modifier_props == NULL)
++         goto fail_oom;
++
++      modifier_props_list.pDrmFormatModifierProperties = info->modifier_props;
++      wsi->GetPhysicalDeviceFormatProperties2(wsi->pdevice,
++                                              pCreateInfo->imageFormat,
++                                              &format_props);
++
++      /* Call GetImageFormatProperties with every modifier and filter the list
++       * down to those that we know work.
++       */
++      info->modifier_prop_count = 0;
++      for (uint32_t i = 0; i < modifier_props_list.drmFormatModifierCount; i++) {
++         VkPhysicalDeviceImageDrmFormatModifierInfoEXT mod_info = {
++            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
++            .drmFormatModifier = info->modifier_props[i].drmFormatModifier,
++            .sharingMode = pCreateInfo->imageSharingMode,
++            .queueFamilyIndexCount = pCreateInfo->queueFamilyIndexCount,
++            .pQueueFamilyIndices = pCreateInfo->pQueueFamilyIndices,
++         };
++         VkPhysicalDeviceImageFormatInfo2 format_info = {
++            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
++            .format = pCreateInfo->imageFormat,
++            .type = VK_IMAGE_TYPE_2D,
++            .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
++            .usage = pCreateInfo->imageUsage,
++            .flags = info->create.flags,
++         };
++
++         VkImageFormatListCreateInfo format_list;
++         if (info->create.flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) {
++            format_list = info->format_list;
++            format_list.pNext = NULL;
++            __vk_append_struct(&format_info, &format_list);
++         }
++
++         struct wsi_image_create_info wsi_info = (struct wsi_image_create_info) {
++            .sType = VK_STRUCTURE_TYPE_WSI_IMAGE_CREATE_INFO_MESA,
++            .pNext = NULL,
++         };
++         __vk_append_struct(&format_info, &wsi_info);
++
++         VkImageFormatProperties2 format_props = {
++            .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
++            .pNext = NULL,
++         };
++         __vk_append_struct(&format_info, &mod_info);
++         result = wsi->GetPhysicalDeviceImageFormatProperties2(wsi->pdevice,
++                                                               &format_info,
++                                                               &format_props);
++         if (result == VK_SUCCESS &&
++             pCreateInfo->imageExtent.width <= format_props.imageFormatProperties.maxExtent.width &&
++             pCreateInfo->imageExtent.height <= format_props.imageFormatProperties.maxExtent.height)
++            info->modifier_props[info->modifier_prop_count++] = info->modifier_props[i];
++      }
++
++      uint32_t max_modifier_count = 0;
++      for (uint32_t l = 0; l < num_modifier_lists; l++)
++         max_modifier_count = MAX2(max_modifier_count, num_modifiers[l]);
++
++      uint64_t *image_modifiers =
++         vk_alloc(&chain->alloc, sizeof(*image_modifiers) * max_modifier_count,
++                  8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++      if (!image_modifiers)
++         goto fail_oom;
++
++      uint32_t image_modifier_count = 0;
++      for (uint32_t l = 0; l < num_modifier_lists; l++) {
++         /* Walk the modifier lists and construct a list of supported
++          * modifiers.
++          */
++         for (uint32_t i = 0; i < num_modifiers[l]; i++) {
++            if (get_modifier_props(info, modifiers[l][i]))
++               image_modifiers[image_modifier_count++] = modifiers[l][i];
++         }
++
++         /* We only want to take the modifiers from the first list */
++         if (image_modifier_count > 0)
++            break;
++      }
++
++      if (image_modifier_count > 0) {
++         info->create.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
++         info->drm_mod_list = (VkImageDrmFormatModifierListCreateInfoEXT) {
++            .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
++            .drmFormatModifierCount = image_modifier_count,
++            .pDrmFormatModifiers = image_modifiers,
++         };
++         image_modifiers = NULL;
++         __vk_append_struct(&info->create, &info->drm_mod_list);
++      } else if (wsi->is_tu_kgsl) {
++         vk_free(&chain->alloc, image_modifiers);
++         info->create.tiling = VK_IMAGE_TILING_LINEAR;
++      } else {
++         vk_free(&chain->alloc, image_modifiers);
++         /* TODO: Add a proper error here */
++         assert(!"Failed to find a supported modifier!  This should never "
++                 "happen because LINEAR should always be available");
++         goto fail_oom;
++      }
++   }
++
++   if (wsi->is_tu_kgsl)
++      info->create_mem = wsi_create_kgsl_image_mem;
++   else
++      info->create_mem = wsi_create_native_image_mem;
++
++   return VK_SUCCESS;
++
++fail_oom:
++   wsi_destroy_image_info(chain, info);
++   return VK_ERROR_OUT_OF_HOST_MEMORY;
++}
++     
++
++VkResult
++wsi_drm_configure_image(const struct wsi_swapchain *chain,
++                           const VkSwapchainCreateInfoKHR *pCreateInfo,
++                           const struct wsi_drm_image_params *params,
++                           struct wsi_image_info *info)
++{
++      assert(params->base.image_type == WSI_IMAGE_TYPE_DRM);
++   
++      if (chain->blit.type == WSI_SWAPCHAIN_BUFFER_BLIT) {
++         bool use_modifier = params->num_modifier_lists > 0;
++         wsi_memory_type_select_cb select_buffer_memory_type =
++            params->same_gpu ? wsi_select_device_memory_type :
++                               prime_select_buffer_memory_type;
++         return wsi_configure_prime_image(chain, pCreateInfo, use_modifier,
++                                          select_buffer_memory_type, info);
++      } else {
++         return wsi_configure_native_image(chain, pCreateInfo,
++                                           params->num_modifier_lists,
++                                           params->num_modifiers,
++                                           params->modifiers,
++                                           info);
++   }
++}
++
++#endif
++
+ static const struct debug_control debug_control[] = {
+    { "buffer",       WSI_DEBUG_BUFFER },
+    { "sw",           WSI_DEBUG_SW },
+@@ -364,11 +873,13 @@
+ #endif
+ }
+ 
++
+ static enum wsi_swapchain_blit_type
+ get_blit_type(const struct wsi_device *wsi,
+               const struct wsi_base_image_params *params,
+               VkDevice device)
+ {
++
+    switch (params->image_type) {
+    case WSI_IMAGE_TYPE_CPU: {
+       const struct wsi_cpu_image_params *cpu_params =
+@@ -376,14 +887,13 @@
+       return wsi_cpu_image_needs_buffer_blit(wsi, cpu_params) ?
+          WSI_SWAPCHAIN_BUFFER_BLIT : WSI_SWAPCHAIN_NO_BLIT;
+    }
+-#ifdef HAVE_LIBDRM
++   
+    case WSI_IMAGE_TYPE_DRM: {
+       const struct wsi_drm_image_params *drm_params =
+          container_of(params, const struct wsi_drm_image_params, base);
+       return wsi_drm_image_needs_buffer_blit(wsi, drm_params) ?
+          WSI_SWAPCHAIN_BUFFER_BLIT : WSI_SWAPCHAIN_NO_BLIT;
+    }
+-#endif
+ #ifdef _WIN32
+    case WSI_IMAGE_TYPE_DXGI: {
+       const struct wsi_dxgi_image_params *dxgi_params =
+@@ -394,6 +904,7 @@
+    default:
+       unreachable("Invalid image type");
+    }
++  
+ }
+ 
+ static VkResult
+@@ -409,13 +920,11 @@
+          container_of(params, const struct wsi_cpu_image_params, base);
+       return wsi_configure_cpu_image(chain, pCreateInfo, cpu_params, info);
+    }
+-#ifdef HAVE_LIBDRM
+    case WSI_IMAGE_TYPE_DRM: {
+       const struct wsi_drm_image_params *drm_params =
+          container_of(params, const struct wsi_drm_image_params, base);
+       return wsi_drm_configure_image(chain, pCreateInfo, drm_params, info);
+    }
+-#endif
+ #ifdef _WIN32
+    case WSI_IMAGE_TYPE_DXGI: {
+       const struct wsi_dxgi_image_params *dxgi_params =
+--- src/vulkan/wsi/wsi_common.h	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/vulkan/wsi/wsi_common.h	2026-06-30 21:59:04.657999695 +0000
+@@ -181,6 +181,7 @@
+    } win32;
+ 
+    bool sw;
++   bool is_tu_kgsl;
+ 
+    /* Set to true if the implementation is ok with linear WSI images. */
+    bool wants_linear;
+@@ -239,6 +240,11 @@
+     */
+    VkQueue (*get_blit_queue)(VkDevice device);
+ 
++   void (*kgsl_get_info)(VkPhysicalDevice _pdevice,
++                          VkDeviceMemory _memory,
++                          int *fd,
++                          uint32_t *offset);
++
+ #define WSI_CB(cb) PFN_vk##cb cb
+    WSI_CB(AllocateMemory);
+    WSI_CB(AllocateCommandBuffers);
+--- src/vulkan/wsi/wsi_common_drm.c	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/vulkan/wsi/wsi_common_drm.c	2026-06-30 21:59:04.657999695 +0000
+@@ -41,6 +41,10 @@
+ #include <stdlib.h>
+ #include <stdio.h>
+ #include <xf86drm.h>
++#include <fcntl.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
++#include <linux/dma-heap.h>
+ 
+ static VkResult
+ wsi_dma_buf_export_sync_file(int dma_buf_fd, int *sync_file_fd)
+@@ -56,7 +60,7 @@
+    };
+    int ret = drmIoctl(dma_buf_fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &export);
+    if (ret) {
+-      if (errno == ENOTTY || errno == EBADF || errno == ENOSYS) {
++      if (errno == ENOTTY || errno == EBADF || errno == ENOSYS || errno == ENODEV) {
+          no_dma_buf_sync_file = true;
+          return VK_ERROR_FEATURE_NOT_PRESENT;
+       } else {
+@@ -84,7 +88,7 @@
+    };
+    int ret = drmIoctl(dma_buf_fd, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &import);
+    if (ret) {
+-      if (errno == ENOTTY || errno == EBADF || errno == ENOSYS) {
++      if (errno == ENOTTY || errno == EBADF || errno == ENOSYS || errno == ENODEV) {
+          no_dma_buf_sync_file = true;
+          return VK_ERROR_FEATURE_NOT_PRESENT;
+       } else {
+@@ -493,6 +497,11 @@
+                             struct wsi_image *image);
+ 
+ static VkResult
++wsi_create_kgsl_image_mem(const struct wsi_swapchain *chain,
++                            const struct wsi_image_info *info,
++                            struct wsi_image *image);
++
++static VkResult
+ wsi_configure_native_image(const struct wsi_swapchain *chain,
+                            const VkSwapchainCreateInfoKHR *pCreateInfo,
+                            const struct wsi_drm_image_params *params,
+@@ -621,6 +630,9 @@
+          };
+          image_modifiers = NULL;
+          __vk_append_struct(&info->create, &info->drm_mod_list);
++      } else if (wsi->is_tu_kgsl) {
++         vk_free(&chain->alloc, image_modifiers);
++         info->create.tiling = VK_IMAGE_TILING_LINEAR;
+       } else {
+          vk_free(&chain->alloc, image_modifiers);
+          /* TODO: Add a proper error here */
+@@ -630,7 +642,10 @@
+       }
+    }
+ 
+-   info->create_mem = wsi_create_native_image_mem;
++   if (wsi->is_tu_kgsl)
++      info->create_mem = wsi_create_kgsl_image_mem;
++   else
++      info->create_mem = wsi_create_native_image_mem;
+ 
+    return VK_SUCCESS;
+ 
+@@ -748,6 +763,131 @@
+ 
+    return VK_SUCCESS;
+ }
++
++static int
++dma_heap_alloc(uint64_t size)
++{
++   static const char *heap_names[] = {
++      "/dev/dma_heap/system",
++      "/dev/dma_heap/system-uncached",
++   };
++   for (int i = 0; i < ARRAY_SIZE(heap_names); i++) {
++      int heap = open(heap_names[i], O_RDONLY);
++      if (heap < 0)
++         continue;
++      struct dma_heap_allocation_data alloc_data = {.len = size, .fd_flags = O_RDWR | O_CLOEXEC};
++      if (ioctl(heap, DMA_HEAP_IOCTL_ALLOC, &alloc_data) < 0) {
++         close(heap);
++         continue;
++      }
++      int fd = alloc_data.fd;
++      close(heap);
++      return fd;
++   }
++   return -1;
++}
++
++static int ion_alloc(uint64_t size) {
++   int fd = -1, ion_dev = open("/dev/ion", O_RDONLY);
++   if (ion_dev < 0)
++      goto fail_open;
++   struct ion_allocation_data {
++      __u64 len;
++      __u32 heap_id_mask;
++      __u32 flags;
++      __u32 fd;
++      __u32 unused;
++   } alloc_data = {
++       .len = size,
++       /* ION_HEAP_SYSTEM | ION_SYSTEM_HEAP_ID */
++       .heap_id_mask = (1U << 0) | (1U << 25),
++       .flags = 1, /* ION_FLAG_CACHED */
++   };
++   if (ioctl(ion_dev, _IOWR('I', 0, struct ion_allocation_data), &alloc_data) <
++       0)
++      goto fail_alloc;
++   fd = alloc_data.fd;
++fail_alloc:
++   close(ion_dev);
++fail_open:
++   return fd;
++};
++
++static VkResult
++wsi_create_kgsl_image_mem(const struct wsi_swapchain *chain,
++                            const struct wsi_image_info *info,
++                            struct wsi_image *image)
++{
++   const struct wsi_device *wsi = chain->wsi;
++   VkResult result;
++
++   VkMemoryRequirements reqs;
++   wsi->GetImageMemoryRequirements(chain->device, image->image, &reqs);
++
++   if (debug_get_bool_option("USE_HEAP", true)) {
++      image->dma_buf_fd = dma_heap_alloc(reqs.size);
++      if (image->dma_buf_fd < 0)
++         image->dma_buf_fd = ion_alloc(reqs.size);
++   }
++
++   const struct wsi_memory_allocate_info memory_wsi_info = {
++      .sType = VK_STRUCTURE_TYPE_WSI_MEMORY_ALLOCATE_INFO_MESA,
++      .pNext = NULL,
++      .implicit_sync = true,
++   };
++   const VkImportMemoryFdInfoKHR memory_import_info = {
++      .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
++      .pNext = &memory_wsi_info,
++      .fd = os_dupfd_cloexec(image->dma_buf_fd),
++      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
++   };
++   const VkMemoryDedicatedAllocateInfo memory_dedicated_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
++      .pNext = (image->dma_buf_fd < 0) ? &memory_wsi_info : &memory_import_info,
++      .image = image->image,
++      .buffer = VK_NULL_HANDLE,
++   };
++   const VkMemoryAllocateInfo memory_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .pNext = &memory_dedicated_info,
++      .allocationSize = reqs.size,
++      .memoryTypeIndex =
++         wsi_select_device_memory_type(wsi, reqs.memoryTypeBits),
++   };
++   result = wsi->AllocateMemory(chain->device, &memory_info,
++                                &chain->alloc, &image->memory);
++   if (result != VK_SUCCESS)
++      return result;
++
++   uint32_t dma_buf_offset = 0;
++   if (image->dma_buf_fd == -1)
++      wsi->kgsl_get_info(wsi->pdevice, image->memory, &image->dma_buf_fd,
++                 &dma_buf_offset);
++
++   image->cpu_map = mmap(0, reqs.size, PROT_READ | PROT_WRITE, MAP_SHARED,
++                             image->dma_buf_fd, dma_buf_offset);
++
++   if (image->cpu_map == MAP_FAILED)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   munmap(image->cpu_map, reqs.size);
++
++   const VkImageSubresource image_subresource = {
++      .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
++      .mipLevel = 0,
++      .arrayLayer = 0,
++   };
++   VkSubresourceLayout image_layout;
++   wsi->GetImageSubresourceLayout(chain->device, image->image,
++                                  &image_subresource, &image_layout);
++
++   image->drm_modifier = DRM_FORMAT_MOD_INVALID;
++   image->num_planes = 1;
++   image->sizes[0] = reqs.size;
++   image->row_pitches[0] = image_layout.rowPitch;
++   image->offsets[0] = dma_buf_offset;
++
++   return VK_SUCCESS;
++}
+ 
+ #define WSI_PRIME_LINEAR_STRIDE_ALIGN 256
+ 
+--- src/vulkan/wsi/wsi_common_wayland.c	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/vulkan/wsi/wsi_common_wayland.c	2026-06-30 21:59:04.661999695 +0000
+@@ -262,8 +262,10 @@
+ static bool
+ wsi_wl_use_explicit_sync(struct wsi_wl_display *display, struct wsi_device *device)
+ {
++   if (device->is_tu_kgsl)
++      return false;
+    return wsi_device_supports_explicit_sync(device) &&
+-          display->wl_syncobj != NULL;
++           display->wl_syncobj != NULL;
+ }
+ 
+ enum wsi_wl_fmt_flag {
+@@ -1933,15 +1935,14 @@
+    VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormatKHR, out,
+                           pSurfaceFormats, pSurfaceFormatCount);
+ 
+-   VkColorSpaceKHR *cs;
++      VkColorSpaceKHR *cs;
+    u_vector_foreach(cs, &display.colorspaces) {
+       struct wsi_wl_format *disp_fmt;
+       u_vector_foreach(disp_fmt, &display.formats) {
+          /* Skip formats for which we can't support both alpha & opaque
+           * formats.
+           */
+-         if (!(disp_fmt->flags & WSI_WL_FMT_ALPHA) ||
+-            !(disp_fmt->flags & WSI_WL_FMT_OPAQUE)) {
++         if (!(disp_fmt->flags & (WSI_WL_FMT_ALPHA | WSI_WL_FMT_OPAQUE))) {
+             continue;
+          }
+ 
+--- src/vulkan/wsi/wsi_common_x11.c	2025-12-04 07:30:32.000000000 +0000
++++ /root/mesa/mesa-25.2.8/src/vulkan/wsi/wsi_common_x11.c	2026-06-30 21:59:04.661999695 +0000
+@@ -66,9 +66,9 @@
+ #include "wsi_common_queue.h"
+ 
+ #ifdef HAVE_SYS_SHM_H
+-#include <sys/ipc.h>
+ #include <sys/shm.h>
+ #endif
++#include <sys/mman.h>
+ 
+ #ifndef XCB_PRESENT_OPTION_ASYNC_MAY_TEAR
+ #define XCB_PRESENT_OPTION_ASYNC_MAY_TEAR 16
+@@ -300,16 +300,23 @@
+    wsi_conn->has_dri3 = dri3_reply->present != 0;
+ #ifdef HAVE_X11_DRM
+    if (wsi_conn->has_dri3) {
+-      xcb_dri3_query_version_cookie_t ver_cookie;
+-      xcb_dri3_query_version_reply_t *ver_reply;
++      /* XWayland registers DRI3 but kills the connection on protocol requests.
++       * Detect early via XWAYLAND extension and skip the query entirely
++       * so the XCB connection stays alive for the xcb_put_image fallback. */
++      if (xwl_reply && xwl_reply->present) {
++         wsi_conn->has_dri3 = false;
++      } else {
++         xcb_dri3_query_version_cookie_t ver_cookie;
++         xcb_dri3_query_version_reply_t *ver_reply;
+ 
+-      ver_cookie = xcb_dri3_query_version(conn, 1, 4);
+-      ver_reply = xcb_dri3_query_version_reply(conn, ver_cookie, NULL);
+-      has_dri3_v1_2 = ver_reply != NULL &&
+-         (ver_reply->major_version > 1 || ver_reply->minor_version >= 2);
+-      has_dri3_v1_4 = ver_reply != NULL &&
+-         (ver_reply->major_version > 1 || ver_reply->minor_version >= 4);
+-      free(ver_reply);
++         ver_cookie = xcb_dri3_query_version(conn, 1, 4);
++         ver_reply = xcb_dri3_query_version_reply(conn, ver_cookie, NULL);
++         has_dri3_v1_2 = ver_reply != NULL &&
++            (ver_reply->major_version > 1 || ver_reply->minor_version >= 2);
++         has_dri3_v1_4 = ver_reply != NULL &&
++            (ver_reply->major_version > 1 || ver_reply->minor_version >= 4);
++         free(ver_reply);
++      }
+    }
+ #endif
+ 
+@@ -403,6 +410,11 @@
+ {
+   if (wsi_conn->has_dri3)
+     return true;
++  /* XWayland may register DRI3 without functional protocol requests.
++   * We still advertise support — the swapchain code detects this and
++   * uses DRM images with xcb_put_image fallback instead. */
++  if (wsi_conn->is_xwayland)
++    return true;
+   if (!wsi_conn->is_proprietary_x11) {
+     fprintf(stderr, "vulkan: No DRI3 support detected - required for presentation\n"
+                     "Note: you can probably enable DRI3 in your Xorg config\n");
+@@ -1103,6 +1115,7 @@
+    uint32_t                                  sync_fence;
+    xcb_shm_seg_t                             shmseg;
+    int                                       shmid;
++   int                                       shmfd;
+    uint8_t *                                 shmaddr;
+    uint64_t                                  present_id;
+    VkPresentModeKHR                          present_mode;
+@@ -1131,6 +1144,7 @@
+    bool                                         has_dri3_modifiers;
+    bool                                         has_mit_shm;
+    bool                                         has_async_may_tear;
++   bool                                         xwl_fallback;
+ 
+    xcb_connection_t *                           conn;
+    xcb_window_t                                 window;
+@@ -1407,8 +1421,49 @@
+ 
+    return VK_SUCCESS;
+ }
++
+ #ifdef HAVE_X11_DRM
+ /**
++ * XWayland fallback: read back GPU image to CPU and present via xcb_put_image.
++ */
++static VkResult
++x11_present_to_x11_xwl(struct x11_swapchain *chain, uint32_t image_index)
++{
++   struct x11_image *image = &chain->images[image_index];
++   int stride_b = image->base.row_pitches[0];
++   uint32_t size = stride_b * chain->extent.height;
++
++   void *map = mmap(NULL, size, PROT_READ, MAP_SHARED,
++                    image->base.dma_buf_fd, 0);
++   if (map != MAP_FAILED) {
++#if defined(DMA_BUF_IOCTL_SYNC)
++      struct dma_buf_sync sync = {
++         .flags = DMA_BUF_SYNC_READ | DMA_BUF_SYNC_START,
++      };
++      ioctl(image->base.dma_buf_fd, DMA_BUF_IOCTL_SYNC, &sync);
++#endif
++      xcb_void_cookie_t cookie;
++      cookie = xcb_put_image(chain->conn, XCB_IMAGE_FORMAT_Z_PIXMAP,
++                             chain->window,
++                             chain->gc,
++                             stride_b / 4,
++                             chain->extent.height,
++                             0, 0, 0, chain->depth,
++                             size, map);
++      xcb_discard_reply(chain->conn, cookie.sequence);
++      xcb_flush(chain->conn);
++#if defined(DMA_BUF_IOCTL_SYNC)
++      sync.flags = DMA_BUF_SYNC_READ | DMA_BUF_SYNC_END;
++      ioctl(image->base.dma_buf_fd, DMA_BUF_IOCTL_SYNC, &sync);
++#endif
++      munmap(map, size);
++   }
++
++   wsi_queue_push(&chain->acquire_queue, image_index);
++   return VK_SUCCESS;
++}
++
++/**
+  * Send image to X server via Present extension.
+  */
+ static VkResult
+@@ -1728,7 +1783,9 @@
+    x11_capture_trace(chain);
+ 
+    VkResult result;
+-   if (chain->base.wsi->sw && !chain->has_mit_shm)
++   if (chain->xwl_fallback)
++      result = x11_present_to_x11_xwl(chain, image_index);
++   else if (chain->base.wsi->sw && !chain->has_mit_shm)
+       result = x11_present_to_x11_sw(chain, image_index);
+    else
+ #ifdef HAVE_X11_DRM
+@@ -2082,24 +2139,35 @@
+ static uint8_t *
+ alloc_shm(struct wsi_image *imagew, unsigned size)
+ {
+-#ifdef HAVE_SYS_SHM_H
+    struct x11_image *image = (struct x11_image *)imagew;
+-   image->shmid = shmget(IPC_PRIVATE, size, IPC_CREAT | 0600);
+-   if (image->shmid < 0)
+-      return NULL;
+ 
+-   uint8_t *addr = (uint8_t *)shmat(image->shmid, 0, 0);
+-   /* mark the segment immediately for deletion to avoid leaks */
+-   shmctl(image->shmid, IPC_RMID, 0);
++#ifdef HAVE_SYS_SHM_H
++   image->shmid = shmget(IPC_PRIVATE, size, IPC_CREAT | 0600);
++   if (image->shmid >= 0) {
++      uint8_t *addr = (uint8_t *)shmat(image->shmid, 0, 0);
++      shmctl(image->shmid, IPC_RMID, 0);
++      if (addr != (uint8_t *) -1) {
++         image->shmaddr = addr;
++         return addr;
++      }
++   }
++#endif
+ 
+-   if (addr == (uint8_t *) -1)
++   int fd = memfd_create("wsi_shm", MFD_CLOEXEC);
++   if (fd < 0)
+       return NULL;
+-
++   if (ftruncate(fd, size) < 0) {
++      close(fd);
++      return NULL;
++   }
++   uint8_t *addr = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++   if (addr == MAP_FAILED) {
++      close(fd);
++      return NULL;
++   }
++   image->shmfd = fd;
+    image->shmaddr = addr;
+    return addr;
+-#else
+-   return NULL;
+-#endif
+ }
+ 
+ static VkResult
+@@ -2111,12 +2179,12 @@
+    VkResult result;
+ 
+    result = wsi_create_image(&chain->base, &chain->base.image_info,
+-                             &image->base);
++                              &image->base);
+    if (result != VK_SUCCESS)
+       return result;
+ 
+    image->update_region = None;
+-   if (chain->base.wsi->sw && !chain->has_mit_shm)
++   if ((chain->base.wsi->sw && !chain->has_mit_shm) || chain->xwl_fallback)
+       return VK_SUCCESS;
+ 
+ #ifdef HAVE_X11_DRM
+@@ -2129,7 +2197,6 @@
+ 
+    if (chain->base.wsi->sw) {
+       image->shmseg = xcb_generate_id(chain->conn);
+-
+       xcb_shm_attach(chain->conn,
+                      image->shmseg,
+                      image->shmid,
+@@ -2269,7 +2336,8 @@
+                  struct x11_image *image)
+ {
+    xcb_void_cookie_t cookie;
+-   if (!chain->base.wsi->sw || chain->has_mit_shm) {
++   if (!chain->xwl_fallback &&
++       (!chain->base.wsi->sw || chain->has_mit_shm)) {
+ #ifdef HAVE_X11_DRM
+       cookie = xcb_sync_destroy_fence(chain->conn, image->sync_fence);
+       xcb_discard_reply(chain->conn, cookie.sequence);
+@@ -2689,6 +2757,15 @@
+          .alloc_shm = wsi_conn->has_mit_shm ? &alloc_shm : NULL,
+       };
+       image_params = &cpu_image_params.base;
++   } else if (wsi_conn->is_xwayland && !wsi_conn->has_dri3) {
++      /* XWayland without DRI3: use DRM images but skip all DRI3 protocol requests */
++      drm_image_params = (struct wsi_drm_image_params) {
++         .base.image_type = WSI_IMAGE_TYPE_DRM,
++         .same_gpu = false,
++         .num_modifier_lists = 0,
++         .explicit_sync = false,
++      };
++      image_params = &drm_image_params.base;
+    } else {
+ #ifdef HAVE_X11_DRM
+       drm_image_params = (struct wsi_drm_image_params) {
+@@ -2696,11 +2773,11 @@
+          .same_gpu = wsi_x11_check_dri3_compatible(wsi_device, conn),
+          .explicit_sync =
+ #ifdef HAVE_DRI3_EXPLICIT_SYNC
+-            wsi_conn->has_dri3_explicit_sync &&
+-            (present_caps & XCB_PRESENT_CAPABILITY_SYNCOBJ) &&
+-            wsi_device_supports_explicit_sync(wsi_device),
++             wsi_conn->has_dri3_explicit_sync &&
++             (present_caps & XCB_PRESENT_CAPABILITY_SYNCOBJ) &&
++             wsi_device_supports_explicit_sync(wsi_device),
+ #else
+-            false,
++             false,
+ #endif
+       };
+       if (wsi_device->supports_modifiers) {
+@@ -2748,6 +2825,7 @@
+    chain->status = VK_SUCCESS;
+    chain->has_dri3_modifiers = wsi_conn->has_dri3_modifiers;
+    chain->has_mit_shm = wsi_conn->has_mit_shm;
++   chain->xwl_fallback = wsi_conn->is_xwayland && !wsi_conn->has_dri3;
+    chain->has_async_may_tear = present_caps & XCB_PRESENT_CAPABILITY_ASYNC_MAY_TEAR;
+ 
+    /* When images in the swapchain don't fit the window, X can still present them, but it won't

@@ -1,0 +1,14 @@
+[workspace]
+resolver = "1"
+members = [
+    "apk",
+    "appbundle",
+    "appimage",
+    "mvn",
+    "msix",
+    "pri",
+    "xbuild",
+    "xcommon",
+]
+default-members = ["xbuild"]
+exclude = ["examples"]

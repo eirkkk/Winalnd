@@ -1,0 +1,565 @@
+From: Winland XWayland stride diagnostic (Present SEGV triage)
+Subject: [PATCH 09] stridecheck: MPH wrapper + SHM-ALLOC/COPY/REFUSE lines + guard
+
+Covers the Present copy path (present_copy_region -> fbCopyArea ->
+pixman_blt) at the mutation point: chains screen->ModifyPixmapHeader,
+logs every devKind/ptr change of tracked pixmaps with caller
+(absolute + fbase-relative), enforces devKind*h <= backing.
+Fix (restore + FALSE) is gated behind XWAYLAND_ALIGN_STRIDE=1;
+shm realloc is deliberately deferred.
+
+---
+diff --git a/hw/xwayland/xwayland-dri3-cpu.c b/hw/xwayland/xwayland-dri3-cpu.c
+index 0e67a815..6a47bff6 100644
+--- a/hw/xwayland/xwayland-dri3-cpu.c
++++ b/hw/xwayland/xwayland-dri3-cpu.c
+@@ -37,6 +37,7 @@
+ #include "xwayland-lorie-buffer.h"
+ #include "xwayland-monitor.h"
+ #include "xwayland-crashdiag.h"
++#include "xwayland-stridecheck.h"
+ #include "xwayland-screen.h"
+ 
+ /* Termux:X11 DRI3 modifier sentinels (lorie InitOutput.c). */
+@@ -71,6 +72,13 @@ xwl_dri3_cpu_destroy_pixmap(PixmapPtr pixmap) {
+     return (*xwl_dri3_cpu_saved_destroy)(pixmap);
+ }
+ 
++struct XwlLorieBuffer *
++xwl_dri3_cpu_pixmap_buf(PixmapPtr pixmap) {
++    struct xwl_dri3_cpu_priv *priv =
++        dixLookupPrivate(&pixmap->devPrivates, &xwl_dri3_cpu_pixmap_key);
++    return priv ? priv->buf : NULL;
++}
++
+ static PixmapPtr
+ xwl_dri3_cpu_attach(ScreenPtr screen, XwlLorieBuffer *buf, int width,
+                     int height, int depth, int stride_bytes, void *pixels) {
+@@ -329,6 +337,12 @@ xwl_dri3_cpu_init(ScreenPtr screen) {
+     xwl_dri3_cpu_saved_destroy = screen->DestroyPixmap;
+     screen->DestroyPixmap = xwl_dri3_cpu_destroy_pixmap;
+ 
++    /* STRIDE DIAGNOSTIC (Present SEGV triage): chain ModifyPixmapHeader
++     * to log every devKind/ptr mutation of tracked pixmaps and enforce
++     * devKind*h <= backing (covers the Present path too, which bypasses
++     * the xwayland CopyArea call sites). See xwayland-stridecheck.h. */
++    xwl_stridecheck_init(screen);
++
+     if (!dri3_screen_init(screen, &xwl_dri3_cpu_info))
+         return FALSE;
+ 
+diff --git a/hw/xwayland/xwayland-dri3-cpu.h b/hw/xwayland/xwayland-dri3-cpu.h
+index 299fa0ef..e863c00a 100644
+--- a/hw/xwayland/xwayland-dri3-cpu.h
++++ b/hw/xwayland/xwayland-dri3-cpu.h
+@@ -11,4 +11,9 @@
+  * DRI3 otherwise). */
+ Bool xwl_dri3_cpu_init(ScreenPtr screen);
+ 
++/* Imported buffer behind a DRI3-CPU pixmap, NULL when not ours.
++ * Used by the stride guard (xwayland-stridecheck.c). */
++struct XwlLorieBuffer;
++struct XwlLorieBuffer *xwl_dri3_cpu_pixmap_buf(PixmapPtr pixmap);
++
+ #endif /* XWAYLAND_DRI3_CPU_H */
+diff --git a/hw/xwayland/xwayland-lorie-buffer.c b/hw/xwayland/xwayland-lorie-buffer.c
+index a9b95f9d..87c4a904 100644
+--- a/hw/xwayland/xwayland-lorie-buffer.c
++++ b/hw/xwayland/xwayland-lorie-buffer.c
+@@ -33,6 +33,16 @@ struct XwlLorieBuffer {
+     off_t offset;
+ };
+ 
++/* Mapped length of an FD-backed buffer (0 when not FD-backed).
++ * Used by the stride guard (xwayland-stridecheck.c). */
++size_t
++XwlLorieBuffer_size(XwlLorieBuffer* buffer)
++{
++    if (!buffer || buffer->desc.type != XWL_LORIEBUFFER_FD)
++        return 0;
++    return buffer->size;
++}
++
+ __attribute__((unused))
+ static int xwl_memfd_create(const char *name, unsigned int flags) {
+ #ifndef __NR_memfd_create
+diff --git a/hw/xwayland/xwayland-lorie-buffer.h b/hw/xwayland/xwayland-lorie-buffer.h
+index da8f2db1..1b0d57c9 100644
+--- a/hw/xwayland/xwayland-lorie-buffer.h
++++ b/hw/xwayland/xwayland-lorie-buffer.h
+@@ -16,6 +16,7 @@
+ 
+ #pragma once
+ #include <fcntl.h>
++#include <stddef.h>
+ #include <linux/ashmem.h>
+ #include <android/hardware_buffer.h>
+ 
+@@ -77,6 +78,9 @@ const XwlLorieBuffer_Desc* _Nonnull XwlLorieBuffer_description(XwlLorieBuffer* _
+ /* Dup'd fd of an FD-backed buffer (-1 otherwise); does not transfer ownership. */
+ int XwlLorieBuffer_fd(XwlLorieBuffer* _Nullable buffer);
+ 
++/* Mapped length of an FD-backed buffer (0 otherwise). */
++size_t XwlLorieBuffer_size(XwlLorieBuffer* _Nullable buffer);
++
+ /* CPU access: mmap pointer for FD, AHardwareBuffer_lock for AHB. */
+ int XwlLorieBuffer_lock(XwlLorieBuffer* _Nullable buffer, void* _Nullable * _Nonnull out);
+ int XwlLorieBuffer_unlock(XwlLorieBuffer* _Nullable buffer);
+diff --git a/hw/xwayland/xwayland-monitor.c b/hw/xwayland/xwayland-monitor.c
+index d9129049..2d3beabb 100644
+--- a/hw/xwayland/xwayland-monitor.c
++++ b/hw/xwayland/xwayland-monitor.c
+@@ -35,6 +35,8 @@ static struct {
+     uint64_t flips_refused_unknown;
+     uint64_t live_imported;
+     uint64_t imported_destroyed;
++    /* Stride-guard refusals (devKind*h > backing): torn frame, no crash. */
++    uint64_t copies_refused;
+ } g_mon;
+ 
+ static const char *
+@@ -103,12 +105,18 @@ xwl_monitor_on_flip_refused(int reason)
+         g_mon.flips_refused_unknown++;
+ }
+ 
++void
++xwl_monitor_on_copy_refused(void)
++{
++    g_mon.copies_refused++;
++}
++
+ void
+ xwl_monitor_dump(void)
+ {
+     ErrorF("xwl-monitor: import ok=%llu (1274=%llu lin/inv=%llu ahb=%llu other=%llu) "
+            "rejects=%llu last_reject=%s frames=%llu flips_refused=%llu (unknown=%llu) "
+-           "live_imported=%llu destroyed=%llu\n",
++           "live_imported=%llu destroyed=%llu refused=%llu\n",
+            (unsigned long long) g_mon.imports_ok,
+            (unsigned long long) g_mon.imports_1274,
+            (unsigned long long) g_mon.imports_linear_or_invalid,
+@@ -120,5 +128,6 @@ xwl_monitor_dump(void)
+            (unsigned long long) g_mon.flips_refused,
+            (unsigned long long) g_mon.flips_refused_unknown,
+            (unsigned long long) g_mon.live_imported,
+-           (unsigned long long) g_mon.imported_destroyed);
++           (unsigned long long) g_mon.imported_destroyed,
++           (unsigned long long) g_mon.copies_refused);
+ }
+diff --git a/hw/xwayland/xwayland-monitor.h b/hw/xwayland/xwayland-monitor.h
+index e3962a28..f61fc954 100644
+--- a/hw/xwayland/xwayland-monitor.h
++++ b/hw/xwayland/xwayland-monitor.h
+@@ -34,6 +34,9 @@ void xwl_monitor_on_frame_presented(void);
+ /* Flip refused by xwl_present_check_flip wrapper (reason may be UNKNOWN). */
+ void xwl_monitor_on_flip_refused(int reason);
+ 
++/* Stride-guard refusal (devKind*h > backing): counted, never crashes. */
++void xwl_monitor_on_copy_refused(void);
++
+ /* Emit the one-line summary now (also auto-emitted every 120 frames). */
+ void xwl_monitor_dump(void);
+ 
+diff --git a/hw/xwayland/xwayland-shm.c b/hw/xwayland/xwayland-shm.c
+index faca5224..bd13194b 100644
+--- a/hw/xwayland/xwayland-shm.c
++++ b/hw/xwayland/xwayland-shm.c
+@@ -278,6 +278,11 @@ xwl_shm_create_pixmap(ScreenPtr screen,
+ 
+     xwl_pixmap->buffer = NULL;
+     xwl_pixmap->size = size;
++    /* STRIDE DIAGNOSTIC (Present SEGV triage): allocation-side geometry.
++     * Pixman reads this pixmap with devKind (see xwl-stride MPH/COPY
++     * lines); size < devKind*height walks OOB. Always logged. */
++    ErrorF("xwl-stride: SHM-ALLOC pixmap=%p %dx%d d=%d stride=%zu size=%zu\n",
++           (void *)pixmap, width, height, depth, stride, size);
+     fd = os_create_anonymous_file(size);
+     if (fd < 0)
+         goto err_free_xwl_pixmap;
+@@ -347,6 +352,17 @@ xwl_shm_pixmap_get_wl_buffer(PixmapPtr pixmap)
+     return xwl_pixmap->buffer;
+ }
+ 
++size_t
++xwl_shm_backing_size(PixmapPtr pixmap)
++{
++    struct xwl_pixmap *xwl_pixmap = xwl_pixmap_get(pixmap);
++
++    if (!xwl_pixmap)
++        return 0;
++
++    return xwl_pixmap->size;
++}
++
+ Bool
+ xwl_shm_create_screen_resources(ScreenPtr screen)
+ {
+diff --git a/hw/xwayland/xwayland-shm.h b/hw/xwayland/xwayland-shm.h
+index 3c94000b..77a0e8e9 100644
+--- a/hw/xwayland/xwayland-shm.h
++++ b/hw/xwayland/xwayland-shm.h
+@@ -37,5 +37,8 @@ PixmapPtr xwl_shm_create_pixmap(ScreenPtr screen, int width, int height,
+                                 int depth, unsigned int hint);
+ Bool xwl_shm_destroy_pixmap(PixmapPtr pixmap);
+ struct wl_buffer *xwl_shm_pixmap_get_wl_buffer(PixmapPtr pixmap);
++/* Backing memfd size of an xwl-shm pixmap, 0 when not shm-tracked.
++ * Used by the stride guard (xwayland-stridecheck.c). */
++size_t xwl_shm_backing_size(PixmapPtr pixmap);
+ 
+ #endif /* XWAYLAND_SHM_H */
+diff --git a/hw/xwayland/xwayland-window-buffers.c b/hw/xwayland/xwayland-window-buffers.c
+index a470ef31..3144238b 100644
+--- a/hw/xwayland/xwayland-window-buffers.c
++++ b/hw/xwayland/xwayland-window-buffers.c
+@@ -31,6 +31,7 @@
+ #include "xwayland-window.h"
+ #include "xwayland-pixmap.h"
+ #include "xwayland-screen.h"
++#include "xwayland-stridecheck.h"
+ #include "xwayland-glamor-gbm.h"
+ #include "xwayland-window-buffers.h"
+ #ifdef XWL_HAS_GLAMOR
+@@ -66,12 +67,18 @@ copy_pixmap_area(PixmapPtr src_pixmap, PixmapPtr dst_pixmap,
+         FatalError("GetScratchGC failed for depth %d", dst_pixmap->drawable.depth);
+ 
+     ValidateGC(&dst_pixmap->drawable, pGC);
++    /* STRIDE GUARD (Present SEGV triage): skip copies that would read
++     * past a tracked backing store (torn frame, no crash). */
++    if (!xwl_stridecheck_copy_ok(src_pixmap, dst_pixmap, x, y, width, height,
++                                 "window-buffers"))
++        goto out;
+     (void) (*pGC->ops->CopyArea) (&src_pixmap->drawable,
+                                   &dst_pixmap->drawable,
+                                   pGC,
+                                   x, y,
+                                   width, height,
+                                   x, y);
++ out:
+     FreeScratchGC(pGC);
+ }
+ 
+diff --git a/hw/xwayland/xwayland-window.c b/hw/xwayland/xwayland-window.c
+index 86d016e9..cd74093a 100644
+--- a/hw/xwayland/xwayland-window.c
++++ b/hw/xwayland/xwayland-window.c
+@@ -42,6 +42,7 @@
+ #include "xwayland-types.h"
+ #include "xwayland-input.h"
+ #include "xwayland-monitor.h"
++#include "xwayland-stridecheck.h"
+ #include "xwayland-pixmap.h"
+ #include "xwayland-present.h"
+ #include "xwayland-screen.h"
+@@ -266,6 +267,17 @@ xwl_source_validate(DrawablePtr drawable, int x, int y, int width, int height,
+         pbox = RegionRects(&region);
+         nbox = RegionNumRects(&region);
+         while (nbox--) {
++            /* STRIDE GUARD (Present SEGV triage): skip boxes that would
++             * read past a tracked backing store (torn frame, no crash).
++             * The Present path is guarded at the MPH wrapper instead. */
++            if (!xwl_stridecheck_copy_ok(src_pix, dst_pix,
++                                        pbox->x1, pbox->y1,
++                                        pbox->x2 - pbox->x1,
++                                        pbox->y2 - pbox->y1,
++                                        "surface-validate")) {
++                pbox++;
++                continue;
++            }
+             (void) (*pGC->ops->CopyArea) (&src_pix->drawable,
+                                           &dst_pix->drawable,
+                                           pGC,
+diff --git a/hw/xwayland/meson.build b/hw/xwayland/meson.build
+index 2f227a08..c3dad751 100644
+--- a/hw/xwayland/meson.build
++++ b/hw/xwayland/meson.build
+@@ -13,6 +13,8 @@ srcs = [
+     'xwayland-lorie-buffer.h',
+     'xwayland-monitor.c',
+     'xwayland-monitor.h',
++    'xwayland-stridecheck.c',
++    'xwayland-stridecheck.h',
+     'xwayland-pixmap.c',
+     'xwayland-pixmap.h',
+     'xwayland-present.c',
+diff --git a/hw/xwayland/xwayland-stridecheck.c b/hw/xwayland/xwayland-stridecheck.c
+new file mode 100644
+index 0000000..a03434f
+--- /dev/null
++++ b/hw/xwayland/xwayland-stridecheck.c
+@@ -0,0 +1,221 @@
++/*
++ * XWayland stride diagnostic + defensive guard (Winland).
++ * See xwayland-stridecheck.h for the design note.
++ */
++
++#include <xwayland-config.h>
++
++#include <dlfcn.h>
++#include <stdlib.h>
++
++#include "os.h"
++
++#include "xwayland-stridecheck.h"
++#include "xwayland-pixmap.h"
++#include "xwayland-shm.h"
++#include "xwayland-dri3-cpu.h"
++#include "xwayland-lorie-buffer.h"
++#include "xwayland-monitor.h"
++
++static ModifyPixmapHeaderProcPtr xwl_stride_saved_mph;
++static Bool xwl_stride_installed;
++
++/* Cached env gates (X server is single threaded here). */
++static int xwl_stride_fix_cached = -1;
++static int xwl_stride_dbg_cached = -1;
++
++static Bool
++xwl_stride_fix_enabled(void)
++{
++    if (xwl_stride_fix_cached < 0) {
++        const char *e = getenv("XWAYLAND_ALIGN_STRIDE");
++        xwl_stride_fix_cached = (e && e[0] == '1');
++    }
++    return xwl_stride_fix_cached;
++}
++
++static Bool
++xwl_stride_dbg_enabled(void)
++{
++    if (xwl_stride_dbg_cached < 0)
++        xwl_stride_dbg_cached = getenv("XWAYLAND_DRI3_DEBUG") != NULL;
++    return xwl_stride_dbg_cached;
++}
++
++/* Rate limiter: first violation per pixmap pointer is logged, later ones
++ * only bump the totals (log must survive at frame rate). */
++#define XWL_STRIDE_RING 16
++static void *xwl_stride_seen[XWL_STRIDE_RING];
++static int xwl_stride_seen_pos;
++static unsigned long long xwl_stride_refused_total;
++
++static Bool
++xwl_stride_seen_before(void *p)
++{
++    int i;
++    for (i = 0; i < XWL_STRIDE_RING; i++) {
++        if (xwl_stride_seen[i] == p)
++            return TRUE;
++    }
++    xwl_stride_seen[xwl_stride_seen_pos] = p;
++    xwl_stride_seen_pos = (xwl_stride_seen_pos + 1) % XWL_STRIDE_RING;
++    return FALSE;
++}
++
++size_t
++xwl_stridecheck_backing(PixmapPtr pixmap)
++{
++    XwlLorieBuffer *buf;
++    size_t sz;
++
++    if (!pixmap || !xwl_stride_installed)
++        return 0;
++    if (xwl_pixmap_get(pixmap)) {
++        sz = xwl_shm_backing_size(pixmap);
++        if (sz)
++            return sz;
++    }
++    buf = xwl_dri3_cpu_pixmap_buf(pixmap);
++    if (buf)
++        return XwlLorieBuffer_size(buf);
++    return 0;
++}
++
++static Bool
++xwl_stride_tracked(PixmapPtr pixmap)
++{
++    if (!pixmap)
++        return FALSE;
++    return xwl_pixmap_get(pixmap) != NULL ||
++        xwl_dri3_cpu_pixmap_buf(pixmap) != NULL;
++}
++
++static Bool
++xwl_stride_mph(PixmapPtr pixmap, int width, int height, int depth,
++               int bpp, int devKind, void *pPixData)
++{
++    int old_kind, old_w, old_h;
++    void *old_ptr;
++    Bool tracked, ok;
++
++    if (!pixmap)
++        return (*xwl_stride_saved_mph)(pixmap, width, height, depth,
++                                       bpp, devKind, pPixData);
++    old_kind = pixmap->devKind;
++    old_w = pixmap->drawable.width;
++    old_h = pixmap->drawable.height;
++    old_ptr = pixmap->devPrivate.ptr;
++    tracked = xwl_stride_tracked(pixmap);
++
++    ok = (*xwl_stride_saved_mph)(pixmap, width, height, depth,
++                                 bpp, devKind, pPixData);
++    if (tracked && ok) {
++        Dl_info di;
++        void *ret = __builtin_return_address(0);
++        unsigned long rel = 0;
++        size_t backing, need;
++
++        if (dladdr(ret, &di) && di.dli_fbase)
++            rel = (unsigned long)((char *)ret - (char *)di.dli_fbase);
++        ErrorF("xwl-stride: MPH pixmap=%p id=%lu %dx%d d=%d kind %d->%d "
++               "ptr %p->%p caller=%p rel=0x%lx\n",
++               (void *)pixmap, (unsigned long)pixmap->drawable.id,
++               width, height, depth, old_kind, pixmap->devKind,
++               old_ptr, pixmap->devPrivate.ptr, ret, rel);
++
++        /* Invariant: what pixman will read (devKind*h) must fit the
++         * backing store. This single check covers every copy path,
++         * including present_copy_region which bypasses xwayland. */
++        backing = xwl_stridecheck_backing(pixmap);
++        need = (size_t)pixmap->devKind *
++            (size_t)pixmap->drawable.height;
++        if (backing && need > backing) {
++            Bool first = !xwl_stride_seen_before(pixmap);
++            xwl_stride_refused_total++;
++            xwl_monitor_on_copy_refused();
++            if (first) {
++                ErrorF("xwl-stride: VIOLATION pixmap=%p need=%zu backing=%zu "
++                       "fix=%d total=%llu\n",
++                       (void *)pixmap, need, backing,
++                       xwl_stride_fix_enabled(),
++                       xwl_stride_refused_total);
++            }
++            if (xwl_stride_fix_enabled()) {
++                /* shm realloc is deliberately deferred (unproven which
++                 * side is wrong); refuse the bad mutation instead:
++                 * restore the old header so no copy can walk OOB. */
++                (*xwl_stride_saved_mph)(pixmap, old_w, old_h, depth,
++                                        bpp, old_kind, old_ptr);
++                ErrorF("xwl-stride: REFUSED-MPH pixmap=%p restored kind=%d\n",
++                       (void *)pixmap, old_kind);
++                return FALSE;
++            }
++        }
++    }
++    return ok;
++}
++
++Bool
++xwl_stridecheck_copy_ok(PixmapPtr src, PixmapPtr dst,
++                        int x, int y, int w, int h, const char *site)
++{
++    PixmapPtr sides[2] = { src, dst };
++    const char *names[2] = { "src", "dst" };
++    int i;
++
++    (void)x;
++    (void)w;
++    if (!xwl_stride_installed)
++        return TRUE;
++    for (i = 0; i < 2; i++) {
++        PixmapPtr p = sides[i];
++        size_t backing, need_full, need_box;
++        if (!p)
++            return FALSE;
++        backing = xwl_stridecheck_backing(p);
++        if (!backing)
++            continue; /* unknown backing: allow, MPH invariant still guards */
++        need_full = (size_t)p->devKind * (size_t)p->drawable.height;
++        need_box = (size_t)p->devKind * (size_t)(y + h);
++        if (need_full > backing || need_box > backing) {
++            Bool first = !xwl_stride_seen_before(p);
++            xwl_stride_refused_total++;
++            xwl_monitor_on_copy_refused();
++            if (first) {
++                ErrorF("xwl-stride: REFUSE %s=%p site=%s need_full=%zu "
++                       "need_box=%zu backing=%zu (kind=%d h=%d y=%d boxh=%d) "
++                       "total=%llu\n",
++                       names[i], (void *)p, site ? site : "?",
++                       need_full, need_box, backing,
++                       p->devKind, p->drawable.height, y, h,
++                       xwl_stride_refused_total);
++            }
++            return FALSE;
++        }
++    }
++    if (xwl_stride_dbg_enabled()) {
++        ErrorF("xwl-stride: COPY site=%s src=%p %dx%d kind=%d ptr=%p "
++               "backing=%zu dst=%p %dx%d kind=%d ptr=%p backing=%zu "
++               "box=%dx%d@%d,%d\n",
++               site ? site : "?",
++               (void *)src, src->drawable.width, src->drawable.height,
++               src->devKind, src->devPrivate.ptr,
++               xwl_stridecheck_backing(src),
++               (void *)dst, dst->drawable.width, dst->drawable.height,
++               dst->devKind, dst->devPrivate.ptr,
++               xwl_stridecheck_backing(dst),
++               w, h, x, y);
++    }
++    return TRUE;
++}
++
++Bool
++xwl_stridecheck_init(ScreenPtr screen)
++{
++    if (xwl_stride_installed)
++        return TRUE;
++    xwl_stride_saved_mph = screen->ModifyPixmapHeader;
++    screen->ModifyPixmapHeader = xwl_stride_mph;
++    xwl_stride_installed = TRUE;
++    return TRUE;
++}
+diff --git a/hw/xwayland/xwayland-stridecheck.h b/hw/xwayland/xwayland-stridecheck.h
+new file mode 100644
+index 0000000..25dc673
+--- /dev/null
++++ b/hw/xwayland/xwayland-stridecheck.h
+@@ -0,0 +1,49 @@
++/*
++ * XWayland stride diagnostic + defensive guard (Winland).
++ *
++ * Root-cause triage for the production Present-path SIGSEGV (pixman NEON
++ * SRC composite reading past the end of an xwayland-shared backing store):
++ * symbolization put the fault in pixman_composite_src_8888_8888_asm_neon
++ * (src read), while the shm backing pixmap was allocated with
++ * stride=PixmapBytePad (3456) and read with devKind=3584.
++ *
++ * This file answers "who changed devKind?" by chaining
++ * screen->ModifyPixmapHeader (same technique as the DestroyPixmap chain in
++ * xwl_dri3_cpu_init) and logging every mutation of a tracked pixmap
++ * (xwl-shm or DRI3-import) with old->new devKind/ptr plus the caller
++ * (absolute + fbase-relative, ready for addr2line).
++ *
++ * Enforcement (covers ALL copy paths, including present_copy_region which
++ * bypasses the xwayland CopyArea call sites and funnels straight into
++ * fbCopyArea -> pixman_blt):
++ *  - invariant devKind*h <= backing size checked after every mutation;
++ *  - violation is always logged; with XWAYLAND_ALIGN_STRIDE=1 the bad
++ *    mutation is refused (old header restored, FALSE returned).
++ *  - xwl_stridecheck_copy_ok() is a second cheap guard at the two
++ *    xwayland CopyArea sites (surface validate + window buffers).
++ *
++ * Confined to xwayland files. fb/ and present/ are NOT touched.
++ */
++#ifndef XWAYLAND_STRIDECHECK_H
++#define XWAYLAND_STRIDECHECK_H
++
++#include <xwayland-config.h>
++
++#include "scrnintstr.h"
++#include "pixmapstr.h"
++
++/* Install the ModifyPixmapHeader wrapper. Call once from xwl_dri3_cpu_init
++ * (non-glamor only, same place as the DestroyPixmap chain). */
++Bool xwl_stridecheck_init(ScreenPtr screen);
++
++/* Known backing-store size of a tracked pixmap (shm memfd or DRI3 import
++ * mmap), 0 when unknown/untracked (guard treats 0 as "allow"). */
++size_t xwl_stridecheck_backing(PixmapPtr pixmap);
++
++/* Pre-copy guard for the xwayland CopyArea sites. Logs the COPY line
++ * (behind XWAYLAND_DRI3_DEBUG) and REFUSEs (always, rate-limited) when
++ * devKind*h exceeds the known backing of either side. */
++Bool xwl_stridecheck_copy_ok(PixmapPtr src, PixmapPtr dst,
++                             int x, int y, int w, int h, const char *site);
++
++#endif /* XWAYLAND_STRIDECHECK_H */

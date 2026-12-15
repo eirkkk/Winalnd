@@ -1,0 +1,57 @@
+From: winland
+Subject: [xkbcomp] absolute-path override via XWAYLAND_XKBCOMP
+
+RunXkbComp() execs "<XKB_BIN_DIR>/xkbcomp" with a baked directory and a
+fixed binary name. On Android the executable must live in
+nativeLibraryDir (exec from filesDir is blocked on API 29+), whose path
+varies per install and whose file carries a lib*.so name -- neither can
+be baked at compile time.
+
+This patch adds an override: if $XWAYLAND_XKBCOMP names an existing
+executable absolute path, its dirname/basename replace the baked
+directory and the fixed "xkbcomp" name. Fallback chain untouched.
+diff --git a/xkb/tmp/old_ddxLoad.c b/xkb/tmp/new_ddxLoad.c
+--- a/xkb/ddxLoad.c
++++ b/xkb/ddxLoad.c
+@@ -129,6 +129,8 @@ RunXkbComp(xkbcomp_buffer_callback callback, void *userdata)
+     char *xkbbasedirflag = NULL;
+     const char *xkbbindir = emptystring;
+     const char *xkbbindirsep = emptystring;
++    char envbindir[PATH_MAX];
++    const char *xkbcompname = "xkbcomp";
+ 
+ #ifdef WIN32
+     /* WIN32 has no popen. The input must be stored in a file which is
+@@ -165,10 +167,30 @@ RunXkbComp(xkbcomp_buffer_callback callback, void *userdata)
+         }
+     }
+ 
++    /* Per-binary override (winland): absolute path to the xkbcomp
++     * executable, e.g. <nativeLibraryDir>/libxkbcomp.so. Needed because
++     * XKB_BIN_DIR is baked at compile time while the executable location
++     * varies per install (and filesDir exec is blocked on API 29+). */
++    {
++        const char *env_bin = getenv("XWAYLAND_XKBCOMP");
++        if (env_bin && env_bin[0] == '/') {
++            const char *slash = strrchr(env_bin, '/');
++            size_t dirlen = slash ? (size_t)(slash - env_bin) : 0;
++            if (slash && slash[1] != '\0' && dirlen < sizeof(envbindir) &&
++                access(env_bin, X_OK) == 0) {
++                memcpy(envbindir, env_bin, dirlen);
++                envbindir[dirlen] = '\0';
++                xkbbindir = envbindir;
++                xkbbindirsep = "/";
++                xkbcompname = slash + 1;
++            }
++        }
++    }
++
+     if (asprintf(&buf,
+-                 "\"%s%sxkbcomp\" -w %d %s -xkm \"%s\" "
++                 "\"%s%s%s\" -w %d %s -xkm \"%s\" "
+                  "-em1 %s -emp %s -eml %s \"%s%s.xkm\"",
+-                 xkbbindir, xkbbindirsep,
++                 xkbbindir, xkbbindirsep, xkbcompname,
+                  ((xkbDebugFlags < 2) ? 1 :
+                   ((xkbDebugFlags > 10) ? 10 : (int) xkbDebugFlags)),
+                  xkbbasedirflag ? xkbbasedirflag : "", xkmfile,

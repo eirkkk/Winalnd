@@ -1,0 +1,104 @@
+diff --git a/include/busfault.h b/include/busfault.h
+index f89a5833..9e5913af 100644
+--- a/include/busfault.h
++++ b/include/busfault.h
+@@ -25,7 +25,10 @@
+ 
+ #include <dix-config.h>
+ 
+-#ifdef HAVE_SIGACTION
++/* Bionic provides sigaction(2); meson function detection misses it on
++ * Android (same class as HAVE_CBRT) which would leave register/unregister
++ * undeclared while shm.c calls them unconditionally. */
++#if defined(HAVE_SIGACTION) || defined(__ANDROID__)
+ 
+ #include <sys/types.h>
+ 
+diff --git a/include/os.h b/include/os.h
+index 24ab2ba0..cce8c4e5 100644
+--- a/include/os.h
++++ b/include/os.h
+@@ -54,7 +54,7 @@ SOFTWARE.
+ #include <stdlib.h>       /* for reallocarray */
+ #endif
+ #include <string.h>
+-#ifdef MONOTONIC_CLOCK
++#if defined(MONOTONIC_CLOCK) || defined(__ANDROID__)
+ #include <time.h>
+ #endif
+ 
+@@ -167,7 +167,7 @@ extern _X_EXPORT void ListenOnOpenFD(int /* fd */ , int /* noxauth */ );
+ 
+ extern _X_EXPORT Bool AddClientOnOpenFD(int /* fd */ );
+ 
+-#ifdef MONOTONIC_CLOCK
++#if defined(MONOTONIC_CLOCK) || defined(__ANDROID__)
+ extern void ForceClockId(clockid_t /* forced_clockid */);
+ #endif
+ 
+diff --git a/mi/miarc.c b/mi/miarc.c
+index 3a0ecc44..fcf65837 100644
+--- a/mi/miarc.c
++++ b/mi/miarc.c
+@@ -84,7 +84,7 @@ static double miDcos(double a);
+ static double miDasin(double v);
+ static double miDatan2(double dy, double dx);
+ 
+-#ifndef HAVE_CBRT
++#if !defined(HAVE_CBRT) && !defined(__ANDROID__)
+ static double
+ cbrt(double x)
+ {
+diff --git a/os/meson.build b/os/meson.build
+index 2f40a752..35da14e5 100644
+--- a/os/meson.build
++++ b/os/meson.build
+@@ -49,7 +49,7 @@ if conf_data.get('HAVE_POLL').to_int() == 0
+     srcs_os += 'xserver_poll.c'
+ endif
+ 
+-if conf_data.get('HAVE_SIGACTION').to_int() != 0
++if conf_data.get('HAVE_SIGACTION').to_int() != 0 or host_machine.system() == 'android'
+     srcs_os += 'busfault.c'
+ endif
+ 
+diff --git a/os/utils.c b/os/utils.c
+index 7856204e..8d10ff5e 100644
+--- a/os/utils.c
++++ b/os/utils.c
+@@ -198,7 +198,7 @@ char *SeatId = NULL;
+ 
+ sig_atomic_t inSignalContext = FALSE;
+ 
+-#ifdef MONOTONIC_CLOCK
++#if defined(MONOTONIC_CLOCK) || defined(__ANDROID__)
+ static clockid_t clockid;
+ #endif
+ 
+@@ -425,7 +425,7 @@ GiveUp(int sig)
+     errno = olderrno;
+ }
+ 
+-#ifdef MONOTONIC_CLOCK
++#if defined(MONOTONIC_CLOCK) || defined(__ANDROID__)
+ void
+ ForceClockId(clockid_t forced_clockid)
+ {
+@@ -460,7 +460,7 @@ GetTimeInMillis(void)
+ {
+     struct timeval tv;
+ 
+-#ifdef MONOTONIC_CLOCK
++#if defined(MONOTONIC_CLOCK) || defined(__ANDROID__)
+     struct timespec tp;
+ 
+     if (!clockid) {
+@@ -488,7 +488,7 @@ CARD64
+ GetTimeInMicros(void)
+ {
+     struct timeval tv;
+-#ifdef MONOTONIC_CLOCK
++#if defined(MONOTONIC_CLOCK) || defined(__ANDROID__)
+     struct timespec tp;
+     static clockid_t uclockid;
+ 

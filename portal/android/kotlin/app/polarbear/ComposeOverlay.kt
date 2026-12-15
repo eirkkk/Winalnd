@@ -1,0 +1,853 @@
+package app.polarbear
+
+// Minimal Jetpack Compose
+// fullscreen setup UI hosted as a normal sibling View in the GameActivity
+// window.
+//
+// Architecture: the ComposeView lives in a MATCH_PARENT FrameLayout added to
+// GameActivity's own root FrameLayout (see PortalActivity.overlayHost),
+// directly above the native InputEnabledSurfaceView. Same window, same
+// Activity, no PopupWindow, no Dialog, no second Activity, no second window,
+// no Window.takeSurface(). The native SurfaceView is never reparented,
+// detached or recreated: showing and removing the overlay only adds/removes
+// the sibling frame.
+//
+// Lifecycle/SavedState/ViewModel ownership comes from the real
+// AppCompatActivity owners: GameActivity derives from AppCompatActivity, so
+// the window decor already carries them and the ComposeView resolves them by
+// walking up the tree. There is no manual owner and no ViewTree tagging.
+//
+// Input needs no custom routing: the overlay frame is the topmost View while
+// visible, so normal Android hit-testing delivers touch, mouse, hover,
+// scroll and generic motion to Compose; once removed,
+// GameActivity/android-activity/Winit receive native input normally.
+//
+// At Compose Ready the host becomes transparent while the ambient veil owns
+// its controlled final compositing alpha. The final gesture translates that
+// complete visual layer, exposing the live SurfaceView directly. Removal
+// happens only after the veil is completely offscreen.
+
+import android.app.Activity
+import android.os.Build
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.ComposeView
+import app.polarbear.setup.InstallPlan
+import app.polarbear.setup.PortalLaunchTransition
+import java.util.concurrent.atomic.AtomicBoolean
+
+object ComposeOverlay {
+    private const val TAG = "PortalComposeOverlay"
+    const val STATE_IDLE = "Idle"
+    const val STATE_STARTING = "Starting"
+    const val STATE_READY = "Desktop ready"
+    const val STATE_ERROR = "Error"
+
+    init {
+        try {
+            System.loadLibrary("localdesktop")
+        } catch (_: UnsatisfiedLinkError) {
+            // Already loaded by GameActivity; harmless.
+        }
+    }
+
+    @JvmStatic external fun nativeOnRevealCommitted()
+    @JvmStatic external fun nativeOnOverlayRemoved()
+    @JvmStatic external fun nativeOnOverlayShown()
+    @JvmStatic external fun nativeOnOverlayShowFailed(reason: String)
+    @JvmStatic external fun nativeBeginInstall(planJson: String): Boolean
+    /** Retry only an already-persisted native plan; never synthesize UI defaults. */
+    @JvmStatic external fun nativeRetryInstall(): Boolean
+    /** Explicit repair action for an already-installed QPainter/legacy runtime. */
+    @JvmStatic external fun nativeRepairEnableAnland(): Boolean
+    /** Return to the existing committed-runtime recovery page after a repair failure. */
+    @JvmStatic external fun nativeRequestAnlandRepairRecovery(): Boolean
+    /**
+     * Install the updates offered on the Return screen; [includeApp] is false
+     * when Portal may not install apps, so everything else still updates.
+     */
+    @JvmStatic external fun nativeBeginSystemUpdate(includeApp: Boolean): Boolean
+    /** AppUpdateInstaller's result: 0 installed, 1 cancelled, 2 needs permission, 3 failed. */
+    @JvmStatic external fun nativeOnAppInstallResult(code: Int, message: String)
+    /** The optional-app catalog: one tab-separated line per app. */
+    @JvmStatic external fun nativeOptionalAppCatalog(): String?
+    /** Queue an install (true) or removal (false) of one allowlisted app. */
+    @JvmStatic external fun nativeRequestOptionalApp(appId: String, install: Boolean): Boolean
+    /** Build the diagnostics archive and open the share sheet; false while one is running. */
+    @JvmStatic external fun nativeExportDiagnostics(): Boolean
+
+    init {
+        // The pickers read the catalog through SetupModels, which stays free
+        // of Android types so its host tests can feed it a fixture instead.
+        app.polarbear.setup.OptionalAppCatalog.loader = {
+            try {
+                nativeOptionalAppCatalog()
+            } catch (_: UnsatisfiedLinkError) {
+                Log.e(TAG, "nativeOptionalAppCatalog unavailable")
+                null
+            }
+        }
+    }
+
+    // Native readiness is independent of installation progress. A KWin frame
+    // can latch this before the Compose hierarchy has finished presenting.
+    private val desktopReadyLatched = AtomicBoolean(false)
+    private val desktopReadyState = mutableStateOf(false)
+    data class InstallUiState(
+        val phase: String,
+        val progress: Int,
+        val message: String,
+        val error: String?,
+        val complete: Boolean,
+    ) {
+        val failed: Boolean get() = error != null || phase == "Failed"
+        val running: Boolean get() = !complete && !failed && phase != "Idle"
+    }
+
+    const val ANLAND_REPAIR_UNAVAILABLE = 0
+    const val ANLAND_REPAIR_AVAILABLE = 1
+    const val ANLAND_REPAIR_RUNNING = 2
+    const val ANLAND_REPAIR_FAILED = 3
+    const val ANLAND_REPAIR_COMPLETE = 4
+
+    data class AnlandRepairUiState(
+        val status: Int,
+        val progress: Int,
+        val message: String,
+        val error: String?,
+    ) {
+        val available: Boolean get() = status == ANLAND_REPAIR_AVAILABLE
+        val running: Boolean get() = status == ANLAND_REPAIR_RUNNING
+        val failed: Boolean get() = status == ANLAND_REPAIR_FAILED
+        val complete: Boolean get() = status == ANLAND_REPAIR_COMPLETE
+    }
+
+    const val SYSTEM_UPDATE_NONE = 0
+    const val SYSTEM_UPDATE_AVAILABLE = 1
+    const val SYSTEM_UPDATE_RUNNING = 2
+    const val SYSTEM_UPDATE_FAILED = 3
+    const val SYSTEM_UPDATE_COMPLETE = 4
+
+    data class PendingPackage(val name: String, val security: Boolean)
+
+    /** A pending update outside Debian: `app`, `driver` or `chatgpt`. */
+    data class UpdateComponent(val kind: String, val title: String, val detail: String)
+
+    const val STEP_PENDING = 0
+    const val STEP_ACTIVE = 1
+    const val STEP_DONE = 2
+    const val STEP_FAILED = 3
+    const val STEP_SKIPPED = 4
+
+    /** One part of an update run: `driver`, `debian`, `chatgpt` or `app`. */
+    data class RunStep(val kind: String, val state: Int, val title: String, val note: String)
+
+    data class SystemUpdateUiState(
+        val status: Int,
+        val progress: Int,
+        val message: String,
+        val total: Int,
+        val security: Int,
+        /** A previous update stopped before it finished. */
+        val interrupted: Boolean,
+        /** Security fixes first; the Return screen previews the head of it. */
+        val packages: List<PendingPackage>,
+        /** Portal itself, the graphics driver, ChatGPT. */
+        val components: List<UpdateComponent>,
+        /** The current or last run, in order. */
+        val steps: List<RunStep>,
+    ) {
+        val app: UpdateComponent? get() = components.firstOrNull { it.kind == "app" }
+        /** Debian work: pending packages or an interrupted run to finish. */
+        val debian: Boolean get() = total > 0 || interrupted
+        val count: Int get() = total + components.size
+        val available: Boolean get() = status == SYSTEM_UPDATE_AVAILABLE
+        val running: Boolean get() = status == SYSTEM_UPDATE_RUNNING
+        val failed: Boolean get() = status == SYSTEM_UPDATE_FAILED
+        val complete: Boolean get() = status == SYSTEM_UPDATE_COMPLETE
+    }
+
+    private val defaultInstallState = InstallUiState(
+        phase = "Idle",
+        progress = 0,
+        message = "Portal setup is ready to begin.",
+        error = null,
+        complete = false,
+    )
+    // The native worker may publish while the overlay is absent (or while an
+    // Activity is being recreated). Keep the latest snapshot outside the
+    // Compose hierarchy, then apply it on the main thread when available.
+    @Volatile private var installStateSnapshot = defaultInstallState
+    private val installStateValue = mutableStateOf(defaultInstallState)
+    private val defaultAnlandRepairState = AnlandRepairUiState(
+        status = ANLAND_REPAIR_UNAVAILABLE,
+        progress = 0,
+        message = "",
+        error = null,
+    )
+    @Volatile private var anlandRepairStateSnapshot = defaultAnlandRepairState
+    private val anlandRepairStateValue = mutableStateOf(defaultAnlandRepairState)
+    private val defaultSystemUpdateState = SystemUpdateUiState(
+        status = SYSTEM_UPDATE_NONE,
+        progress = 0,
+        message = "",
+        total = 0,
+        security = 0,
+        interrupted = false,
+        packages = emptyList(),
+        components = emptyList(),
+        steps = emptyList(),
+    )
+    @Volatile private var systemUpdateStateSnapshot = defaultSystemUpdateState
+    private val systemUpdateStateValue = mutableStateOf(defaultSystemUpdateState)
+
+    const val APP_ABSENT = 0
+    const val APP_INSTALLED = 1
+    const val APP_QUEUED = 2
+    const val APP_INSTALLING = 3
+    const val APP_REMOVING = 4
+    const val APP_FAILED = 5
+
+    data class OptionalAppUiState(val state: Int, val progress: Int, val message: String) {
+        val installed: Boolean get() = state == APP_INSTALLED
+        val busy: Boolean get() = state == APP_QUEUED || state == APP_INSTALLING || state == APP_REMOVING
+        val failed: Boolean get() = state == APP_FAILED
+    }
+
+    @Volatile private var optionalAppsSnapshot: Map<String, OptionalAppUiState> = emptyMap()
+    private val optionalAppsValue = mutableStateOf<Map<String, OptionalAppUiState>>(emptyMap())
+    // First app-owned frame handshake for the system splash: set on the
+    // Compose content pre-draw (CONFIGURE and launch destination measured), or when
+    // showing fails so the fallback screen can draw instead. PortalActivity
+    // holds the system splash until this flips; there is no timed wait
+    // anywhere.
+    private val firstFrameReady = AtomicBoolean(false)
+    // System-splash layer signal: set once by PortalActivity's splash exit
+    // listener when the platform splash view is actually removed (or
+    // immediately if splash install failed and there is nothing to wait
+    // for, or by the launch intro when a launch had no splash to hand over).
+    // The launch intro stays frozen at t=0 until this AND the
+    // CONFIGURE/destination pre-draw gate both hold. Observed by composition via
+    // systemSplashRemovedState; every caller runs on the main thread.
+    private val systemSplashRemoved = AtomicBoolean(false)
+    private val systemSplashRemovedState = mutableStateOf(false)
+    private val revealCommitted = AtomicBoolean(false)
+    private val removalRequested = AtomicBoolean(false)
+    private val recoveryDismissRequested = AtomicBoolean(false)
+    private val readyPreludeActive = AtomicBoolean(false)
+    private var container: FrameLayout? = null
+    private var composeView: ComposeView? = null
+    private var launchIntroResolved = false
+    // Return-to-Plasma mode for already-installed launches: same overlay
+    // host, same transition, same veil — only the content screen differs.
+    // Decided fresh by each show() / showReturn() call.
+    private var returnMode = false
+    var sessionMode = false; private set
+    private val activePanelState = mutableStateOf<String?>(null)
+    var activePanel: String?
+        get() = activePanelState.value
+        set(value) { activePanelState.value = value; SessionControls.overlayChanged() }
+    fun desktopIsReady() = desktopReadyLatched.get()
+    fun controlsVisible() = isShowing() && (sessionMode || returnMode && desktopReadyLatched.get())
+    private val dismissSignal = mutableStateOf(0)
+
+    fun requestReturnToDesktop() {
+        if (desktopReadyLatched.get()) dismissSignal.value++
+    }
+    fun backFromControls() {
+        if (activePanel == "files" && FileTransfers.back()) return
+        if (activePanel != null) activePanel = null else requestReturnToDesktop()
+    }
+
+    /**
+     * Show the fullscreen overlay. Fire-and-forget: success or failure is
+     * reported back through nativeOnOverlayShown/nativeOnOverlayShowFailed,
+     * which is the only signal Rust trusts. Safe to call from any thread.
+     */
+    @JvmStatic fun show(activity: Activity) {
+        activity.runOnUiThread { doShow(activity, returnMode = false) }
+    }
+
+    /**
+     * Show the overlay in Return-to-Plasma mode (already installed): same
+     * host, same launch intro, READY prelude and veil — the minimal return
+     * screen replaces the installer as the final destination.
+     */
+    @JvmStatic fun showReturn(activity: Activity) {
+        activity.runOnUiThread { doShow(activity, returnMode = true) }
+    }
+    @JvmStatic fun showSession(activity: Activity) {
+        activity.runOnUiThread { doShow(activity, returnMode = true, sessionMode = true) }
+    }
+
+    /** System-splash gate: true once an app-owned frame (or the fallback path) exists. */
+    @JvmStatic fun isFirstFrameReady(): Boolean = firstFrameReady.get()
+
+    /** UI thread: whether a Portal screen covers the desktop. */
+    @JvmStatic fun isShowing(): Boolean = composeView != null
+
+    /** Called by PortalActivity when the system splash view is actually removed. */
+    fun markSystemSplashRemoved() {
+        if (systemSplashRemoved.compareAndSet(false, true)) {
+            systemSplashRemovedState.value = true
+            Log.i(TAG, "system splash removal confirmed; launch intro may leave t=0")
+        }
+    }
+
+    private fun markFirstFrameReady() {
+        if (firstFrameReady.compareAndSet(false, true)) {
+            Log.i(TAG, "first app frame drawn; releasing system splash")
+        }
+    }
+
+    /** Publish native desktop readiness without changing overlay visibility. */
+    @JvmStatic fun updateDesktopReady(ready: Boolean) {
+        val changed = desktopReadyLatched.getAndSet(ready) != ready
+        if (ready && changed) {
+            Log.i(TAG, "native desktop READY latched; Compose overlay remains attached")
+        }
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            if (ready && desktopReadyLatched.get()) FileTransfers.cleanInterruptedImports()
+            SessionControls.desktopReadyChanged(ready)
+        }
+        composeView?.post {
+            desktopReadyState.value = desktopReadyLatched.get()
+            SessionControls.overlayChanged()
+            // Recover the intended Ready translucency after an underlying
+            // runtime error temporarily restored the safety charcoal.
+            if (ready && readyPreludeActive.get()) {
+                applyReadyHost(container, active = true)
+            }
+        }
+    }
+
+    /**
+     * Native provisioning bridge. This is a snapshot, not a timer tick: the
+     * Rust coordinator only advances it when real work advances, and it sends
+     * `complete=true` after the durable installation marker validates.
+     */
+    @JvmStatic fun updateInstallState(
+        phase: String,
+        progress: Int,
+        message: String,
+        error: String?,
+        complete: Boolean,
+    ) {
+        val next = InstallUiState(
+            phase = phase,
+            progress = progress.coerceIn(0, 100),
+            message = message,
+            error = error,
+            complete = complete,
+        )
+        installStateSnapshot = next
+        composeView?.post { installStateValue.value = installStateSnapshot }
+        appContext?.let { SetupService.sync(it, next) }
+    }
+
+    // For the setup foreground service, which must outlive the overlay.
+    @Volatile private var appContext: android.content.Context? = null
+
+    @JvmStatic fun attachContext(context: android.content.Context) {
+        appContext = context.applicationContext
+        // A setup resumed before the Activity existed starts its service now.
+        SetupService.sync(context, installStateSnapshot)
+    }
+
+    /** Subscribe to the process-lifetime native provisioning snapshot. */
+    @Composable
+    fun installState(): State<InstallUiState> = installStateValue
+
+    /** Subscribe to the process-lifetime explicit Anland repair state. */
+    @Composable
+    fun anlandRepairState(): State<AnlandRepairUiState> = anlandRepairStateValue
+
+    /** The setup screen's diagnostics export: the line to show, and whether it is still going. */
+    data class DiagnosticsExportUiState(val running: Boolean, val message: String)
+    private val diagnosticsExportValue = mutableStateOf<DiagnosticsExportUiState?>(null)
+
+    @Composable
+    fun diagnosticsExportState(): State<DiagnosticsExportUiState?> = diagnosticsExportValue
+
+    /** Export diagnostics from the setup screen, as the recovery screen does. Main thread. */
+    @JvmStatic fun exportDiagnostics() {
+        if (diagnosticsExportValue.value?.running == true) return
+        diagnosticsExportValue.value = DiagnosticsExportUiState(running = true, message = "Preparing diagnostics…")
+        val started = try {
+            nativeExportDiagnostics()
+        } catch (_: UnsatisfiedLinkError) {
+            Log.e(TAG, "nativeExportDiagnostics unavailable")
+            false
+        }
+        if (!started) {
+            diagnosticsExportValue.value =
+                DiagnosticsExportUiState(running = false, message = "Export is unavailable right now")
+        }
+    }
+
+    /** Native: the export finished (share sheet opened, or failed). */
+    @JvmStatic fun onDiagnosticsExportResult(ok: Boolean, message: String) {
+        if (!ok) Log.w(TAG, "diagnostics export failed: $message")
+        val next = DiagnosticsExportUiState(running = false, message = message)
+        composeView?.post { diagnosticsExportValue.value = next } ?: run { diagnosticsExportValue.value = next }
+    }
+
+    /** Publish native repair availability/progress without coupling it to install completion. */
+    @JvmStatic fun updateAnlandRepairState(
+        status: Int,
+        progress: Int,
+        message: String,
+        error: String?,
+    ) {
+        val next = AnlandRepairUiState(
+            status = status.coerceIn(ANLAND_REPAIR_UNAVAILABLE, ANLAND_REPAIR_COMPLETE),
+            progress = progress.coerceIn(0, 100),
+            message = message,
+            error = error,
+        )
+        anlandRepairStateSnapshot = next
+        composeView?.post { anlandRepairStateValue.value = anlandRepairStateSnapshot }
+    }
+
+    /** Subscribe to the update state shown on the Return screen. */
+    @Composable
+    fun systemUpdateState(): State<SystemUpdateUiState> = systemUpdateStateValue
+
+    /**
+     * Native update bridge; `packages` holds one `name	security` line per
+     * Debian update, `components` one `kind	title	detail` line per other,
+     * `steps` one `kind	state	title	note` line per part of the run.
+     */
+    @JvmStatic fun updateSystemUpdateState(
+        status: Int,
+        progress: Int,
+        message: String,
+        total: Int,
+        security: Int,
+        interrupted: Boolean,
+        packages: String,
+        components: String,
+        steps: String,
+    ) {
+        // Debug: a running UpdatePreview owns the panel until it is turned off.
+        if (previewBegin != null) return
+        applySystemUpdateState(status, progress, message, total, security, interrupted, packages, components, steps)
+    }
+
+    internal fun applySystemUpdateState(
+        status: Int,
+        progress: Int,
+        message: String,
+        total: Int,
+        security: Int,
+        interrupted: Boolean,
+        packages: String,
+        components: String,
+        steps: String,
+    ) {
+        val next = SystemUpdateUiState(
+            status = status.coerceIn(SYSTEM_UPDATE_NONE, SYSTEM_UPDATE_COMPLETE),
+            progress = progress.coerceIn(0, 100),
+            message = message,
+            total = total.coerceAtLeast(0),
+            security = security.coerceAtLeast(0),
+            interrupted = interrupted,
+            packages = packages.lineSequence()
+                .filter { it.isNotBlank() }
+                .map { line ->
+                    val name = line.substringBefore('	')
+                    PendingPackage(name, line.substringAfter('	', "0") == "1")
+                }
+                .toList(),
+            components = components.lineSequence()
+                .mapNotNull { line ->
+                    val fields = line.split('	', limit = 3)
+                    if (fields.size < 2 || fields[0].isBlank()) return@mapNotNull null
+                    UpdateComponent(fields[0], fields[1], fields.getOrElse(2) { "" })
+                }
+                .toList(),
+            steps = steps.lineSequence()
+                .mapNotNull { line ->
+                    val fields = line.split('	', limit = 4)
+                    if (fields.size < 3 || fields[0].isBlank()) return@mapNotNull null
+                    RunStep(
+                        kind = fields[0],
+                        state = fields[1].toIntOrNull()?.coerceIn(STEP_PENDING, STEP_SKIPPED) ?: STEP_PENDING,
+                        title = fields[2],
+                        note = fields.getOrElse(3) { "" },
+                    )
+                }
+                .toList(),
+        )
+        systemUpdateStateSnapshot = next
+        composeView?.post { systemUpdateStateValue.value = systemUpdateStateSnapshot }
+    }
+
+    /** Subscribe to the app manager's per-app state (keyed by app ID). */
+    @Composable
+    fun optionalAppsState(): State<Map<String, OptionalAppUiState>> = optionalAppsValue
+
+    /** Native app manager bridge: `id	state	progress	message` per line. */
+    @JvmStatic fun updateOptionalAppsState(text: String) {
+        val next = text.lineSequence()
+            .filter { it.isNotBlank() }
+            .mapNotNull { line ->
+                val fields = line.split('	', limit = 4)
+                if (fields.size < 3) return@mapNotNull null
+                fields[0] to OptionalAppUiState(
+                    state = fields[1].toIntOrNull()?.coerceIn(APP_ABSENT, APP_FAILED) ?: APP_ABSENT,
+                    progress = fields[2].toIntOrNull()?.coerceIn(0, 100) ?: 0,
+                    message = fields.getOrElse(3) { "" },
+                )
+            }
+            .toMap()
+        optionalAppsSnapshot = next
+        composeView?.post { optionalAppsValue.value = optionalAppsSnapshot }
+    }
+
+    /** Ask the native app manager to install or remove one app. */
+    @JvmStatic fun requestOptionalApp(appId: String, install: Boolean): Boolean = try {
+        nativeRequestOptionalApp(appId, install)
+    } catch (_: UnsatisfiedLinkError) {
+        Log.e(TAG, "nativeRequestOptionalApp unavailable")
+        false
+    } catch (e: Exception) {
+        Log.e(TAG, "nativeRequestOptionalApp failed", e)
+        false
+    }
+
+    /** Debug builds: UpdatePreview's scripted run stands in for the coordinator. */
+    @Volatile internal var previewBegin: ((Boolean) -> Boolean)? = null
+
+    /**
+     * Ask the native coordinator to stop Plasma and install updates. Main
+     * thread only. The coordinator publishes the run before it returns; the
+     * panel takes that state now rather than from the posted update, which
+     * a run failing at once would overtake (Failed, then Failed again, with
+     * no Running in between for the panel to see).
+     */
+    @JvmStatic fun beginSystemUpdate(includeApp: Boolean): Boolean = try {
+        val started = previewBegin?.invoke(includeApp) ?: nativeBeginSystemUpdate(includeApp)
+        if (started) systemUpdateStateValue.value = systemUpdateStateSnapshot
+        started
+    } catch (_: UnsatisfiedLinkError) {
+        Log.e(TAG, "nativeBeginSystemUpdate unavailable")
+        false
+    } catch (e: Exception) {
+        Log.e(TAG, "nativeBeginSystemUpdate failed", e)
+        false
+    }
+
+    /** Native update worker: hand a verified Portal APK to Android's installer. */
+    @JvmStatic fun installAppUpdate(path: String): Boolean {
+        val context = appContext ?: return false
+        return AppUpdateInstaller.install(context, path) { code, message ->
+            try {
+                nativeOnAppInstallResult(code, message)
+            } catch (e: Throwable) {
+                Log.e(TAG, "nativeOnAppInstallResult failed", e)
+            }
+        }
+    }
+
+    /** Whether Android lets Portal install its own update right now. */
+    fun canInstallAppUpdate(): Boolean = appContext?.let(AppUpdateInstaller::canInstall) ?: false
+
+    /** Persist and start exactly the immutable first-run plan accepted by the user. */
+    @JvmStatic fun beginInstall(plan: InstallPlan): Boolean = try {
+        nativeBeginInstall(plan.toNativeJson())
+    } catch (_: UnsatisfiedLinkError) {
+        Log.e(TAG, "nativeBeginInstall unavailable")
+        false
+    } catch (e: Exception) {
+        Log.e(TAG, "nativeBeginInstall failed", e)
+        false
+    }
+
+    /** Attach to the durable pending plan after a failed or restarted install. */
+    @JvmStatic fun retryInstall(): Boolean = try {
+        nativeRetryInstall()
+    } catch (_: UnsatisfiedLinkError) {
+        Log.e(TAG, "nativeRetryInstall unavailable")
+        false
+    } catch (e: Exception) {
+        Log.e(TAG, "nativeRetryInstall failed", e)
+        false
+    }
+
+    /** Ask the process-lifetime native coordinator to migrate graphics only. */
+    @JvmStatic fun repairEnableAnland(): Boolean = try {
+        nativeRepairEnableAnland()
+    } catch (_: UnsatisfiedLinkError) {
+        Log.e(TAG, "nativeRepairEnableAnland unavailable")
+        false
+    } catch (e: Exception) {
+        Log.e(TAG, "nativeRepairEnableAnland failed", e)
+        false
+    }
+
+    /** Ask native recovery to show the existing Retry Plasma page. */
+    @JvmStatic fun requestAnlandRepairRecovery(): Boolean = try {
+        nativeRequestAnlandRepairRecovery()
+    } catch (_: UnsatisfiedLinkError) {
+        Log.e(TAG, "nativeRequestAnlandRepairRecovery unavailable")
+        false
+    } catch (e: Exception) {
+        Log.e(TAG, "nativeRequestAnlandRepairRecovery failed", e)
+        false
+    }
+
+    /** Retained recovery-state bridge for the launch transition. */
+    @JvmStatic fun updateState(value: String) {
+        when (value) {
+            STATE_READY -> updateDesktopReady(true)
+            STATE_ERROR -> {
+                updateDesktopReady(false)
+                revealCommitted.set(false)
+                composeView?.post {
+                    applyReadyHost(container, active = false)
+                }
+            }
+        }
+    }
+
+    /**
+     * Remove the Compose veil immediately so the existing runtime-error page
+     * can present its Retry Plasma action after a committed install fails to
+     * bind or resume Wayland. No native surface is recreated or touched.
+     */
+    @JvmStatic fun dismissForRuntimeRecovery(activity: Activity) {
+        recoveryDismissRequested.set(true)
+        activity.runOnUiThread {
+            if (!recoveryDismissRequested.compareAndSet(true, false)) return@runOnUiThread
+            revealCommitted.set(false)
+            val frame = container
+            if (frame == null) {
+                acknowledgeOverlayRemoved()
+                return@runOnUiThread
+            }
+            frame.animate()?.cancel()
+            frame.alpha = 1f
+            // removeNow is guarded so the recovery path cannot race a final
+            // reveal callback that was queued on this same UI thread.
+            removalRequested.set(false)
+            removeNow()
+        }
+    }
+
+    internal fun requestFrameRate(view: View, rate: Float) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
+        view.requestedFrameRate = rate
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) requestFrameRate(view.getChildAt(i), rate)
+        }
+    }
+
+    private fun doShow(activity: Activity, returnMode: Boolean, sessionMode: Boolean = false) {
+        // A recovery dismissal may have been requested before a queued show
+        // runnable reached the UI thread. Consume it rather than attaching a
+        // new veil after the runtime error page was selected.
+        if (recoveryDismissRequested.compareAndSet(true, false)) {
+            if (container == null) {
+                acknowledgeOverlayRemoved()
+            } else {
+                removalRequested.set(false)
+                removeNow()
+            }
+            return
+        }
+        if (container != null) {
+            // Recovery racing a committed reveal: restore a solid host
+            // immediately while Compose returns its veil to rest.
+            container?.animate()?.cancel()
+            container?.alpha = 1f
+            container?.setBackgroundColor(PORTAL_CHARCOAL)
+            ackShown()
+            return
+        }
+        val host = (activity as? PortalActivity)?.overlayHost()
+        if (host == null) {
+            Log.e(TAG, "overlay show failed: host Activity is not a PortalActivity")
+            ackShowFailed("GameActivity root unavailable")
+            return
+        }
+        try {
+            revealCommitted.set(false)
+            removalRequested.set(false)
+            readyPreludeActive.set(false)
+            this.returnMode = returnMode
+            this.sessionMode = sessionMode
+            dismissSignal.value = 0
+            val frame = FrameLayout(activity).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+                // Same charcoal as the splash and the setup UI from pixel one.
+                setBackgroundColor(if (sessionMode) 0x00000000 else PORTAL_CHARCOAL)
+                isClickable = true
+                isFocusable = true
+                isFocusableInTouchMode = true
+            }
+            val view = ComposeView(activity).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+            }
+            // Lifecycle/SavedState/ViewModel owners resolve from the window
+            // decor (real AppCompatActivity owners); nothing is tagged here.
+            view.setContent { app.polarbear.setup.components.PortalUiDensity {
+                PortalLaunchTransition(
+                    playIntro = !sessionMode && !launchIntroResolved,
+                    splashRemoved = systemSplashRemovedState.value,
+                    desktopReady = desktopReadyState.value,
+                    onContentPreDraw = { markFirstFrameReady() },
+                    onIntroResolved = { launchIntroResolved = true },
+                    onReadyPreludeChanged = { active ->
+                        val changed = readyPreludeActive.getAndSet(active) != active
+                        // Setup Ready owns this transition; native Ready only
+                        // controls gesture availability. The ambient layer
+                        // owns the fragment blur and composites at 0.83; the
+                        // transparent host lets the live SurfaceView show through.
+                        applyReadyHost(frame, active)
+                        if (active && changed) {
+                            Log.i(TAG, "setup READY prelude; overlay host transparent for live SurfaceView")
+                        }
+                    },
+                    onRevealCommitted = { acknowledgeRevealCommitted() },
+                    onRevealFinished = { removeNow() },
+                    isReturn = returnMode,
+                    sessionControls = sessionMode,
+                    dismissSignal = dismissSignal.value,
+                )
+            } }
+            // Sibling above the native SurfaceView in the SAME window: no
+            // second window is created and the SurfaceView is untouched.
+            host.addView(
+                frame,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+            frame.addView(view)
+            view.requestFocus()
+            container = frame
+            composeView = view
+            SessionControls.overlayChanged()
+            (activity as? PortalActivity)?.let { portal ->
+                portal.setOverlayHighRefresh(true)
+                // Android 15 votes per drawing View: the Compose view's
+                // default "normal" category is 60 Hz on OxygenOS and
+                // outranks the window's mode request. AndroidComposeView is
+                // created on attach, so apply once the hierarchy exists.
+                val rate = portal.highRefreshTargetMillihz() / 1000f
+                if (rate > 0f) frame.post { requestFrameRate(frame, rate) }
+            }
+            // Catch readiness that arrived before or while the Compose
+            // hierarchy was being attached, always from this UI thread.
+            desktopReadyState.value = desktopReadyLatched.get()
+            installStateValue.value = installStateSnapshot
+            anlandRepairStateValue.value = anlandRepairStateSnapshot
+            systemUpdateStateValue.value = systemUpdateStateSnapshot
+            optionalAppsValue.value = optionalAppsSnapshot
+            frame.alpha = 1f
+            Log.i(
+                TAG,
+                "overlay shown as GameActivity sibling; host solid through CONFIGURE/INSTALLING",
+            )
+            ackShown()
+        } catch (e: Exception) {
+            Log.e(TAG, "overlay show failed", e)
+            ackShowFailed(e.toString())
+        }
+    }
+
+    private fun ackShown() {
+        try {
+            nativeOnOverlayShown()
+        } catch (_: UnsatisfiedLinkError) {
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun ackShowFailed(reason: String) {
+        // Release the system splash too: the fallback screen owns the next frame.
+        markFirstFrameReady()
+        try {
+            // Best effort: also tear down any half-constructed hierarchy so a
+            // later fallback screen is never covered by a stale frame.
+            val frame = container
+            (frame?.parent as? ViewGroup)?.removeView(frame)
+            container = null
+            composeView = null
+            sessionMode = false
+            SessionControls.overlayChanged()
+            readyPreludeActive.set(false)
+            returnMode = false
+            recoveryDismissRequested.set(false)
+            nativeOnOverlayShowFailed(reason)
+        } catch (_: UnsatisfiedLinkError) {
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun acknowledgeRevealCommitted() {
+        if (!revealCommitted.compareAndSet(false, true)) return
+        Log.i(TAG, "final upward reveal committed; native desktop was already ready")
+        try {
+            nativeOnRevealCommitted()
+        } catch (_: UnsatisfiedLinkError) {
+            Log.e(TAG, "nativeOnRevealCommitted unavailable")
+        } catch (e: Exception) {
+            Log.e(TAG, "nativeOnRevealCommitted failed", e)
+        }
+    }
+
+    private fun removeNow() {
+        if (!removalRequested.compareAndSet(false, true)) return
+        try {
+            val frame = container
+            (frame?.parent as? ViewGroup)?.removeView(frame)
+            try {
+                composeView?.disposeComposition()
+            } catch (_: Exception) {
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "overlay remove failed", e)
+        } finally {
+            (container?.context as? PortalActivity)?.setOverlayHighRefresh(false)
+            container = null
+            composeView = null
+            sessionMode = false
+            SessionControls.overlayChanged()
+            readyPreludeActive.set(false)
+            returnMode = false
+            recoveryDismissRequested.set(false)
+            Log.i(TAG, "overlay removed; native surface undisturbed")
+            acknowledgeOverlayRemoved()
+        }
+    }
+
+    private fun acknowledgeOverlayRemoved() {
+        try {
+            nativeOnOverlayRemoved()
+        } catch (_: UnsatisfiedLinkError) {
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun applyReadyHost(frame: FrameLayout?, active: Boolean) {
+        frame?.setBackgroundColor(if (active) 0x00000000 else PORTAL_CHARCOAL)
+    }
+
+    private val PORTAL_CHARCOAL = 0xFF191B1C.toInt()
+}

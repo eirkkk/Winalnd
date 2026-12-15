@@ -1,0 +1,363 @@
+/* Bounded namespace startup model, not kernel isolation. No application names
+ * or command-line detection. State follows the runtime's exec-state transport. */
+#include <linux/sched.h>
+#include <linux/capability.h>
+#include <asm/unistd.h>
+#include <sys/stat.h>
+#include "namespace.h"
+#include "chroot.h"
+#include "dispatch.h"
+#include "errno_neg.h"
+#include "identity.h"
+#include "fdtab.h"
+#include "io.h"
+#include "raw_sys.h"
+#include "tawc_string.h"
+#include "tawc_uapi.h"
+#include "usercopy.h"
+
+/* Stripped from clone(2) and answered by unshare(2), as PRoot does:
+ * Android kernels lack most of these, and the ones a sandbox checks are
+ * emulated here (user, PID) or path-local (mount: binds are per process). */
+#define NS_FLAGS (CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET | CLONE_NEWNS | \
+                  CLONE_NEWIPC | CLONE_NEWUTS | CLONE_NEWCGROUP)
+#ifndef CLONE_NEWTIME
+#define CLONE_NEWTIME 0x80
+#endif
+struct tawc_namespace tawcroot_namespace;
+
+int tawcroot_namespace_probe(const char *path)
+{
+    return tawc_streq(path, "/proc/self/ns/user") ||
+        tawc_streq(path, "/proc/self/ns/pid") || tawc_streq(path, "/proc/self/ns/net");
+}
+
+/* What readlink answers for a probe path whose namespace the kernel lacks:
+ * the init namespaces' well-known inode numbers. Shell checks (`[ -L ]`)
+ * and readlink then see the namespace the emulation provides. */
+const char *tawcroot_namespace_link_target(const char *path)
+{
+    if (tawc_streq(path, "/proc/self/ns/user")) return "user:[4026531837]";
+    if (tawc_streq(path, "/proc/self/ns/pid")) return "pid:[4026531836]";
+    if (tawc_streq(path, "/proc/self/ns/net")) return "net:[4026531840]";
+    return 0;
+}
+
+static long new_user(void)
+{
+    struct tawc_namespace *ns = &tawcroot_namespace;
+    /* Allocate before publishing user state. Descriptor allocation failures
+     * must not appear to have successfully created a namespace. */
+    int fds[3];
+    for (int i = 0; i < 3; ++i) {
+        long fd = tawc_memfd_create("tawcroot-id-map", 2);
+        if (fd < 0) {
+            while (i) tawc_close(fds[--i]);
+            return fd;
+        }
+        fds[i] = (int)fd;
+    }
+    int reserved[3];
+    for (int i = 0; i < 3; ++i) {
+        long fd = tawcroot_fd_reserve(fds[i]);
+        if (fd < 0) {
+            for (int j = i; j < 3; ++j) tawc_close(fds[j]);
+            for (int j = 0; j < i; ++j) {
+                tawcroot_fd_forget_reserved(reserved[j]);
+                tawc_close(reserved[j]);
+            }
+            return fd;
+        }
+        reserved[i] = (int)fd;
+        (void)tawc_fcntl((int)fd, F_SETFD, 0);
+    }
+    if (ns->user)
+        for (int i = 0; i < 3; ++i) {
+            tawcroot_fd_forget_reserved(ns->maps[i]);
+            tawc_close(ns->maps[i]);
+        }
+    memcpy(ns->maps, reserved, sizeof reserved);
+    if (!ns->user) {
+        /* What other processes see (status Uid:, SO_PEERCRED): the kernel
+         * maps a userns member's ids back out, so ids set inside (the
+         * sandbox's uid 0) must not leak to the parent namespace. */
+        tawc_identity id;
+        tawcroot_identity_get(&id);
+        ns->outer_ids[0] = id.ruid; ns->outer_ids[1] = id.euid;
+        ns->outer_ids[2] = id.rgid; ns->outer_ids[3] = id.egid;
+    }
+    (void)tawc_write(ns->maps[2], "allow\n", 6);
+    ns->user = 1;
+    ns->capabilities[0] = ns->capabilities[1] = 0xffffffffu;
+    ns->capabilities[3] = ns->capabilities[4] = 0x1ff;
+    ns->capabilities[2] = ns->capabilities[5] = 0;
+    return 0;
+}
+
+void tawcroot_namespace_restore(void)
+{
+    tawcroot_namespace.sysctl_fd1 = 0;  /* CLOEXEC: gone after exec */
+    if (tawcroot_namespace.user)
+        for (int i = 0; i < 3; ++i)
+            (void)tawcroot_fd_record_reserved(tawcroot_namespace.maps[i]);
+}
+
+/* user.max_user_namespaces: per user namespace in the kernel, and
+ * unreadable on Android. Writes set the emulated limit (namespace_write). */
+static long userns_sysctl_open(int flags)
+{
+    struct tawc_namespace *ns = &tawcroot_namespace;
+    int cloexec = (flags & O_CLOEXEC) ? 1 : 0;
+    long fd = tawc_memfd_create("max_user_namespaces", 2 | cloexec);
+    if (fd < 0) return fd;
+    if ((flags & O_ACCMODE) == O_RDONLY) {
+        char text[16];
+        size_t n = 0;
+        uint32_t v = ns->userns_limited ? ns->userns_left : 63432;
+        char digits[12];
+        size_t d = 0;
+        do { digits[d++] = (char)('0' + v % 10); v /= 10; } while (v);
+        while (d) text[n++] = digits[--d];
+        text[n++] = '\n';
+        (void)tawc_write((int)fd, text, n);
+        (void)tawc_lseek((int)fd, 0, SEEK_SET);
+        return fd;
+    }
+    if (!ns->user) { tawc_close((int)fd); return TAWC_EPERM; }
+    /* The guest writes natively (write traps only reserved fds); our
+     * reserved dup reads the value back when a namespace is charged. */
+    long keep = tawc_fcntl((int)fd, F_DUPFD_CLOEXEC, 0);
+    if (keep >= 0) keep = tawcroot_fd_reserve((int)keep);
+    if (keep < 0) { tawc_close((int)fd); return keep; }
+    if (ns->sysctl_fd1) {
+        tawcroot_fd_forget_reserved(ns->sysctl_fd1 - 1);
+        tawc_close(ns->sysctl_fd1 - 1);
+    }
+    ns->sysctl_fd1 = (int32_t)keep + 1;
+    return fd;
+}
+
+/* Apply a value written to the sysctl since the last charge. */
+static void userns_sysctl_apply(void)
+{
+    struct tawc_namespace *ns = &tawcroot_namespace;
+    if (!ns->sysctl_fd1) return;
+    int fd = ns->sysctl_fd1 - 1;
+    char text[16];
+    long n = TAWC_RAW(TAWC_SYS_pread64, fd, (long)text, sizeof text - 1, 0, 0, 0);
+    if (n <= 0) return;
+    text[n] = 0;
+    (void)TAWC_RAW(TAWC_SYS_ftruncate, fd, 0, 0, 0, 0, 0);
+    uint64_t v = 0;
+    const char *t = text;
+    if (*t < '0' || *t > '9') return;
+    while (*t >= '0' && *t <= '9' && v <= 0x7fffffff) v = v * 10 + (uint64_t)(*t++ - '0');
+    if (v > 0x7fffffff) return;
+    if (!ns->userns_limited || v < ns->userns_left) ns->userns_left = (uint32_t)v;
+    ns->userns_limited = 1;
+}
+
+long tawcroot_namespace_open(const char *path, int flags)
+{
+    if (tawc_streq(path, "/proc/sys/user/max_user_namespaces") &&
+        !(flags & (O_CREAT | O_DIRECTORY | O_PATH)))
+        return userns_sysctl_open(flags);
+    if (!tawcroot_namespace.user || !tawc_starts_with(path, "/proc/")) return TAWC_ENOSYS;
+    const char *leaf = path + 6;
+    if (tawc_starts_with(leaf, "self/")) leaf += 5;
+    else {
+        long pid = 0;
+        while (*leaf >= '0' && *leaf <= '9') {
+            pid = pid * 10 + *leaf++ - '0';
+            if (pid > 0x7fffffff) return TAWC_ENOSYS;
+        }
+        if (*leaf != '/' || (pid != tawc_getpid() &&
+            !(pid == 1 && tawcroot_namespace.init_pid == tawc_getpid()))) return TAWC_ENOSYS;
+        ++leaf;
+    }
+    int kind = tawc_streq(leaf, "uid_map") ? 0 : tawc_streq(leaf, "gid_map") ? 1 :
+        tawc_streq(leaf, "setgroups") ? 2 : -1;
+    if (kind < 0) return TAWC_ENOSYS;
+    if (flags & (O_CREAT | O_EXCL | O_DIRECTORY | O_PATH | O_TRUNC)) return TAWC_EINVAL;
+    int fd = tawcroot_namespace.maps[kind];
+    if ((flags & O_ACCMODE) == O_RDONLY) {
+        char data[128];
+        long n = TAWC_RAW(TAWC_SYS_pread64, fd, (long)data, sizeof data, 0, 0, 0);
+        if (n < 0) return n;
+        long copy = tawc_memfd_create("tawcroot-map-read", 2 | ((flags & O_CLOEXEC) ? 1 : 0));
+        if (copy < 0) return copy;
+        long written = tawc_write((int)copy, data, (size_t)n);
+        if (written != n) { tawc_close((int)copy); return written < 0 ? written : TAWC_EIO; }
+        (void)tawc_lseek((int)copy, 0, SEEK_SET);
+        (void)tawc_fcntl((int)copy, 1033, 8); /* F_ADD_SEALS, F_SEAL_WRITE */
+        return copy;
+    }
+    /* Write-only or read-write (bubblewrap): both write the map. */
+    if ((flags & O_ACCMODE) == O_ACCMODE) return TAWC_EINVAL;
+    (void)tawc_lseek(fd, 0, SEEK_SET);
+    return tawc_fcntl(fd, (flags & O_CLOEXEC) ? F_DUPFD_CLOEXEC : F_DUPFD, 0);
+}
+
+/* A user namespace counts against the limit set above it (ENOSPC). */
+static long charge_user(void)
+{
+    struct tawc_namespace *ns = &tawcroot_namespace;
+    userns_sysctl_apply();
+    if (!ns->userns_limited) return 0;
+    if (!ns->userns_left) return TAWC_ENOSPC;
+    ns->userns_left--;
+    return 0;
+}
+
+static long clone_namespace(const tawcroot_syscall_args *a, ucontext_t *uc)
+{
+    unsigned long flags = (unsigned long)a->a;
+    if (flags & (CLONE_VM | CLONE_THREAD)) return TAWC_EINVAL;
+    if ((flags & CLONE_NEWUSER) && charge_user() < 0) return TAWC_ENOSPC;
+    if ((flags & CLONE_NEWUSER) && (flags & CLONE_FS)) return TAWC_EINVAL;
+    if (flags & CLONE_FS) {
+        long error = tawcroot_fs_share();
+        if (error < 0) return error;
+    }
+    long result = TAWC_RAW(TAWC_SYS_clone, flags & ~NS_FLAGS, 0, a->c, a->d, a->e, 0);
+    if (!result) {
+        if (!(flags & CLONE_FS)) tawcroot_fs_detach();
+        if ((flags & CLONE_NEWPID) || tawcroot_namespace.pid_pending)
+            tawcroot_namespace.init_pid = (int)tawc_getpid();
+        tawcroot_namespace.pid_pending = 0;
+        if (flags & CLONE_NEWNET) tawcroot_namespace.net = 1;
+        if (flags & CLONE_NEWNS) tawcroot_namespace.mnt = 1;
+        if ((flags & CLONE_NEWUSER) && new_user() < 0) tawc_exit_group(125);
+        if (a->b) {
+#if defined(__aarch64__)
+            uc->uc_mcontext.sp = (unsigned long)a->b;
+#else
+            uc->uc_mcontext.gregs[REG_RSP] = a->b;
+#endif
+        }
+    } else if (result > 0) {
+        /* Only the first child of an unshared PID namespace is its init. */
+        tawcroot_namespace.pid_pending = 0;
+    }
+    return result;
+}
+
+static long unshare_namespace(const tawcroot_syscall_args *a, ucontext_t *uc)
+{
+    (void)uc;
+    unsigned long flags = (unsigned long)a->a;
+    const unsigned long real = CLONE_FS | CLONE_FILES | CLONE_SYSVSEM;
+    if (flags & ~(NS_FLAGS | CLONE_NEWTIME | real)) return TAWC_EINVAL;
+    long result = (flags & real) ? TAWC_RAW(TAWC_SYS_unshare, flags & real, 0, 0, 0, 0, 0) : 0;
+    if (!result && (flags & CLONE_NEWPID)) tawcroot_namespace.pid_pending = 1;
+    if (!result && (flags & CLONE_NEWNET)) tawcroot_namespace.net = 1;
+    if (!result && (flags & CLONE_NEWNS)) tawcroot_namespace.mnt = 1;
+    if (!result && (flags & CLONE_FS)) tawcroot_fs_detach();
+    if (!result && (flags & CLONE_NEWUSER)) result = charge_user();
+    if (!result && (flags & CLONE_NEWUSER)) result = new_user();
+    return result;
+}
+
+static long namespace_pid(const tawcroot_syscall_args *a, ucontext_t *uc)
+{
+    (void)uc;
+    long pid = TAWC_RAW(a->nr, 0, 0, 0, 0, 0, 0);
+    int init = tawcroot_namespace.init_pid;
+    if (!init) return pid;
+    if (a->nr == TAWC_SYS_getppid && tawc_getpid() == init) return 0;
+    return pid == init ? 1 : pid;
+}
+
+static long namespace_cap(const tawcroot_syscall_args *a, ucontext_t *uc)
+{
+    (void)uc;
+    if (!tawcroot_namespace.user) {
+        long rv = TAWC_RAW(a->nr, a->a, a->b, 0, 0, 0, 0);
+        /* See identity.c: fake root's capset succeeds. */
+        if (a->nr == __NR_capset && rv == TAWC_EPERM && tawcroot_identity_fake_caps())
+            return 0;
+        return rv;
+    }
+    struct __user_cap_header_struct header;
+    if (tawc_copy_from_guest(&header, sizeof header, (void *)a->a) < 0) return TAWC_EFAULT;
+    if (header.version != _LINUX_CAPABILITY_VERSION_3 && header.version != _LINUX_CAPABILITY_VERSION_2)
+        return TAWC_EINVAL;
+    if (header.pid && header.pid != tawc_getpid() &&
+        !(header.pid == 1 && tawcroot_namespace.init_pid == tawc_getpid())) return TAWC_ESRCH;
+    if (a->nr == __NR_capget)
+        return tawc_copy_to_guest((void *)a->b, tawcroot_namespace.capabilities, sizeof tawcroot_namespace.capabilities);
+    uint32_t next[6];
+    if (tawc_copy_from_guest(next, sizeof next, (void *)a->b) < 0) return TAWC_EFAULT;
+    for (int i = 0; i < 6; i += 3)
+        if ((next[i] & ~next[i+1]) || (next[i+1] & ~tawcroot_namespace.capabilities[i+1]) ||
+            (next[i+2] & ~(tawcroot_namespace.capabilities[i+2] | tawcroot_namespace.capabilities[i+1])))
+            return TAWC_EPERM;
+    memcpy(tawcroot_namespace.capabilities, next, sizeof next);
+    return 0;
+}
+
+static int valid_extent(const char *text)
+{
+    uint64_t values[3];
+    for (int i = 0; i < 3; ++i) {
+        while (*text == ' ' || *text == '\t' || *text == '\n') ++text;
+        if (*text < '0' || *text > '9') return 0;
+        uint64_t value = 0;
+        while (*text >= '0' && *text <= '9') {
+            value = value * 10 + *text++ - '0';
+            if (value > UINT32_MAX) return 0;
+        }
+        values[i] = value;
+    }
+    while (*text == ' ' || *text == '\t' || *text == '\n') ++text;
+    return !*text && values[2] && values[0] + values[2] <= UINT32_MAX &&
+        values[1] + values[2] <= UINT32_MAX;
+}
+
+static long namespace_write(const tawcroot_syscall_args *a, ucontext_t *uc)
+{
+    (void)uc;
+    if (tawcroot_namespace.user) {
+        struct stat st;
+        if (!TAWC_RAW(TAWC_SYS_fstat, a->a, (long)&st, 0, 0, 0, 0))
+            for (int i = 0; i < 3; ++i) {
+                struct stat other;
+                if (TAWC_RAW(TAWC_SYS_fstat, tawcroot_namespace.maps[i], (long)&other, 0, 0, 0, 0) ||
+                    st.st_dev != other.st_dev || st.st_ino != other.st_ino) continue;
+                char text[128];
+                if (a->c <= 0 || a->c >= (long)sizeof text) return TAWC_EINVAL;
+                if (tawc_copy_from_guest(text, (size_t)a->c, (void *)a->b) < 0) return TAWC_EFAULT;
+                text[a->c] = 0;
+                if (strlen(text) != (size_t)a->c) return TAWC_EINVAL;
+                if (i < 2) {
+                    if (other.st_size) return TAWC_EPERM;
+                    if (!valid_extent(text)) return TAWC_EINVAL;
+                } else if (!tawc_streq(text, "deny") && !tawc_streq(text, "deny\n")) return TAWC_EINVAL;
+                long result = tawc_write((int)a->a, text, (size_t)a->c);
+                if (result > 0) (void)tawc_fcntl(tawcroot_namespace.maps[i], 1033, 8);
+                return result;
+            }
+    }
+    return TAWC_RAW(TAWC_SYS_write, a->a, a->b, a->c, 0, 0, 0);
+}
+
+static long namespace_signal(const tawcroot_syscall_args *a, ucontext_t *uc)
+{
+    (void)uc;
+    long pid = a->a;
+    if (pid == 1 && tawcroot_namespace.init_pid) pid = tawcroot_namespace.init_pid;
+    return TAWC_RAW(a->nr, pid, a->b, a->c, 0, 0, 0);
+}
+
+void tawcroot_namespace_register(void)
+{
+    tawcroot_dispatch_install(TAWC_SYS_clone, clone_namespace);
+    tawcroot_dispatch_install(TAWC_SYS_unshare, unshare_namespace);
+    tawcroot_dispatch_install(TAWC_SYS_getpid, namespace_pid);
+    tawcroot_dispatch_install(TAWC_SYS_getppid, namespace_pid);
+    tawcroot_dispatch_install(__NR_capget, namespace_cap);
+    tawcroot_dispatch_install(__NR_capset, namespace_cap);
+    tawcroot_dispatch_install(TAWC_SYS_write, namespace_write);
+    tawcroot_dispatch_install(__NR_kill, namespace_signal);
+    tawcroot_dispatch_install(__NR_tgkill, namespace_signal);
+}

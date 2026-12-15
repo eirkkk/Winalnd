@@ -1,0 +1,621 @@
+//! Browser defaults inside the guest: which browser is the default, and
+//! Portal's Firefox preferences for every Firefox a user can install.
+//!
+//! The image ships Mozilla's own `firefox` (from packages.mozilla.org, into
+//! `/usr/lib/firefox`); older images shipped Debian's `firefox-esr`, and
+//! `sudo apt install` can add either, or Mozilla's beta, developer-edition
+//! and nightly channels (`/usr/lib/firefox-beta`, `-devedition`, `-nightly`).
+//! All of them need the same preferences, and the default browser must
+//! follow whichever is installed, so nothing here names only one of them.
+//!
+//! The preferences go through Firefox's autoconfig (`defaults/pref/autoconfig.js`
+//! plus a `.cfg` next to the executable), which sets any preference; the
+//! `policies.json` `Preferences` policy only allows fixed prefixes plus a short
+//! list of `security.*` names (checked in Firefox ESR 140's `Policies.sys.mjs`).
+//! Firefox's sandbox keeps its defaults: PRoot hands its seccomp traps to it and
+//! emulates the namespaces it asks for.
+//!
+//! dpkg leaves files it does not own alone on upgrade and reinstall, so these
+//! normally survive; a browser installed *after* Portal's last launch does
+//! not have them yet. `portal-firefox-prefs`, run by dpkg after every
+//! install/upgrade/removal, closes that gap without restarting Portal.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// Firefox reads `general.config.filename` from here, so this file only
+/// points at the real config.
+pub const AUTOCONFIG_JS: &str = r#"pref("general.config.filename", "localdesktop.cfg");
+pref("general.config.obscure_value", 0);
+pref("general.config.sandbox_enabled", false);
+"#;
+
+pub const FIREFOX_CFG: &str = r#"// Auto updated by Portal on each startup, do not edit manually
+// Project Anland GPU compositing (see src/android/anland/mod.rs): there is
+// no DRM render node in PRoot, so Firefox's gfxInfo concludes SOFTWARE_GL
+// and blocklists hardware compositing — even though real Adreno contexts
+// work (proven: WebGL freedreno, glxtest EGL freedreno). These prefs force
+// the GPU path back on; on native Wayland it composites through EGL window
+// surfaces and needs no GBM allocation.
+defaultPref("gfx.webrender.all", true);
+defaultPref("layers.acceleration.force-enabled", true);
+// Render at KWin's fractional scale (2.5 on the Pad 3) rather than the next
+// integer (3) that KWin then scales down: fewer pixels, and sharp.
+defaultPref("widget.wayland.fractional-scale.enabled", true);
+// Portal already makes Firefox the default browser (/etc/xdg/mimeapps.list).
+// Its own "make default" writes a userapp-*.desktop that the panel cannot
+// match to the Firefox window (see repair_user_default_browser), so don't ask.
+defaultPref("browser.shell.checkDefaultBrowser", false);
+defaultPref("browser.shell.skipDefaultBrowserCheckOnFirstRun", true);
+// Android ends Portal by killing every process, so Firefox never shuts down
+// cleanly and each start is a crash recovery. After two in a row, or when the
+// last session is over six hours old, Firefox replaces the tabs with "Sorry,
+// we're having trouble getting your pages back"; restore them instead, like a
+// laptop waking up. -1 also keeps Troubleshoot Mode from offering itself
+// after kills during startup.
+defaultPref("browser.sessionstore.max_resumed_crashes", -1);
+defaultPref("toolkit.startup.max_resumed_crashes", -1);
+// Firefox here rejects requestPointerLock({unadjustedMovement: true}) with
+// NotSupportedError. Games retry without the option, but by then fullscreen
+// has used up the click's activation, so the retry is denied too and the game
+// drops out of fullscreen (surfd.net). Off, the option is ignored and the
+// first request locks.
+defaultPref("dom.pointer-lock.unadjusted-movement.enabled", false);
+// WebGPU is off by default on Linux; on, wgpu finds the Adreno through the
+// turnip Vulkan driver, which WebGPU games (Bevy/wgpu web builds) need.
+defaultPref("dom.webgpu.enabled", true);
+
+"#;
+
+/// Directories under `usr/lib` prepared even before the browser is installed,
+/// so the two browsers Portal knows always have their config.
+const ALWAYS_PREPARED: [&str; 2] = ["firefox", "firefox-esr"];
+
+/// Portal's copy of the two files, which the dpkg hook copies into each
+/// browser directory it finds.
+pub const PREFS_SHARE_DIR: &str = "usr/local/share/portal/firefox";
+pub const PREFS_HOOK_SCRIPT_PATH: &str = "usr/local/bin/portal-firefox-prefs";
+pub const PREFS_HOOK_SCRIPT: &str = include_str!("../../assets/portal-firefox-prefs.sh");
+/// dpkg only reads `dpkg.cfg.d` entries named with letters, digits, `_` and `-`.
+pub const DPKG_HOOK_CONF_PATH: &str = "etc/dpkg/dpkg.cfg.d/portal-firefox-prefs";
+pub const DPKG_HOOK_CONF: &str =
+    "# Managed by Portal: re-apply Portal's Firefox preferences after every dpkg run.\n\
+post-invoke=/usr/local/bin/portal-firefox-prefs\n";
+
+/// Every Firefox directory to configure: the two always-prepared ones plus any
+/// other `usr/lib/firefox*` that holds a Mozilla browser (`application.ini`,
+/// `libxul.so` or `firefox-bin`), which covers `firefox-beta`,
+/// `firefox-devedition` and `firefox-nightly` without listing them.
+pub fn firefox_install_dirs(fs_root: &Path) -> Vec<PathBuf> {
+    let lib = fs_root.join("usr/lib");
+    let mut dirs: Vec<PathBuf> = ALWAYS_PREPARED.iter().map(|name| lib.join(name)).collect();
+    if let Ok(entries) = fs::read_dir(&lib) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let path = entry.path();
+            if (name == "firefox" || name.starts_with("firefox-"))
+                && !dirs.contains(&path)
+                && is_mozilla_browser_dir(&path)
+            {
+                dirs.push(path);
+            }
+        }
+    }
+    dirs.sort();
+    dirs
+}
+
+fn is_mozilla_browser_dir(dir: &Path) -> bool {
+    dir.is_dir()
+        && ["application.ini", "libxul.so", "firefox-bin"]
+            .iter()
+            .any(|marker| dir.join(marker).exists())
+}
+
+/// Whether a Firefox launcher exists in `usr/bin` (`firefox`, `firefox-esr`,
+/// `firefox-nightly`, ...). A symlink counts: Mozilla's package links
+/// `/usr/bin/firefox` to an absolute guest path, which does not resolve from
+/// the host side.
+pub fn firefox_installed(fs_root: &Path) -> bool {
+    fs::read_dir(fs_root.join("usr/bin"))
+        .map(|entries| {
+            entries.flatten().any(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name == "firefox" || name.starts_with("firefox-")
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// Write `contents` to `path` unless it already holds them, through a
+/// temporary file and a rename so a concurrent reader (a Firefox starting, or
+/// dpkg) never sees a half-written file. Returns whether it wrote.
+fn write_if_changed(path: &Path, contents: &str, mode: Option<u32>) -> io::Result<bool> {
+    if fs::read_to_string(path).ok().as_deref() == Some(contents) {
+        return Ok(false);
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    // A leading dot keeps the temporary out of dpkg.cfg.d, which reads only
+    // plain names.
+    let temporary = path.with_file_name(format!(".{name}.portal-tmp"));
+    fs::write(&temporary, contents)?;
+    if let Some(mode) = mode {
+        set_mode(&temporary, mode)?;
+    }
+    fs::rename(&temporary, path).inspect_err(|_| {
+        let _ = fs::remove_file(&temporary);
+    })?;
+    // PRoot's fake-root sidecar outranks the host mode for exec, so a stale
+    // record left by an earlier copy would override the mode set above.
+    if mode.is_some() {
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_file(parent.join(format!(".proot-meta-file.{name}.meta")));
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn set_mode(_: &Path, _: u32) -> io::Result<()> {
+    Ok(())
+}
+
+/// Install Portal's Firefox autoconfig into every Firefox directory. Runs on
+/// every launch, so a browser installed or replaced since is picked up.
+pub fn sync_firefox_config(fs_root: &Path) {
+    for dir in firefox_install_dirs(fs_root) {
+        for (path, contents) in [
+            (dir.join("defaults/pref/autoconfig.js"), AUTOCONFIG_JS),
+            (dir.join("localdesktop.cfg"), FIREFOX_CFG),
+        ] {
+            if let Err(error) = write_if_changed(&path, contents, None) {
+                log::warn!(
+                    "Firefox config {} could not be written: {error}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+/// Install the dpkg hook that re-applies the preferences after package
+/// changes, and the copy of the files it distributes.
+pub fn sync_firefox_prefs_hook(fs_root: &Path) {
+    let share = fs_root.join(PREFS_SHARE_DIR);
+    for (path, contents, mode) in [
+        (share.join("autoconfig.js"), AUTOCONFIG_JS, None),
+        (share.join("localdesktop.cfg"), FIREFOX_CFG, None),
+        (
+            fs_root.join(PREFS_HOOK_SCRIPT_PATH),
+            PREFS_HOOK_SCRIPT,
+            Some(0o755),
+        ),
+        (fs_root.join(DPKG_HOOK_CONF_PATH), DPKG_HOOK_CONF, None),
+    ] {
+        if let Err(error) = write_if_changed(&path, contents, mode) {
+            log::warn!(
+                "Firefox preference hook file {} could not be written: {error}",
+                path.display()
+            );
+        }
+    }
+}
+
+/// Keep the desktop user's Mozilla profiles where Firefox will look for them,
+/// and unlocked. Runs before the session starts, when no guest process can
+/// hold a profile.
+///
+/// The session exports `MOZ_LEGACY_HOME=1`, so every Firefox uses
+/// `~/.mozilla/firefox`. A Firefox 147+ that ran before that kept its profiles
+/// in `~/.config/mozilla/firefox`; move them over unless `~/.mozilla/firefox`
+/// already has profiles of its own.
+///
+/// Android ends Portal by killing it, so Firefox and Thunderbird leave their
+/// `lock` symlink (`<ip>:+<pid>`) behind. Mozilla treats the profile as in
+/// use while any process has that pid, and Android reuses pids, so a later
+/// start could refuse with "already running".
+pub fn repair_mozilla_profiles(fs_root: &Path) {
+    let home = fs_root.join("home/desktop");
+    let legacy = home.join(".mozilla/firefox");
+    let xdg = home.join(".config/mozilla/firefox");
+    if xdg.join("profiles.ini").is_file() && !legacy.join("profiles.ini").exists() {
+        if let Err(error) = move_profile_root(&xdg, &legacy) {
+            log::warn!("Firefox profiles could not be moved to ~/.mozilla: {error}");
+        }
+    }
+    for root in [".mozilla", ".config/mozilla", ".thunderbird"] {
+        remove_stale_profile_locks(&home.join(root), 3);
+    }
+}
+
+const USER_JS_BEGIN: &str = "// BEGIN Portal preferences (rewritten on every Portal start)";
+const USER_JS_END: &str = "// END Portal preferences";
+
+/// Portal's Firefox preferences as `user.js` lines.
+fn portal_user_js_block() -> String {
+    let mut block = format!("{USER_JS_BEGIN}\n");
+    for line in FIREFOX_CFG.lines() {
+        if let Some(rest) = line.strip_prefix("defaultPref(") {
+            block.push_str("user_pref(");
+            block.push_str(rest);
+            block.push('\n');
+        }
+    }
+    block.push_str(USER_JS_END);
+    block.push('\n');
+    block
+}
+
+/// `user_js` with Portal's block replaced by `block` (or appended), keeping
+/// everything the user wrote around it.
+fn merge_user_js(user_js: &str, block: &str) -> String {
+    let mut kept = String::new();
+    let mut inside = false;
+    let mut unclosed = Vec::new();
+    for line in user_js.lines() {
+        if line == USER_JS_BEGIN {
+            inside = true;
+        } else if line == USER_JS_END {
+            inside = false;
+            unclosed.clear();
+        } else if inside {
+            unclosed.push(line);
+        } else {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    // A BEGIN whose END was deleted: only Portal's own lines are dropped, the
+    // user's lines after it are kept.
+    for line in unclosed {
+        if !block.lines().any(|managed| managed == line) {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    if !kept.is_empty() && !kept.ends_with("\n\n") {
+        kept.push('\n');
+    }
+    kept + block
+}
+
+/// Gecko profile roots under `base`: dot-directories holding a
+/// `profiles.ini` themselves (`.zen`, `.librewolf`, `.floorp`, `.waterfox`)
+/// or one level down (`.mozilla/firefox`, `.thunderbird` style).
+fn gecko_profile_roots(base: &Path, roots: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(base) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with('.') || matches!(&*name, ".cache" | ".local" | ".var" | ".ld.so") {
+            continue;
+        }
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        if dir.join("profiles.ini").is_file() {
+            roots.push(dir.clone());
+        }
+        if let Ok(children) = fs::read_dir(&dir) {
+            for child in children.flatten() {
+                if child.path().join("profiles.ini").is_file() {
+                    roots.push(child.path());
+                }
+            }
+        }
+    }
+}
+
+/// Profile directories listed by `<root>/profiles.ini`.
+fn gecko_profiles(root: &Path) -> Vec<PathBuf> {
+    let Ok(ini) = fs::read_to_string(root.join("profiles.ini")) else {
+        return Vec::new();
+    };
+    let mut profiles = Vec::new();
+    let mut relative = true;
+    let mut path: Option<String> = None;
+    let mut flush = |relative: bool, path: &mut Option<String>| {
+        if let Some(path) = path.take() {
+            // Absolute paths are guest paths; only relative ones resolve here.
+            if relative {
+                profiles.push(root.join(path));
+            }
+        }
+    };
+    for line in ini.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            flush(relative, &mut path);
+            relative = true;
+        } else if let Some(value) = line.strip_prefix("Path=") {
+            path = Some(value.to_string());
+        } else if let Some(value) = line.strip_prefix("IsRelative=") {
+            relative = value != "0";
+        }
+    }
+    flush(relative, &mut path);
+    profiles.retain(|profile| profile.is_dir());
+    profiles
+}
+
+/// Give every Gecko browser profile Portal's Firefox preferences through a
+/// managed block in its `user.js`. The autoconfig in `sync_firefox_config`
+/// only reaches browsers installed under `/usr/lib`; Flatpaks (Zen, Firefox,
+/// LibreWolf), tarball installs and forks read their prefs from elsewhere.
+/// Without them Zen's Flatpak composited with software WebRender (its
+/// Renderer thread pegged a core on 1080p60 YouTube, Pad 3, 2026-10-16)
+/// and rendered at the integer scale. The session's MOZ_WEBRENDER /
+/// MOZ_ACCELERATED cover a profile's very first start, before this has run.
+pub fn sync_gecko_profiles(fs_root: &Path) {
+    let home = fs_root.join("home/desktop");
+    let mut roots = Vec::new();
+    gecko_profile_roots(&home, &mut roots);
+    if let Ok(apps) = fs::read_dir(home.join(".var/app")) {
+        for app in apps.flatten() {
+            gecko_profile_roots(&app.path(), &mut roots);
+        }
+    }
+    let block = portal_user_js_block();
+    for root in roots {
+        for profile in gecko_profiles(&root) {
+            let path = profile.join("user.js");
+            let current = fs::read_to_string(&path).unwrap_or_default();
+            let merged = merge_user_js(&current, &block);
+            if let Err(error) = write_if_changed(&path, &merged, None) {
+                log::warn!("Browser prefs {} could not be written: {error}", path.display());
+            }
+        }
+    }
+}
+
+fn move_profile_root(from: &Path, to: &Path) -> io::Result<()> {
+    if !to.exists() {
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        return fs::rename(from, to);
+    }
+    // ~/.mozilla/firefox exists without profiles (crash reports only): move
+    // the profile root's entries in, keeping anything already there.
+    for entry in fs::read_dir(from)?.flatten() {
+        let target = to.join(entry.file_name());
+        if target.symlink_metadata().is_err() {
+            fs::rename(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_stale_profile_locks(dir: &Path, depth: u32) {
+    let lock = dir.join("lock");
+    if fs::read_link(&lock).is_ok_and(|target| is_mozilla_lock_target(&target)) {
+        let _ = fs::remove_file(&lock);
+    }
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            remove_stale_profile_locks(&entry.path(), depth - 1);
+        }
+    }
+}
+
+/// Mozilla's profile lock symlink points at `<ip>:+<pid>` (or `<ip>:<pid>`).
+fn is_mozilla_lock_target(target: &Path) -> bool {
+    let target = target.to_string_lossy();
+    target.rsplit_once(':').is_some_and(|(address, pid)| {
+        let pid = pid.strip_prefix('+').unwrap_or(pid);
+        !address.is_empty() && !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+/// Firefox-family desktop entries, most preferred first: Mozilla's own build,
+/// then Debian's ESR, then the other channels.
+const BROWSER_DESKTOP_IDS: [&str; 5] = [
+    "firefox.desktop",
+    "firefox-esr.desktop",
+    "firefox-beta.desktop",
+    "firefox-devedition.desktop",
+    "firefox-nightly.desktop",
+];
+
+/// `/etc/xdg/mimeapps.list` content. Every value is a list and an entry
+/// naming an app that is not installed is skipped, so the browser lines
+/// prefer Mozilla's `firefox` when it is installed and otherwise fall back
+/// down the list.
+pub fn default_applications() -> String {
+    let browsers: String = BROWSER_DESKTOP_IDS
+        .iter()
+        .map(|id| format!("{id};"))
+        .collect();
+    let mut text = String::from(
+        "# Managed by Portal: system-wide default applications.\n\
+# Override per user in ~/.config/mimeapps.list (System Settings > Default Applications).\n\
+[Default Applications]\n",
+    );
+    for mime in [
+        "x-scheme-handler/http",
+        "x-scheme-handler/https",
+        "text/html",
+        "application/xhtml+xml",
+    ] {
+        text.push_str(&format!("{mime}={browsers}\n"));
+    }
+    text.push_str(
+        "x-scheme-handler/mailto=thunderbird.desktop;\n\
+text/csv=libreoffice-calc.desktop;\n\
+text/tab-separated-values=libreoffice-calc.desktop;\n\
+application/vnd.ms-excel=libreoffice-calc.desktop;\n\
+application/vnd.ms-excel.sheet.macroEnabled.12=libreoffice-calc.desktop;\n\
+application/vnd.openxmlformats-officedocument.spreadsheetml.sheet=libreoffice-calc.desktop;\n\
+application/vnd.openxmlformats-officedocument.wordprocessingml.document=libreoffice-writer.desktop;\n\
+application/vnd.openxmlformats-officedocument.presentationml.presentation=libreoffice-impress.desktop;\n",
+    );
+    text
+}
+
+/// System-wide default applications (`/etc/xdg/mimeapps.list`; users'
+/// `~/.config/mimeapps.list` still wins).
+///
+/// Without explicit defaults, the first desktop entry in `mimeinfo.cache`
+/// wins. The optional ChatGPT app claims http/https and Office/CSV types and
+/// sorts before Firefox and LibreOffice, so it became the default browser:
+/// Plasma's `preferred://browser` panel launcher then showed a second ChatGPT
+/// icon instead of Firefox. Entries naming an app that is not installed are
+/// ignored by the spec, so the same defaults hold for every selection.
+///
+/// A file that Portal did not write (no `# Managed by Portal` header) is
+/// never touched.
+pub fn sync_default_applications(fs_root: &Path) {
+    let defaults = default_applications();
+    let path = fs_root.join("etc/xdg/mimeapps.list");
+    let current = fs::read_to_string(&path).ok();
+    if current.as_deref() == Some(defaults.as_str()) {
+        return;
+    }
+    if current.is_some_and(|text| !text.starts_with("# Managed by Portal")) {
+        log::warn!(
+            "{} is not Portal-managed; leaving it untouched",
+            path.display()
+        );
+        return;
+    }
+    if let Err(error) = path
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| fs::write(&path, defaults))
+    {
+        log::warn!("default applications could not be installed: {error}");
+    }
+}
+
+/// The packaged desktop entry for a Firefox that set itself as the default
+/// browser, from the `userapp-*.desktop` entry GIO wrote for it: `Exec=` names
+/// the binary under `/usr/lib/firefox*/`, and that directory's name is the
+/// package's desktop id (`firefox`, `firefox-esr`, `firefox-beta`, ...).
+fn packaged_entry_for_userapp(fs_root: &Path, userapp: &str) -> Option<String> {
+    let exec = userapp.lines().find_map(|line| line.strip_prefix("Exec="))?;
+    let program = exec.split_whitespace().next()?;
+    let dir = program.strip_prefix("/usr/lib/")?.split('/').next()?;
+    if !dir.starts_with("firefox") {
+        return None;
+    }
+    let id = format!("{dir}.desktop");
+    fs_root
+        .join("usr/share/applications")
+        .join(&id)
+        .is_file()
+        .then_some(id)
+}
+
+/// Point the desktop user's default browser back at Firefox's packaged entry.
+///
+/// Firefox's "Make default" (its first-run prompt, the welcome page and
+/// Settings) does not use `firefox.desktop`: it has GIO create a
+/// `userapp-Firefox-XXXXXX.desktop` with no icon and no `StartupWMClass` and
+/// maps the browser types to it in `~/.config/mimeapps.list`. Plasma's
+/// `preferred://browser` panel launcher then shows a blank icon, and the
+/// Firefox window (app id `firefox`) does not match that launcher, so it gets
+/// a second task button as if it were another app. Runs on every launch;
+/// other user choices in the file are left alone.
+pub fn repair_user_default_browser(fs_root: &Path) {
+    let applications = fs_root.join("home/desktop/.local/share/applications");
+    let Ok(entries) = fs::read_dir(&applications) else {
+        return;
+    };
+    let replacements: Vec<(String, String)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            if !name.starts_with("userapp-") || !name.ends_with(".desktop") {
+                return None;
+            }
+            let text = fs::read_to_string(entry.path()).ok()?;
+            Some((name, packaged_entry_for_userapp(fs_root, &text)?))
+        })
+        .collect();
+    if replacements.is_empty() {
+        return;
+    }
+    let path = fs_root.join("home/desktop/.config/mimeapps.list");
+    let Ok(text) = fs::read_to_string(&path) else {
+        return;
+    };
+    let updated = replace_default_entries(&text, &replacements);
+    if updated != text {
+        if let Err(error) = fs::write(&path, updated) {
+            log::warn!("{} could not be updated: {error}", path.display());
+        }
+    }
+}
+
+/// Swap desktop ids in a `mimeapps.list`, dropping duplicates a swap creates
+/// within one value list.
+pub fn replace_default_entries(text: &str, replacements: &[(String, String)]) -> String {
+    text.split_inclusive('\n')
+        .map(|line| {
+            let body = line.trim_end_matches(['\r', '\n']);
+            let eol = &line[body.len()..];
+            let Some((key, value)) = body.split_once('=') else {
+                return line.to_owned();
+            };
+            if key.trim_start().starts_with('#') {
+                return line.to_owned();
+            }
+            let mut ids: Vec<&str> = Vec::new();
+            let mut changed = false;
+            for id in value.split(';').filter(|id| !id.is_empty()) {
+                let swapped = replacements
+                    .iter()
+                    .find(|(from, _)| from == id)
+                    .map_or(id, |(_, to)| to.as_str());
+                changed |= swapped != id || ids.contains(&swapped);
+                if !ids.contains(&swapped) {
+                    ids.push(swapped);
+                }
+            }
+            if !changed {
+                return line.to_owned();
+            }
+            format!("{key}={};{eol}", ids.join(";"))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unclosed_portal_block_keeps_the_users_lines() {
+        let block = portal_user_js_block();
+        let managed = block.lines().nth(1).unwrap();
+        let user_js = format!(
+            "user_pref(\"a\", 1);\n{USER_JS_BEGIN}\n{managed}\nuser_pref(\"b\", 2);\n"
+        );
+        let merged = merge_user_js(&user_js, &block);
+        assert!(merged.contains("user_pref(\"a\", 1);"));
+        assert!(merged.contains("user_pref(\"b\", 2);"));
+        assert_eq!(merged.matches(managed).count(), 1);
+        assert!(merged.ends_with(&block));
+    }
+}

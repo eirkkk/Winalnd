@@ -1,0 +1,10 @@
+[target.aarch64-linux-android]
+linker = "/data/data/com.termux/files/home/Android/Sdk/ndk/android-ndk-r30/toolchains/llvm/prebuilt/linux-arm64/bin/aarch64-linux-android31-clang"
+
+[target.aarch64-linux-android24]
+linker = "/data/data/com.termux/files/home/Android/Sdk/ndk/android-ndk-r30/toolchains/llvm/prebuilt/linux-arm64/bin/aarch64-linux-android31-clang"
+
+# cc-rs would otherwise use the broken NDK wrappers at
+# ~/Android/Sdk/ndk/... which exec a non-existent /root/apk/... path.
+[env]
+CC_aarch64_linux_android = "/data/data/com.termux/files/home/winalnd/engine/cc-android-wrapper.sh"

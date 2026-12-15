@@ -1,0 +1,26 @@
+From: winland
+Subject: [bionic] values.h/MAXINT do not exist on Android
+
+bionic has no <values.h> and no MAXINT; use <limits.h>/INT_MAX instead.
+Upstream xshmfence_futex.h only reaches this branch on non-umtx systems
+(Linux), where limits.h is always available.
+--- a/src/xshmfence_futex.h
++++ b/src/xshmfence_futex.h
+@@ -48,7 +48,7 @@ static inline int futex_wait(int32_t *addr, int32_t value) {
+ #else
+
+ #include <stdint.h>
+-#include <values.h>
++#include <limits.h>
+ #include <linux/futex.h>
+ #include <sys/time.h>
+ #include <sys/syscall.h>
+@@ -63,7 +63,7 @@ static inline long sys_futex(void *addr1, int op, int val1, struct timespec *ti
+ }
+
+ static inline int futex_wake(int32_t *addr) {
+-	return sys_futex(addr, FUTEX_WAKE, MAXINT, NULL, NULL, 0);
++	return sys_futex(addr, FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
+ }
+
+ static inline int futex_wait(int32_t *addr, int32_t value) {

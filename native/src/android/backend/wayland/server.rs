@@ -1,0 +1,1028 @@
+use crate::android::backend::wayland::engine_timing;
+#[cfg(feature = "smithay_android")]
+use std::fs;
+#[cfg(feature = "smithay_android")]
+use std::os::unix::fs::FileTypeExt;
+#[cfg(feature = "smithay_android")]
+use std::os::unix::ffi::OsStrExt;
+#[cfg(feature = "smithay_android")]
+use std::os::unix::net::UnixStream;
+#[cfg(feature = "smithay_android")]
+use std::panic::{catch_unwind, AssertUnwindSafe};
+#[cfg(feature = "smithay_android")]
+use std::path::{Path, PathBuf};
+#[cfg(feature = "smithay_android")]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "smithay_android")]
+use std::sync::Arc;
+#[cfg(feature = "smithay_android")]
+use std::time::Duration;
+#[cfg(feature = "smithay_android")]
+use smithay::reexports::calloop;
+#[cfg(feature = "smithay_android")]
+use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
+#[cfg(feature = "smithay_android")]
+use smithay::reexports::wayland_server::{Display, ListeningSocket};
+#[cfg(feature = "smithay_android")]
+use smithay::wayland::compositor::CompositorClientState;
+#[cfg(feature = "smithay_android")]
+use smithay::xwayland::X11Wm;
+#[cfg(feature = "smithay_android")]
+use crate::android::backend::wayland::seat::AndroidSeatRuntime;
+
+/// Maximum number of XWayland reconnection attempts (~10s at 500ms intervals).
+#[cfg(feature = "smithay_android")]
+const XWAYLAND_MAX_RECONNECT_ATTEMPTS: u32 = 20;
+
+/// Maximum compositor-owned relaunches of the XWayland child (crash loop
+/// guard): 3 attempts with 1s/2s/4s backoff, then stop with a loud error.
+#[cfg(feature = "smithay_android")]
+const XWAYLAND_MAX_LAUNCH_ATTEMPTS: u32 = 3;
+
+#[cfg(feature = "smithay_android")]
+fn xwayland_relaunch_backoff_secs(attempt: u32) -> u64 {
+    match attempt {
+        1 => 1,
+        2 => 2,
+        _ => 4,
+    }
+}
+
+// ── WaylandClientState ───────────────────────────────────────────────────────
+
+#[cfg(feature = "smithay_android")]
+#[derive(Default)]
+pub(crate) struct WaylandClientState {
+    pub(crate) compositor_state: CompositorClientState,
+}
+
+#[cfg(feature = "smithay_android")]
+impl ClientData for WaylandClientState {
+    fn initialized(&self, client_id: ClientId) {
+        log::info!(
+            "SmithayRuntime: wayland client initialized id={:?}",
+            client_id
+        );
+    }
+
+    fn disconnected(&self, client_id: ClientId, reason: DisconnectReason) {
+        log::info!(
+            "SmithayRuntime: wayland client disconnected id={:?} reason={:?}",
+            client_id,
+            reason
+        );
+    }
+}
+
+// ── xkb_path_accessible ──────────────────────────────────────────────────────
+// SELinux (untrusted_app) may block stat() on app-data paths, causing
+// Path::exists() to return false even though the path is valid.
+// This helper treats PermissionDenied as "accessible" and logs a warning.
+
+fn xkb_path_accessible(path: &str) -> bool {
+    match std::path::Path::new(path).try_exists() {
+        Ok(true) => true,
+        Ok(false) => false,
+        Err(e) => {
+            log::warn!(
+                "XKB: Permission check blocked for '{}' ({}). Assuming path exists.",
+                path, e
+            );
+            true
+        }
+    }
+}
+
+// ── configure_xkb ────────────────────────────────────────────────────────────
+
+#[cfg(feature = "smithay_android")]
+pub fn configure_xkb(data_dir: &str, distro_id: &str) {
+    let xkb_path = format!("{}/rootfs_{}/usr/share/X11/xkb", data_dir, distro_id);
+
+    if xkb_path_accessible(&xkb_path) {
+        let rules_path = format!("{}/rules/evdev", xkb_path);
+        match std::fs::File::open(&rules_path) {
+            Ok(_) => {
+                std::env::set_var("XKB_CONFIG_ROOT", &xkb_path);
+                log::info!("XKB: Configured XKB_CONFIG_ROOT={}", xkb_path);
+                return;
+            }
+            Err(e) => {
+                log::warn!(
+                    "XKB: main path blocked or rules/evdev missing at '{}': {}. Trying fallback.",
+                    rules_path, e
+                );
+            }
+        }
+    }
+
+    // Fallback: xkeyboard-config (some distros install xkb data here)
+    let share_dir = format!("{}/rootfs_{}/usr/share", data_dir, distro_id);
+    if let Ok(share_entries) = std::fs::read_dir(&share_dir) {
+        for entry in share_entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str.starts_with("xkeyboard-config") {
+                let xkc_path = entry.path().display().to_string();
+                if xkb_path_accessible(&xkc_path) {
+                    log::info!(
+                        "XKB: X11/xkb inaccessible; using {} instead.",
+                        name_str
+                    );
+                    std::env::set_var("XKB_CONFIG_ROOT", &xkc_path);
+                    return;
+                }
+            }
+        }
+    }
+
+    // Fallback: try other installed distros
+    let data_dir_path = std::path::Path::new(data_dir);
+    if let Ok(entries) = std::fs::read_dir(data_dir_path) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if let Some(rest) = name_str.strip_prefix("rootfs_") {
+                let alt_path = format!("{}/usr/share/X11/xkb", entry.path().display());
+                if xkb_path_accessible(&alt_path) {
+                    log::info!(
+                        "XKB: distro '{}' path missing; using fallback from '{}'",
+                        distro_id, rest
+                    );
+                    std::env::set_var("XKB_CONFIG_ROOT", &alt_path);
+                    return;
+                }
+            }
+        }
+    }
+
+    // Last resort: check system paths
+    for alt in &["/system/usr/share/X11/xkb", "/usr/share/X11/xkb"] {
+        if xkb_path_accessible(alt) {
+            log::warn!("XKB: No rootfs xkb found; using system fallback at {}", alt);
+            std::env::set_var("XKB_CONFIG_ROOT", alt);
+            return;
+        }
+    }
+
+    log::error!(
+        "XKB: Path {} does not exist and no fallback found.",
+        xkb_path
+    );
+}
+
+// ── WaylandServer ────────────────────────────────────────────────────────────
+
+#[cfg(feature = "smithay_android")]
+pub struct WaylandServer {
+    pub(crate) runtime: AndroidSeatRuntime,
+    display: Display<AndroidSeatRuntime>,
+    listener: ListeningSocket,
+    socket_name: String,
+    socket_path: PathBuf,
+    accepted_clients: u64,
+    missing_socket_reported: bool,
+    xwayland_event_loop: Option<calloop::EventLoop<'static, AndroidSeatRuntime>>,
+    xwayland_reconnect_at: Option<std::time::Instant>,
+    xwayland_reconnect_attempts: u32,
+    xwayland_watch_started: bool,
+    xwayland_connect_trigger: Arc<AtomicBool>,
+    // ── Compositor-owned XWayland (xwayland-runner child) ──
+    xwayland_pending: Option<crate::android::backend::wayland::xwayland_launcher::PendingXwayland>,
+    xwayland_child: Option<std::process::Child>,
+    xwayland_launch_params: Option<crate::android::backend::wayland::xwayland_launcher::XwaylandLaunchParams>,
+    xwayland_launch_attempts: u32,
+    xwayland_relaunch_at: Option<std::time::Instant>,
+    /// Listen sockets + display lock, kept alive while the server runs.
+    xwayland_listen_keepalive: Option<(
+        Vec<std::os::unix::net::UnixListener>,
+        crate::android::backend::wayland::xwayland_launcher::X11LockGuard,
+    )>,
+}
+
+#[cfg(feature = "smithay_android")]
+impl WaylandServer {
+    pub fn bind(
+        socket_dir: &Path,
+        render_sender: crossbeam_channel::Sender<Vec<crate::android::backend::smithay_backend::RenderItem>>,
+    ) -> Result<Self, String> {
+        std::env::set_var("XDG_RUNTIME_DIR", socket_dir);
+        std::env::set_var("WAYLAND_DISPLAY", "wayland-0");
+
+        let display = Display::<AndroidSeatRuntime>::new()
+            .map_err(|error| format!("failed to create wayland display: {error}"))?;
+
+        // Always use logical_size for wl_output.mode — never surface_size.
+        // surface_size is the GLES viewport (may be 720p) and must be invisible
+        // to Wayland clients so they always draw at the safe native resolution.
+        let (width, height) = crate::android::command_channel::get_logical_size();
+        let (final_w, final_h) = if width > 0 && height > 0 {
+            (width, height)
+        } else {
+            (1080, 1920)
+        };
+
+        let mut runtime = AndroidSeatRuntime::new(&display.handle(), final_w, final_h, render_sender)
+            .map_err(|error| format!("failed to initialize Smithay runtime: {error}"))?;
+
+        let socket_path = socket_dir.join("wayland-0");
+        let lock_path = socket_dir.join("wayland-0.lock");
+
+        for stale in [&lock_path, &socket_path] {
+            match fs::remove_file(stale) {
+                Ok(_) => {
+                    log::info!("SmithayRuntime: removed stale {}", stale.display());
+                    engine_timing::append_runtime_trace(
+                        socket_dir,
+                        &format!("bind: removed stale {}", stale.display()),
+                    );
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    log::warn!(
+                        "SmithayRuntime: failed to remove stale {}: {e}",
+                        stale.display()
+                    );
+                    engine_timing::append_runtime_trace(
+                        socket_dir,
+                        &format!("bind: WARN could not remove {}: {e}", stale.display()),
+                    );
+                }
+            }
+        }
+
+        if socket_dir.exists() && !socket_dir.is_dir() {
+            fs::remove_file(socket_dir)
+                .map_err(|e| format!("socket_dir {} is not a directory and could not be removed: {e}", socket_dir.display()))?;
+        }
+        fs::create_dir_all(socket_dir)
+            .map_err(|e| format!("failed to create socket_dir {}: {e}", socket_dir.display()))?;
+
+        let test_path = socket_dir.join(".bind-test");
+        match fs::File::create(&test_path) {
+            Ok(_) => {
+                let _ = fs::remove_file(&test_path);
+                log::info!("SmithayRuntime: socket_dir is writable");
+            }
+            Err(e) => {
+                log::error!("SmithayRuntime: socket_dir NOT writable: {e}");
+                engine_timing::append_runtime_trace(
+                    socket_dir,
+                    &format!("bind: FATAL socket_dir not writable: {e}"),
+                );
+                return Err(format!(
+                    "socket_dir {} not writable: {e}",
+                    socket_dir.display()
+                ));
+            }
+        }
+
+        log::info!(
+            "WinlandV2: Final binding path: {}/wayland-0",
+            socket_dir.display()
+        );
+        let listener = ListeningSocket::bind_absolute(socket_path.clone())
+            .map_err(|error| format!("failed to bind {}: {error}", socket_path.display()))?;
+
+        log::info!(
+            "Wayland socket bound at {:?}. Applying 0666 permissions via fchmodat (no symlink follow).",
+            socket_path
+        );
+
+        // Single fchmodat with AT_SYMLINK_NOFOLLOW instead of the old
+        // 5x150ms libc::chmod loop: no CString::unwrap panic on NUL paths,
+        // no 750ms stall, and a guest-swapped symlink is refused (ELOOP)
+        // rather than chmodding an arbitrary file through.
+        match std::ffi::CString::new(socket_path.as_os_str().as_bytes()) {
+            Ok(c_socket_path) => {
+                // SAFETY: valid C string, dirfd + flag constants only.
+                let ret = unsafe {
+                    libc::fchmodat(
+                        libc::AT_FDCWD,
+                        c_socket_path.as_ptr(),
+                        0o666,
+                        libc::AT_SYMLINK_NOFOLLOW,
+                    )
+                };
+                if ret == 0 {
+                    log::info!("Wayland: socket permissions set to 0666");
+                } else {
+                    log::warn!(
+                        "Wayland: fchmodat failed for {:?}: {:?}",
+                        socket_path,
+                        std::io::Error::last_os_error()
+                    );
+                }
+            }
+            Err(_) => {
+                log::error!("Wayland: socket path contains NUL, skipping chmod");
+            }
+        }
+
+        let socket_is_socket = fs::symlink_metadata(&socket_path)
+            .map(|metadata| metadata.file_type().is_socket())
+            .unwrap_or(false);
+        engine_timing::append_runtime_trace(
+            socket_dir,
+            &format!(
+                "bind: success path={} is_socket={} perms_updated=true",
+                socket_path.display(),
+                socket_is_socket
+            ),
+        );
+
+        log::info!(
+            "SmithayRuntime: listening on {}/wayland-0",
+            socket_dir.display()
+        );
+
+        log::info!(
+            "SmithayRuntime: WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR={}",
+            socket_dir.display()
+        );
+
+        log::info!("SmithayRuntime: XWayland protocol state active on display (passive host)");
+
+        // Server-side cursor theme (wayland-cursor via loopback client).
+        // ANR SAFETY: bind() must NEVER block on client roundtrips (the
+        // server dispatches only after bind returns). The socketpair +
+        // insert_client below are synchronous and safe pre-pump; the
+        // roundtrips + theme parse run on a loader thread fed with the
+        // bare UnixStream (no display types cross threads). Procedural
+        // bitmaps stay the fallback on any failure.
+        {
+            use super::cursor_theme::{resolve_icons_dir, spawn_theme_loader, LoopbackMarker};
+            match socket_dir.parent().and_then(|files| resolve_icons_dir(files)) {
+                Some((icons_dir, theme_name)) => {
+                    log::info!(
+                        "CursorTheme: probing icons={} theme={} (async loader)",
+                        icons_dir.display(),
+                        theme_name
+                    );
+                    match std::os::unix::net::UnixStream::pair() {
+                        Ok((client_stream, server_stream)) => {
+                            match display.handle().insert_client(
+                                server_stream,
+                                Arc::new(LoopbackMarker),
+                            ) {
+                                Ok(client) => {
+                                    runtime.set_cursor_theme_loader(
+                                        spawn_theme_loader(client_stream, icons_dir, theme_name),
+                                        client,
+                                    );
+                                }
+                                Err(e) => log::warn!(
+                                    "CursorTheme: insert_client failed ({e}); procedural fallback stays"
+                                ),
+                            }
+                        }
+                        Err(e) => log::warn!(
+                            "CursorTheme: socketpair failed ({e}); procedural fallback stays"
+                        ),
+                    }
+                }
+                None => {
+                    log::warn!("CursorTheme: no icon theme found; procedural fallback active")
+                }
+            }
+        }
+
+        Ok(Self {
+            runtime,
+            display,
+            listener,
+            socket_name: "wayland-0".to_string(),
+            socket_path,
+            accepted_clients: 0,
+            missing_socket_reported: false,
+            xwayland_event_loop: None,
+            xwayland_reconnect_at: None,
+            xwayland_reconnect_attempts: 0,
+            xwayland_watch_started: false,
+            xwayland_connect_trigger: Arc::new(AtomicBool::new(false)),
+            xwayland_pending: None,
+            xwayland_child: None,
+            xwayland_launch_params: None,
+            xwayland_launch_attempts: 0,
+            xwayland_relaunch_at: None,
+            xwayland_listen_keepalive: None,
+        })
+    }
+
+    pub fn socket_name(&self) -> &str {
+        &self.socket_name
+    }
+
+    /// Legacy external-recovery fallback: watch `{base}/.X11-unix` for an
+    /// X server started outside the compositor. NOT part of the normal
+    /// compositor-owned launch path (see `launch_xwayland`).
+    #[allow(dead_code)]
+    pub fn start_xwayland_watcher(&mut self, display_num: i32) {
+        if self.xwayland_watch_started {
+            return;
+        }
+        self.xwayland_watch_started = true;
+
+        let base_dir = crate::android::command_channel::get_x11_socket_dir();
+        if base_dir.is_empty() {
+            log::warn!("XWayland: cannot start watcher, no socket dir set");
+            return;
+        }
+
+        let dir_path = format!("{}/.X11-unix", base_dir);
+        let x_socket_path = format!("{}/X{}", dir_path, display_num);
+
+        // Immediate check: X0 might already exist (race-proof before watcher setup).
+        if std::path::Path::new(&x_socket_path).exists() {
+            log::info!("XWayland: X{} socket already exists, connecting directly", display_num);
+            self.connect_xwayland(display_num);
+            return;
+        }
+
+        log::info!("XWayland: starting inotify watcher on {}", dir_path);
+
+        let inotify = match nix::sys::inotify::Inotify::init(nix::sys::inotify::InitFlags::empty()) {
+            Ok(ino) => ino,
+            Err(e) => {
+                log::error!("XWayland: inotify init failed: {}", e);
+                return;
+            }
+        };
+
+        if let Err(e) = inotify.add_watch(dir_path.as_str(), nix::sys::inotify::AddWatchFlags::IN_CREATE) {
+            log::error!("XWayland: inotify add_watch on {} failed: {}", dir_path, e);
+            return;
+        }
+
+        let trigger = self.xwayland_connect_trigger.clone();
+        let target = format!("X{}", display_num);
+
+        std::thread::Builder::new()
+            .name("xwayland-watcher".into())
+            .spawn(move || {
+                loop {
+                    match inotify.read_events() {
+                        Ok(events) => {
+                            for event in &events {
+                                if let Some(ref name) = event.name {
+                                    if name.to_string_lossy() == target {
+                                        log::info!("XWayland: inotify detected {} creation", target);
+                                        trigger.store(true, Ordering::SeqCst);
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            log::error!("XWayland: inotify read error: {}", e);
+                            return;
+                        }
+                    }
+                }
+            })
+            .ok();
+    }
+
+    pub fn connect_xwayland(&mut self, display_num: i32) {
+        if self.xwayland_event_loop.is_some() {
+            return;
+        }
+        let base_dir = crate::android::command_channel::get_x11_socket_dir();
+        let socket_path = if base_dir.is_empty() {
+            format!("/tmp/.X11-unix/X{}", display_num)
+        } else {
+            format!("{}/.X11-unix/X{}", base_dir, display_num)
+        };
+        let stream = match UnixStream::connect(&socket_path) {
+            Ok(s) => s,
+            Err(e) => {
+                log::error!("XWayland: cannot connect to {}: {}", socket_path, e);
+                return;
+            }
+        };
+        // Retry xwayland_client with backoff — there's a tiny race between
+        // XWayland creating the X11 socket and registering as a Wayland client.
+        let (client, dh) = loop {
+            if let Some(c) = self.runtime.xwayland_client.clone() {
+                break (c, self.runtime.display_handle.clone());
+            }
+            log::warn!("XWayland: xwayland_client not ready, short retry...");
+            std::thread::sleep(Duration::from_millis(100));
+            if self.runtime.xwayland_client.is_none() {
+                // After ~300ms total, the race is almost certainly a real failure.
+                // Wait one more beat then give up (reconnect timer handles retry).
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            match self.runtime.xwayland_client.clone() {
+                Some(c) => break (c, self.runtime.display_handle.clone()),
+                None => {
+                    log::warn!("XWayland: xwayland_client not ready after retries, giving up");
+                    return;
+                }
+            }
+        };
+        let event_loop: calloop::EventLoop<'static, AndroidSeatRuntime> =
+            match calloop::EventLoop::try_new() {
+                Ok(el) => el,
+                Err(e) => {
+                    log::error!("XWayland: failed to create EventLoop: {}", e);
+                    return;
+                }
+            };
+        let handle = event_loop.handle();
+        let mut wm = match X11Wm::start_wm(handle, &dh, stream, client) {
+             Ok(wm) => wm,
+             Err(e) => {
+                 log::error!("XWayland: X11Wm::start_wm failed: {}", e);
+                 return;
+             }
+         };
+         // Hide the X11 root cursor — our software cursor does all rendering.
+         // Prevents a double-cursor artifact where XWayland's glyph cursor
+         // shows on top of the compositor's software cursor.
+         {
+             let transparent = vec![0u8; 4]; // 1×1 RGBA fully transparent
+             let _ = wm.set_cursor(&transparent, (1u16, 1u16).into(), (0u16, 0u16).into());
+         }
+         let xwm_id = wm.id();
+         self.runtime.x11_wm = Some(wm);
+        self.runtime.xwayland_shell_state.xwm_id = Some(xwm_id);
+        self.xwayland_event_loop = Some(event_loop);
+        log::info!("XWayland: connected to display :{}", display_num);
+    }
+
+    /// Launch the compositor-owned XWayland child (`xwayland-runner`).
+    /// Runs on the compositor thread via `JniCommand::StartXwayland`.
+    /// Idempotent: returns true when already running or pending.
+    pub fn launch_xwayland(
+        &mut self,
+        params: crate::android::backend::wayland::xwayland_launcher::XwaylandLaunchParams,
+    ) -> bool {
+        use crate::android::backend::wayland::xwayland_launcher::launch_xwayland;
+        if self.xwayland_event_loop.is_some() || self.xwayland_pending.is_some() {
+            log::info!("XWayland: already running or pending, ignoring duplicate launch");
+            return true;
+        }
+        if params.base_dir.is_empty() {
+            log::error!("XWayland: cannot launch, empty base dir (setX11SocketDir first)");
+            return false;
+        }
+        match launch_xwayland(&self.display.handle(), &params) {
+            Ok((pending, child)) => {
+                // The client is known from insert_client — no polling race.
+                self.runtime.xwayland_client = Some(pending.client.clone());
+                self.xwayland_pending = Some(pending);
+                self.xwayland_child = Some(child);
+                self.xwayland_launch_params = Some(params);
+                log::info!("XWayland: child launched, waiting for -displayfd");
+                true
+            }
+            Err(e) => {
+                log::error!("XWayland: launch failed: {}", e);
+                self.schedule_relaunch();
+                false
+            }
+        }
+    }
+
+    /// Schedule a relaunch with backoff, or give up after the cap.
+    fn schedule_relaunch(&mut self) {
+        self.xwayland_launch_attempts += 1;
+        if self.xwayland_launch_attempts > XWAYLAND_MAX_LAUNCH_ATTEMPTS {
+            log::error!(
+                "XWayland: giving up after {} launch attempts — X11 apps unavailable. Check runner/lib paths and xkb setup.",
+                XWAYLAND_MAX_LAUNCH_ATTEMPTS,
+            );
+            self.xwayland_launch_params = None;
+            self.xwayland_relaunch_at = None;
+            return;
+        }
+        let delay = xwayland_relaunch_backoff_secs(self.xwayland_launch_attempts);
+        log::warn!(
+            "XWayland: scheduling relaunch attempt {}/{} in {}s",
+            self.xwayland_launch_attempts,
+            XWAYLAND_MAX_LAUNCH_ATTEMPTS,
+            delay,
+        );
+        self.xwayland_relaunch_at =
+            Some(std::time::Instant::now() + Duration::from_secs(delay));
+    }
+
+    /// Poll a pending launch: displayfd readiness → finish; child death →
+    /// relaunch with backoff. Called from `pump()`.
+    fn poll_pending_xwayland(&mut self) {
+        use crate::android::backend::wayland::xwayland_launcher::poll_displayfd_ready;
+        if self.xwayland_pending.is_none() {
+            return;
+        }
+        let ready = {
+            let pending = self.xwayland_pending.as_ref().unwrap();
+            poll_displayfd_ready(&pending.displayfd_recv)
+        };
+        match ready {
+            Ok(true) => {
+                log::info!("XWayland: -displayfd ready, starting XWM");
+                self.finish_xwayland_start();
+            }
+            Ok(false) => {
+                // Not ready yet — but did the child die meanwhile?
+                let dead = match self.xwayland_child.as_mut() {
+                    Some(child) => matches!(child.try_wait(), Ok(Some(_))),
+                    None => true,
+                };
+                if dead {
+                    let status = self
+                        .xwayland_child
+                        .as_mut()
+                        .and_then(|c| c.try_wait().ok().flatten());
+                    log::error!("XWayland: child died before ready (status={:?})", status);
+                    self.xwayland_pending = None;
+                    self.xwayland_child = None;
+                    self.schedule_relaunch();
+                }
+            }
+            Err(e) => {
+                log::error!("XWayland: displayfd poll error: {}", e);
+                self.xwayland_pending = None;
+                self.xwayland_child = None;
+                self.schedule_relaunch();
+            }
+        }
+    }
+
+    /// Complete the launch: run X11Wm over the WM socketpair with the
+    /// client from `insert_client` (no filesystem connect, no polling).
+    fn finish_xwayland_start(&mut self) {
+        let Some(pending) = self.xwayland_pending.take() else {
+            return;
+        };
+        let event_loop: calloop::EventLoop<'static, AndroidSeatRuntime> =
+            match calloop::EventLoop::try_new() {
+                Ok(el) => el,
+                Err(e) => {
+                    log::error!("XWayland: failed to create EventLoop: {}", e);
+                    self.abort_pending_launch();
+                    return;
+                }
+            };
+        let handle = event_loop.handle();
+        let dh = self.display.handle();
+        let mut wm = match X11Wm::start_wm(handle, &dh, pending.x_wm_me, pending.client.clone()) {
+            Ok(wm) => wm,
+            Err(e) => {
+                log::error!("XWayland: X11Wm::start_wm failed: {}", e);
+                self.abort_pending_launch();
+                return;
+            }
+        };
+        // Hide the X11 root cursor — our software cursor does all rendering.
+        {
+            let transparent = vec![0u8; 4]; // 1×1 RGBA fully transparent
+            let _ = wm.set_cursor(&transparent, (1u16, 1u16).into(), (0u16, 0u16).into());
+        }
+        let xwm_id = wm.id();
+        self.runtime.x11_wm = Some(wm);
+        self.runtime.xwayland_shell_state.xwm_id = Some(xwm_id);
+        self.runtime.xwayland_client = Some(pending.client);
+        self.xwayland_event_loop = Some(event_loop);
+        // Keep the lock + listen sockets alive for the server's lifetime.
+        self.xwayland_listen_keepalive = Some((pending._listen_sockets, pending._lock_guard));
+        self.xwayland_launch_attempts = 0;
+        log::info!("XWayland: compositor-owned server ready (xwm_id={:?})", xwm_id);
+    }
+
+    /// Abort a failed pending launch: kill the child (its sockets die
+    /// with it) and schedule a fresh relaunch with backoff.
+    fn abort_pending_launch(&mut self) {
+        if let Some(mut child) = self.xwayland_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.schedule_relaunch();
+    }
+
+    /// Tear down a running XWayland instance (loop/WM/child/sockets) and
+    /// schedule a relaunch when params are known. Drops the listen
+    /// keepalive FIRST so a relaunch can re-grab the display lock.
+    fn teardown_xwayland(&mut self) {
+        // Kill the child: a dropped Child handle would orphan it holding
+        // the abstract socket, breaking the next bind. Then drop all X11
+        // windows so no frozen dead buffers linger (taps would pass
+        // through visible-but-dead pixels) and no stale wl keys remain.
+        if let Some(mut child) = self.xwayland_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.runtime.drop_all_x11_windows("teardown");
+        self.xwayland_event_loop = None;
+        self.runtime.x11_wm = None;
+        self.runtime.xwayland_shell_state.xwm_id = None;
+        // Release lock + listen sockets before any relaunch attempt.
+        self.xwayland_listen_keepalive = None;
+        if self.xwayland_launch_params.is_some() {
+            self.schedule_relaunch();
+        } else {
+            // External server fallback: filesystem reconnect timer.
+            self.xwayland_reconnect_at = Some(std::time::Instant::now() + Duration::from_secs(2));
+        }
+    }
+
+    pub fn disconnect_all_clients(&mut self) {
+        let handle = self.display.backend().handle();
+        let ids: Vec<ClientId> = {
+            let mut ids = Vec::new();
+            handle.with_all_clients(|id| ids.push(id));
+            ids
+        };
+        if !ids.is_empty() {
+            log::info!("SmithayRuntime: disconnecting {} client(s)", ids.len());
+            for id in &ids {
+                handle.kill_client(id.clone(), DisconnectReason::ConnectionClosed);
+            }
+        }
+        self.runtime.prune_dead_surfaces();
+    }
+
+    pub fn connected_client_count(&mut self) -> usize {
+        let handle = self.display.backend().handle();
+        let mut count = 0;
+        handle.with_all_clients(|_| count += 1);
+        count
+    }
+
+    pub fn pump(&mut self) {
+        let socket_present = fs::symlink_metadata(&self.socket_path)
+            .map(|metadata| metadata.file_type().is_socket())
+            .unwrap_or(false);
+        if !socket_present && !self.missing_socket_reported {
+            self.missing_socket_reported = true;
+            let socket_dir = self
+                .socket_path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let message = format!(
+                "pump: socket missing while server alive path={}",
+                self.socket_path.display()
+            );
+            log::error!("SmithayRuntime: {}", message);
+            engine_timing::append_runtime_trace(&socket_dir, &message);
+        } else if socket_present && self.missing_socket_reported {
+            self.missing_socket_reported = false;
+            let socket_dir = self
+                .socket_path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let message = format!("pump: socket restored path={}", self.socket_path.display());
+            log::info!("SmithayRuntime: {}", message);
+            engine_timing::append_runtime_trace(&socket_dir, &message);
+        }
+
+        loop {
+            let stream = match self.listener.accept() {
+                Ok(stream) => stream,
+                Err(error) => {
+                    log::warn!("SmithayRuntime: failed while accepting clients: {}", error);
+                    break;
+                }
+            };
+
+            let Some(stream) = stream else {
+                break;
+            };
+
+            match self
+                .display
+                .handle()
+                .insert_client(stream, Arc::new(WaylandClientState::default()))
+            {
+                Ok(_) => {
+                    self.accepted_clients += 1;
+                    log::info!(
+                        "SmithayRuntime: accepted wayland client count={}",
+                        self.accepted_clients
+                    );
+                }
+                Err(error) => {
+                    log::warn!("SmithayRuntime: failed to add wayland client: {}", error);
+                }
+            }
+        }
+
+        // Compositor-owned XWayland: poll a pending launch for -displayfd
+        // readiness, and fire due relaunches (crash-loop guarded).
+        // NOTE: the legacy inotify watcher path is intentionally NOT part
+        // of the normal launch (with `-wm`, listenfds open only after the
+        // WM takes WM_S0 — waiting on the filesystem socket deadlocks).
+        // `start_xwayland_watcher`/`connect_xwayland` remain only as an
+        // external-recovery fallback (see the reconnect block below).
+        if self.xwayland_event_loop.is_none() {
+            self.poll_pending_xwayland();
+            if let Some(at) = self.xwayland_relaunch_at {
+                if std::time::Instant::now() >= at {
+                    self.xwayland_relaunch_at = None;
+                    if let Some(params) = self.xwayland_launch_params.clone() {
+                        log::info!("XWayland: firing scheduled relaunch");
+                        self.launch_xwayland(params);
+                    }
+                }
+            }
+        }
+
+        // Delayed heal pulse (one-shot per output change, armed in
+        // update_output_mode): re-heal layers that latched the instant
+        // configure mid-rotation + sweep dead menus. Take-then-fire so a
+        // newer change re-arming mid-flight can't double-fire.
+        if let Some(at) = self.runtime.delayed_probe_at {
+            if std::time::Instant::now() >= at {
+                self.runtime.delayed_probe_at = None;
+                self.runtime.fire_delayed_probe();
+            }
+        }
+
+        if let Some(ref mut event_loop) = self.xwayland_event_loop {
+            // XWM callbacks can panic via xwm_state() if the WM was torn down
+            // concurrently — catch it here like dispatch_clients below so one
+            // dead X window can't kill the whole compositor thread.
+            let dispatch_result = catch_unwind(AssertUnwindSafe(|| {
+                event_loop.dispatch(Duration::ZERO, &mut self.runtime)
+            }));
+            match dispatch_result {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => {
+                    log::error!("XWayland: event loop dispatch error: {:?}.", e);
+                    // Log the child status: clean exit vs crash (signal).
+                    if let Some(child) = self.xwayland_child.as_mut() {
+                        match child.try_wait() {
+                            Ok(Some(status)) => {
+                                log::error!("XWayland: child exited status={} success={}", status, status.success())
+                            }
+                            Ok(None) => log::warn!("XWayland: child still alive after loop error"),
+                            Err(e) => log::error!("XWayland: try_wait failed: {}", e),
+                        }
+                    } else {
+                        log::warn!("XWayland: no child handle at loop error");
+                    }
+                    self.teardown_xwayland();
+                }
+                Err(panic_info) => {
+                    let msg = if let Some(s) = panic_info.downcast_ref::<&str>() {
+                        s.to_string()
+                    } else if let Some(s) = panic_info.downcast_ref::<String>() {
+                        s.clone()
+                    } else {
+                        "xwm_state / XWM callback".to_string()
+                    };
+                    log::error!(
+                        "XWayland: event loop PANICKED: {}. Recovered via teardown.",
+                        msg
+                    );
+                    self.teardown_xwayland();
+                }
+            }
+        }
+
+        // Liveness: the XWM connection can die without a dispatch error
+        // (the x11rb thread exits on its own). If the child is gone while
+        // the loop is alive, tear down so the relaunch path can refire.
+        if self.xwayland_event_loop.is_some() {
+            let child_status = self
+                .xwayland_child
+                .as_mut()
+                .map(|c| c.try_wait());
+            if let Some(Ok(Some(status))) = child_status {
+                log::error!(
+                    "XWayland: child died while loop alive (status={} success={}); tearing down",
+                    status,
+                    status.success(),
+                );
+                self.teardown_xwayland();
+            }
+        }
+
+        if let Some(reconnect_at) = self.xwayland_reconnect_at {
+            if std::time::Instant::now() >= reconnect_at {
+                self.xwayland_reconnect_at = None;
+                let display = crate::android::command_channel::get_xwayland_display();
+                if display < 0 {
+                    log::warn!(
+                        "XWayland: reconnect attempt {}/{} skipped — display not yet set",
+                        self.xwayland_reconnect_attempts + 1,
+                        XWAYLAND_MAX_RECONNECT_ATTEMPTS,
+                    );
+                } else {
+                    self.xwayland_reconnect_attempts += 1;
+                    if self.xwayland_reconnect_attempts > XWAYLAND_MAX_RECONNECT_ATTEMPTS {
+                        log::error!(
+                            "XWayland: giving up after {} reconnection attempts",
+                            XWAYLAND_MAX_RECONNECT_ATTEMPTS,
+                        );
+                        self.xwayland_reconnect_at = None;
+                    } else {
+                        log::info!(
+                            "XWayland: reconnect attempt {}/{} to display :{}",
+                            self.xwayland_reconnect_attempts,
+                            XWAYLAND_MAX_RECONNECT_ATTEMPTS,
+                            display,
+                        );
+                        self.connect_xwayland(display);
+                        if self.xwayland_event_loop.is_some() {
+                            self.xwayland_reconnect_attempts = 0;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Ping sweep: drop entries unacked for >10s (hung X client) so the
+        // map can't grow unbounded; survivors are reported throttled.
+        {
+            let now = std::time::Instant::now();
+            let before = self.runtime.x11_pending_pings.len();
+            self.runtime.x11_pending_pings.retain(|wid, sent| {
+                let stale = now.duration_since(*sent).as_secs() > 10;
+                if stale {
+                    log::warn!("XWayland: ping unacked >10s id={} — dropping", wid);
+                }
+                !stale
+            });
+            let pending_pings = self.runtime.x11_pending_pings.len();
+            if pending_pings > 0 && (before != pending_pings || pending_pings % 25 == 0) {
+                log::warn!("XWayland: {} pending pings not acked", pending_pings);
+            }
+        }
+
+        let dispatch_result = catch_unwind(AssertUnwindSafe(|| {
+            self.display.dispatch_clients(&mut self.runtime)
+        }));
+        match dispatch_result {
+            Ok(Ok(_count)) => {}
+            Ok(Err(error)) => {
+                log::warn!("SmithayRuntime: dispatch_clients failed: {}", error);
+            }
+            Err(panic_info) => {
+                let msg = if let Some(s) = panic_info.downcast_ref::<&str>() {
+                    s.to_string()
+                } else if let Some(s) = panic_info.downcast_ref::<String>() {
+                    s.clone()
+                } else {
+                    "unknown cause".to_string()
+                };
+                log::error!(
+                    "SmithayRuntime: dispatch_clients PANICKED: {}. Server recovered.",
+                    msg
+                );
+                let _ = self.display.flush_clients();
+            }
+        }
+
+        let flush_result = catch_unwind(AssertUnwindSafe(|| {
+            self.display.flush_clients()
+        }));
+        match flush_result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                log::warn!("SmithayRuntime: flush_clients failed: {}", error);
+            }
+            Err(panic_info) => {
+                let msg = if let Some(s) = panic_info.downcast_ref::<&str>() {
+                    s.to_string()
+                } else if let Some(s) = panic_info.downcast_ref::<String>() {
+                    s.clone()
+                } else {
+                    "unknown cause".to_string()
+                };
+                log::error!(
+                    "SmithayRuntime: flush_clients PANICKED: {}. Server recovered.",
+                    msg
+                );
+            }
+        }
+    }
+}
+
+#[cfg(feature = "smithay_android")]
+impl WaylandServer {
+    pub fn flush(&mut self) -> Result<(), ()> {
+        self.display.flush_clients().map_err(|_| ())
+    }
+}
+
+#[cfg(feature = "smithay_android")]
+impl Drop for WaylandServer {
+    fn drop(&mut self) {
+        let socket_dir = self
+            .socket_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let message = format!(
+            "drop: WaylandServer dropped path={} accepted_clients={}",
+            self.socket_path.display(),
+            self.accepted_clients
+        );
+        log::warn!("SmithayRuntime: {}", message);
+        engine_timing::append_runtime_trace(&socket_dir, &message);
+    }
+}

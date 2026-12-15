@@ -1,0 +1,23 @@
+[package]
+name = "winland_portal_bridge"
+version = "0.1.0"
+edition = "2021"
+
+# Single cdylib that links BOTH engines:
+#  * winland_core  - our current JNI surface (com.winland.server.*)
+#  * localdesktop  - Portal's full Rust engine (app.polarbear.*)
+# Our Kotlin code keeps calling the same com.winland.server.* names, while
+# Portal's engine is present and its own JNI entry points are exported too.
+[lib]
+name = "winland_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+winland_core = { path = "../../native" }
+localdesktop = { path = "../rust-core" }
+
+[profile.release]
+panic = "unwind"
+
+[profile.dev]
+panic = "unwind"

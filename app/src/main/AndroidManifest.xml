@@ -1,0 +1,153 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Rootless USB pass-through: UsbManager hands the app an already-open
+         usbfs fd, which WinlandService brokers to the Linux guest. Not
+         required so the app still installs on devices without USB host mode. -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+    <!-- Required by NetworkLinkPublisher: ConnectivityManager.registerDefaultNetworkCallback,
+         getLinkProperties and getNetworkCapabilities all throw SecurityException without it.
+         ACCESS_WIFI_STATE is needed for WifiManager.isWifiEnabled/connectionInfo. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- WiFi scan/discovery for the guest NetworkManager shim: SCAN_RESULTS
+         requires location permission (Android 6+) and location switched on. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- Android 13+ gates WifiManager.startScan/getScanResults (and therefore
+         the SSID/BSSID the guest NetworkManager shim shows) on this runtime
+         permission even when location is granted. -->
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" />
+    <!-- Bluetooth bridge: enumerate/pair/connect the phone's adapters so the
+         guest BlueZ shim (winland-bluez) can list and connect them. -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- The audio bridge records the phone microphone inside the session. A
+         RECORD_AUDIO app-op in "foreground" mode is silenced unless the
+         foreground service declares the microphone type, so the service runs
+         with specialUse|microphone. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- Phone storage: the guest binds a RAW path (/external_storage), so a
+         content:// grant (SAF) cannot feed it. All-files access is therefore
+         the only level that makes Download/Documents readable; media-only
+         grants leave those folders redacted by the platform.
+         Legacy READ/WRITE cover API 26-29, READ_MEDIA_* is the API 33+
+         fallback when the user declines all-files access. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+
+    <application
+        android:name=".WinlandApplication"
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.WinlandServer"
+        android:extractNativeLibs="true"
+        android:largeHeap="true"
+        android:enableOnBackInvokedCallback="true"
+        tools:targetApi="34">
+        
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode|density|smallestScreenSize|layoutDirection|fontScale"
+            android:windowSoftInputMode="adjustNothing"
+            android:theme="@style/Theme.WinlandServer">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".DisplayActivity"
+            android:exported="false"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode"
+            android:screenOrientation="fullUser"
+            android:theme="@style/Theme.WinlandServer" />
+
+        <!-- Anland transport: presents buffers from an Anland-patched KWin
+             session running inside the guest (legacy path above stays). -->
+        <activity
+            android:name=".anland.AnlandDisplayActivity"
+            android:exported="false"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode|density|smallestScreenSize"
+            android:screenOrientation="fullUser"
+            android:windowSoftInputMode="adjustNothing|stateAlwaysHidden"
+            android:theme="@style/Theme.WinlandServer" />
+
+        <!-- Portal's Rust engine display host (GameActivity owns the Surface). -->
+        <activity
+            android:name="com.winland.server.desktop.WinlandDesktopActivity"
+            android:exported="false"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode|density|smallestScreenSize|layoutDirection|fontScale"
+            android:screenOrientation="fullUser"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.WinlandServer.Portal">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="winland_desktop" />
+        </activity>
+
+        <!-- CleanupReceiver: unmounts chroot bind-mounts on device shutdown/reboot
+             to prevent kernel mount leaks affecting /sdcard and other paths. -->
+        <receiver
+            android:name=".CleanupReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.ACTION_SHUTDOWN" />
+                <action android:name="android.intent.action.REBOOT" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name=".WinlandService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse|microphone">
+            <!-- Remove unexpected <property> injected by a library during manifest merge -->
+            <property
+                android:name="android.app.foreground_service_type_special_use"
+                tools:node="remove" />
+        </service>
+
+        <!-- Screenshot/clipboard file bridge: serves cacheDir files
+             (incl. clipboard_staging desktop files) as content:// URIs
+             (Linux→Android only). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+    </application>
+
+</manifest>

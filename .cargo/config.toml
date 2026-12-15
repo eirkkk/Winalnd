@@ -1,0 +1,3 @@
+[target.aarch64-linux-android]
+linker = "/data/data/com.termux/files/home/Android/Sdk/ndk/android-ndk-r30/toolchains/llvm/prebuilt/linux-arm64/bin/aarch64-linux-android31-clang"
+ar = "/data/data/com.termux/files/home/Android/Sdk/ndk/android-ndk-r30/toolchains/llvm/prebuilt/linux-arm64/bin/llvm-ar"

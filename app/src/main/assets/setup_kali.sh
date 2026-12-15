@@ -1,0 +1,293 @@
+#!/bin/bash
+# Winland environment: installs KDE Plasma on Kali for the Anland session
+# (same Portal/engine session stack as Ubuntu; no XFCE/LabWC fallback).
+set -e
+
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export DEBIAN_FRONTEND=noninteractive
+export TMPDIR=/tmp
+export TEMP=/tmp
+export TMP=/tmp
+
+mkdir -p /tmp /var/tmp /run
+chmod 1777 /tmp /var/tmp || true
+
+# proot has no real udev daemon: "udevadm trigger" walks the whole host
+# /sys through ptrace (~1-2 min per call), and some postinsts (e.g.
+# libfprint-2-2, ~400 trigger calls) effectively hang Setup forever.
+# Install a stub that silently succeeds for "trigger", delegating the rest.
+if [ -x /usr/bin/udevadm ] && [ ! -x /usr/bin/udevadm.real-winland ]; then
+    mv /usr/bin/udevadm /usr/bin/udevadm.real-winland 2>/dev/null || true
+fi
+if [ -x /usr/bin/udevadm.real-winland ]; then
+    cat > /usr/bin/udevadm <<'UDEVSTUB'
+#!/bin/sh
+if [ "$1" = "trigger" ]; then exit 0; fi
+exec /usr/bin/udevadm.real-winland "$@"
+UDEVSTUB
+    chmod 755 /usr/bin/udevadm
+    cp /usr/bin/udevadm /usr/local/bin/udevadm 2>/dev/null || true
+    chmod 755 /usr/local/bin/udevadm 2>/dev/null || true
+fi
+
+if ! command -v apt-get >/dev/null 2>&1; then
+    echo "ERROR: apt-get not found in rootfs. Extraction appears incomplete/corrupted."
+    exit 1
+fi
+
+if command -v dpkg-divert >/dev/null 2>&1; then
+    dpkg-divert --remove /lib32 2>/dev/null || true
+    dpkg-divert --remove /.lib32.usr-is-merged 2>/dev/null || true
+fi
+
+install_with_retry() {
+    if ! apt-get -yq -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" install "$@"; then
+        echo "WARN: apt install failed, attempting recovery..."
+        dpkg --configure -a || true
+        apt-get -yq -f install || true
+        apt-get -yq -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" install "$@"
+    fi
+}
+
+echo "INFO: Setting up Kali desktop"
+
+# Kali rolling alone provides everything this setup needs (KDE Plasma,
+# Anland .deb dependencies). The previously added Debian sid source is
+# removed: its indexes failed to fetch (SSL verification) and the sid pin
+# then made sid-only packages (e.g. fonts-kacst) look required but
+# unavailable, aborting the whole install.
+rm -f /etc/apt/sources.list.d/debian-sid.list /etc/apt/preferences.d/debian-pin
+mkdir -p /etc/apt/sources.list.d /etc/apt/preferences.d
+
+apt-get -yq update
+
+install_with_retry \
+    sudo wget libwayland-client0 xwayland dbus-x11 \
+    pulseaudio pulseaudio-utils wlr-randr \
+    fonts-noto-core locales \
+    xsel wl-clipboard flatpak unzip curl ca-certificates
+
+# ---------------------------------------------------------------------------
+# GPU: Mesa 26.3 (Portal KGSL build) — one source for Ubuntu and Kali.
+# Distro Mesa has no KGSL winsys, so it never finds /dev/kgsl-3d0 and every
+# client falls back to llvmpipe. The tarball is pinned by SHA-256; a mismatch
+# aborts the overlay instead of breaking a working guest.
+# ---------------------------------------------------------------------------
+MESA_URL="https://github.com/Retrorerr/Portal/releases/download/mesa-26.3.0-devel-portal-20261126/mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz"
+MESA_SHA="72d92dc4030ce19900b4bbc1114ba1b7466743361d3722288e57acbdc34e33a7"
+MESA_TAR="/tmp/anland-mesa.tar.gz"
+
+install_mesa_deps() {
+    # libgallium-26.3.0-devel.so links libLLVM.so.21.1 and libsensors.so.5.
+    apt-get -yq install libllvm21 libllvm19 libxml2 libsensors5 libzstd1 libexpat1 libdrm2 \
+        libxcb1 libxcb-randr0 libxcb-dri3-0 libxcb-present0 libxcb-xfixes0 \
+        libgbm1 libegl1 libgl1 libglx-mesa0 libvulkan1 || \
+    apt-get -yq install libllvm19 libxml2 libsensors5 libzstd1 libexpat1 libdrm2 \
+        libxcb1 libxcb-randr0 libxcb-dri3-0 libxcb-present0 libxcb-xfixes0 \
+        libgbm1 libegl1 libgl1 libglx-mesa0 libvulkan1 || true
+}
+
+install_mesa_263() {
+    echo "INFO: Installing Mesa 26.3 KGSL (Portal pinned build)"
+    if [ -f /usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so ] && \
+       [ -f /usr/lib/aarch64-linux-gnu/libgallium-26.3.0-devel.so ]; then
+        echo "INFO: Mesa 26.3 already present"
+        return 0
+    fi
+    if [ ! -s "$MESA_TAR" ]; then
+        if command -v curl >/dev/null 2>&1; then
+            curl -fsSL "$MESA_URL" -o "$MESA_TAR" || echo "WARN: Mesa download failed"
+        elif command -v wget >/dev/null 2>&1; then
+            wget -q "$MESA_URL" -O "$MESA_TAR" || echo "WARN: Mesa download failed"
+        fi
+    fi
+    if [ ! -s "$MESA_TAR" ]; then
+        echo "WARN: Mesa 26.3 unavailable; continuing on software rendering"
+        return 0
+    fi
+    if ! echo "$MESA_SHA  $MESA_TAR" | sha256sum -c - >/dev/null 2>&1; then
+        echo "WARN: Mesa tarball SHA-256 mismatch; refusing to overlay"
+        rm -f "$MESA_TAR"
+        return 0
+    fi
+    tar -xzf "$MESA_TAR" -C / || { echo "WARN: Mesa extract failed"; return 0; }
+    rm -f "$MESA_TAR"
+    ldconfig || true
+    echo "INFO: Mesa 26.3 KGSL installed"
+}
+
+install_va_layer() {
+    # termux-va: VA-API bridge to MediaCodec (H.264/HEVC/AV1).
+    VA_URL="https://github.com/Retrorerr/Portal/releases/download/va-layer-r1-20261127b/termuxva_drv_video.so"
+    VA_SHA="fe208899b64dd04db54a4f395201360c46d06ead0e8da24f08e8f30c5d9fcbee"
+    VA_DIR=/usr/local/lib/winland-va
+    mkdir -p "$VA_DIR"
+    [ -s "$VA_DIR/termuxva_drv_video.so" ] && return 0
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL "$VA_URL" -o "$VA_DIR/termuxva_drv_video.so" || true
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q "$VA_URL" -O "$VA_DIR/termuxva_drv_video.so" || true
+    fi
+    if [ -s "$VA_DIR/termuxva_drv_video.so" ] && \
+       ! echo "$VA_SHA  $VA_DIR/termuxva_drv_video.so" | sha256sum -c - >/dev/null 2>&1; then
+        echo "WARN: VA layer SHA-256 mismatch; removing"
+        rm -f "$VA_DIR/termuxva_drv_video.so"
+    fi
+}
+
+install_flatpak_gl() {
+    # Flatpak GL extensions for org.freedesktop.Platform (24.08/25.08/26.08).
+    command -v flatpak >/dev/null 2>&1 || return 0
+    [ -e /dev/kgsl-3d0 ] || return 0
+    BASE="https://github.com/Retrorerr/Portal/releases/download/flatpak-gl-portal-26.3.0-20261126"
+    for branch in 24.08 25.08 26.08; do
+        case "$branch" in
+            24.08) sha=10c371bbcbf0eed0087af4f0e4b5c16203cfdfa37161228a484460eba0eee301 ;;
+            25.08) sha=629689a9ba4db5339574166f21de3b5c20ac30d0f5eac8a0b486112182c010a3 ;;
+            26.08) sha=0419bd3b3a628de9196b7759713fea6a15b1891336ceaec52de6af04b9d96764 ;;
+        esac
+        bundle=/tmp/gl-portal-$branch.flatpak
+        if command -v curl >/dev/null 2>&1; then
+            curl -fsSL "$BASE/org.freedesktop.Platform.GL.portal-$branch-aarch64.flatpak" -o "$bundle" || continue
+        else
+            wget -q "$BASE/org.freedesktop.Platform.GL.portal-$branch-aarch64.flatpak" -O "$bundle" || continue
+        fi
+        echo "$sha  $bundle" | sha256sum -c - >/dev/null 2>&1 || { rm -f "$bundle"; continue; }
+        flatpak install --system -y --noninteractive --reinstall --bundle "$bundle" || true
+        rm -f "$bundle"
+    done
+    flatpak override --system --env=FLATPAK_GL_DRIVERS=portal:default:host || true
+}
+
+install_mesa_deps
+install_mesa_263
+install_va_layer
+install_flatpak_gl
+
+echo "INFO: Generating Arabic locale..."
+locale-gen ar_SA.UTF-8 || true
+echo 'LANG=ar_SA.UTF-8' >> /etc/default/locale 2>/dev/null || true
+
+echo "INFO: Installing Firefox from Mozilla official repo"
+install -d /etc/apt/keyrings
+wget -q https://packages.mozilla.org/apt/repo-signing-key.gpg -O- | gpg --dearmor > /etc/apt/keyrings/packages.mozilla.org.gpg
+echo "deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.gpg] https://packages.mozilla.org/apt mozilla main" | tee /etc/apt/sources.list.d/mozilla.list > /dev/null
+cat > /etc/apt/preferences.d/mozilla <<'EOF'
+Package: firefox*
+Pin: origin packages.mozilla.org
+Pin-Priority: 1001
+EOF
+apt-get -yq update || true
+install_with_retry firefox || true
+
+echo "INFO: Installing multimedia codecs for browser video (YouTube)..."
+install_with_retry ffmpeg || true
+extra_pkg=$(apt-cache search '^libavcodec-extra[0-9]+$' 2>/dev/null | awk '{print $1}' | sort -V | tail -1)
+if [ -n "$extra_pkg" ]; then
+    echo "INFO: Installing $extra_pkg ..."
+    install_with_retry "$extra_pkg" || true
+fi
+
+# ---------------------------------------------------------------------------
+# Anland desktop (Kali-native): KDE Plasma from Kali rolling + the
+# Kali-built Anland KWin .deb set staged by the APK at /tmp/anland-kali/
+# (built from Kali KWin 6.7.4 sources with the lfdevs Ubuntu Anland
+# patches; see the build chroot notes in the project repo). KDE is the
+# only session on Kali (same Portal launcher as Ubuntu).
+#
+# This replaces the earlier approach of pinning the whole Qt/KDE stack to
+# Debian trixie and installing the Debian Anland build (Qt 6.8.2 private
+# ABI / KDE 6.3): everything now resolves natively against Kali Qt 6.11 /
+# KDE 6.7, so there are no trixie pins and no soname-compat symlinks.
+# ---------------------------------------------------------------------------
+
+install_kali_anland_stack() {
+    echo "INFO: Installing KDE Plasma (Kali native) for the Anland session..."
+    # Remove any leftover trixie pinning from earlier setups.
+    rm -f /etc/apt/preferences.d/debian-trixie-qt-kde \
+          /etc/apt/sources.list.d/debian-trixie.list \
+          /etc/apt/preferences.d/hold-anland-package
+    mkdir -p /etc/apt/preferences.d
+    apt-get -yq update || true
+    install_with_retry unzip curl ca-certificates kde-plasma-desktop plasma-workspace || true
+
+    # Install the Kali-built Anland KWin set staged by the APK. Its version
+    # (4:6.7.4-96kali1) outranks Kali's stock kwin (4:6.7.4-2), so apt
+    # upgrades the stock packages installed above in place.
+    if ls /tmp/anland-kali/*.deb >/dev/null 2>&1; then
+        echo "INFO: Installing Anland KWin (Kali build)..."
+        apt-get -yq install --allow-downgrades /tmp/anland-kali/*.deb \
+            || { for _deb in /tmp/anland-kali/*.deb; do dpkg -i "$_deb" || true; done; apt-get -yq -f install || true; }
+    else
+        echo "WARN: no Kali Anland KWin .deb set staged at /tmp/anland-kali; continuing with stock Kali KWin (no Anland backend)"
+    fi
+    ldconfig || true
+
+    # The Kali-native libkwin is used directly ("stock" variant): the
+    # Portal per-launch overlay lib is a 6.3.6 build and must not shadow it.
+    mkdir -p /var/lib/localdesktop
+    printf '%s\n' "stock" > /var/lib/localdesktop/kwin-variant
+
+    if dpkg -s kwin-common >/dev/null 2>&1 && [ -x /usr/bin/kwin_wayland ]; then
+        # Hold the Anland KWin packages so later apt transactions cannot
+        # silently replace them with Kali's stock build.
+        printf '%s\n' \
+            'Package: kwin-common kwin-data kwin-wayland libkwin6' \
+            'Pin: release *' \
+            'Pin-Priority: -1' \
+            > /etc/apt/preferences.d/hold-anland-package
+    else
+        echo "WARN: KWin not installed; KDE session will be unavailable"
+    fi
+}
+
+install_kali_anland_stack
+
+ensure_desktop_user() {
+    echo "INFO: Ensuring desktop account 'winland' with working sudo..."
+    if ! getent passwd winland >/dev/null 2>&1; then
+        useradd -m -u 1000 -s /bin/bash winland || useradd -m -s /bin/bash winland || true
+    fi
+    for g in sudo video render audio input plugdev netdev; do
+        getent group "$g" >/dev/null 2>&1 && usermod -aG "$g" winland >/dev/null 2>&1 || true
+    done
+    echo 'winland:winland' | chpasswd || true
+    mkdir -p /etc/sudoers.d
+    printf '%s\n' 'winland ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/90-winland
+    chmod 0440 /etc/sudoers.d/90-winland
+    chmod 4755 /usr/bin/sudo 2>/dev/null || true
+    mkdir -p /home/winland
+    touch /home/winland/.hushlogin 2>/dev/null || true
+    [ -e /home/winland/Storage ] || ln -sfn /external_storage /home/winland/Storage 2>/dev/null || true
+    # sudo prints "unable to resolve host" when /etc/hosts has no localhost row.
+    if ! grep -q '^127\.0\.0\.1[[:space:]]*localhost' /etc/hosts 2>/dev/null; then
+        printf '127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n' >> /etc/hosts
+    fi
+}
+
+ensure_desktop_user
+
+# Portal's engine expects a uid-1000 `desktop` account (its login
+# preparation validates exactly that identity). Kali's setup created
+# `winland` as uid 1000, so register the `desktop` alias on the same
+# identity (same shape the Ubuntu launch path applies at runtime).
+if [ "$(id -u winland 2>/dev/null)" = "1000" ] && ! grep -q '^desktop:' /etc/passwd; then
+    printf 'desktop:x:1000:1000:desktop:/home/desktop:/bin/bash\n' >> /etc/passwd
+    printf 'desktop:x:1000:\n' >> /etc/group
+    mkdir -p /home/desktop
+    chown 1000:1000 /home/desktop 2>/dev/null || true
+    chmod 0755 /home/desktop || true
+fi
+
+# Portal's Rust engine only promotes a rootfs it can prove is an installed
+# runtime. The bare Kali tarball does not carry these markers, so write
+# them after all packages succeed (same shape as setup_ubuntu.sh).
+PORTAL_VERSION="kali-arm64-$(date +%Y.%m.%d)"
+PORTAL_DIGEST=$(sha256sum /etc/os-release | awk '{print $1}')
+mkdir -p /etc
+printf '%s\n' "$PORTAL_VERSION" > /etc/portal-runtime-version
+printf '%s\n%s\nportal-installation-v1\n' "$PORTAL_VERSION" "$PORTAL_DIGEST" > /.portal-runtime-complete
+chmod 0644 /etc/portal-runtime-version /.portal-runtime-complete
+echo "INFO: Portal runtime markers written ($PORTAL_VERSION)"
+
+echo "Kali setup finished."

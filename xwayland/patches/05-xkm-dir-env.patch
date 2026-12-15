@@ -1,0 +1,45 @@
+From: winland
+Subject: [xkm] per-distro compiled-keymap dir via XWAYLAND_XKM_DIR
+
+OutputDirectory() in xkb/ddxLoad.c picks the compiled XKM_OUTPUT_DIR
+when writable, else $XDG_RUNTIME_DIR, else /tmp. All three are global
+to the process/host, so multi-distro setups (rootfs_<distro>) cannot
+keep per-distro compiled keymaps.
+
+This patch adds a first-priority override: if $XWAYLAND_XKM_DIR names
+an existing writable absolute directory, it is used and the built-in
+chain is skipped. The launcher sets it per active distro, e.g.
+<data>/rootfs_ubuntu/var/lib/xkb. The built-in fallback chain is
+untouched when the variable is unset or unusable.
+--- a/xkb/ddxLoad.c
++++ b/xkb/ddxLoad.c
+@@ -69,8 +69,21 @@ OutputDirectory(char *outdir, size_t size)
+     int r = -1;
+
+ #ifndef WIN32
++    /* Per-distro override (winland): the launcher points this at the
++     * active distribution's keymap dir. Checked first so compiled
++     * keymaps stay inside the running distro. */
++    {
++        const char *env_dir = getenv("XWAYLAND_XKM_DIR");
++        if (env_dir && env_dir[0] == '/' &&
++            access(env_dir, W_OK | X_OK) == 0) {
++            directory = env_dir;
++            pathsep = "/";
++        }
++    }
++
++    if (directory == NULL) {
+     /* Can we write an xkm and then open it too? */
+     if (access(XKM_OUTPUT_DIR, W_OK | X_OK) == 0) {
+         directory = XKM_OUTPUT_DIR;
+     } else {
+         const char *xdg_runtime_dir = getenv("XDG_RUNTIME_DIR");
+@@ -83,6 +95,7 @@ OutputDirectory(char *outdir, size_t size)
+     if (directory && directory[strlen(directory) - 1] != '/')
+         pathsep = "/";
+
++    }
+ #else
+     directory = Win32TempDir();
+     pathsep = "\\";

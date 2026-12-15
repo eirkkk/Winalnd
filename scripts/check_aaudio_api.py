@@ -7,7 +7,7 @@ import re
 import subprocess
 
 
-PLAYER = Path(__file__).resolve().parents[1] / "src/android/backend/aaudio_player.rs"
+PLAYER = Path(__file__).resolve().parents[1] / "engine/src/android/backend/aaudio_player.rs"
 
 
 def check(toolchain):

@@ -59,7 +59,7 @@ jobs:
           rm android-ndk-r30-linux.zip
 
       - name: Verify AAudio playback symbols on Android 8 and 9
-        run: python3 scripts/ci/check_aaudio_api.py android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64
+        run: python3 scripts/check_aaudio_api.py android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64
 
       # Clippy's deny-by-default lints fail the job; warnings do not.
       # Environment overrides the path-bound linker in engine/.cargo/config.toml.

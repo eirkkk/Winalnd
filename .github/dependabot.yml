@@ -1,0 +1,12 @@
+version: 2
+updates:
+  # Keep the Kali builder base image digest current.
+  - package-ecosystem: "docker"
+    directory: "/docker"
+    schedule:
+      interval: "weekly"
+  # Keep workflow actions current.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

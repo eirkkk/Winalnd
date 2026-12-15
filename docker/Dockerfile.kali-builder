@@ -1,0 +1,30 @@
+# syntax=docker/dockerfile:1
+#
+# Kali rolling builder image for the Anland KWin .deb set
+# (scripts/kali-kwin/guest-build.sh runs inside it via docker run with
+# the repository mounted at /winland).
+#
+# The dependency layer below is intentionally generic (stock Kali kwin
+# build-deps) so GitHub Actions layer caching keeps rebuilds fast;
+# guest-build.sh re-runs `apt-get build-dep ./` after overlaying the
+# adapted debian/ packaging, which is then a near no-op.
+#
+# Base digest pinned (manifest list, arm64 included); Dependabot keeps
+# it current weekly.
+FROM kalilinux/kali-rolling@sha256:a79b63a1439fb97f56f1029996d85769660f739127ea1137e7f633b95aed9b93
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Enable deb-src (needed for `apt-get source kwin`), then install the
+# generic build toolchain + Kali kwin's stock build dependencies.
+RUN set -eux; \
+    if [ -f /etc/apt/sources.list.d/kali.sources ]; then \
+      grep -q 'deb-src' /etc/apt/sources.list.d/kali.sources || \
+        sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/kali.sources; \
+    fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      build-essential ca-certificates curl dpkg-dev file git \
+      patch xz-utils; \
+    apt-get build-dep -y kwin; \
+    rm -rf /var/lib/apt/lists/*

@@ -45,3 +45,19 @@ The procedure was originally proven on-device inside a `rootfs_kali`
 chroot on the phone; the clean-container variant above drops the
 download/force-install workarounds that the leftover Debian-trixie
 toolchain on that rootfs required.
+
+## Docker builder image
+
+On any host with Docker, build the cached Kali builder image and run
+the same build in it — the workflow does exactly this:
+
+```bash
+docker build -f docker/Dockerfile.kali-builder -t winland-kali-builder .
+docker run --rm \
+  -v "$PWD:/winland" -v "$PWD/out:/out" \
+  winland-kali-builder \
+  /winland/scripts/kali-kwin/guest-build.sh /winland /out
+```
+
+On Android/Termux Docker is unavailable; use the chroot variant of
+`guest-build.sh` there instead (identical build steps).

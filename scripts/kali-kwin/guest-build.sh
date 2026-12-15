@@ -67,8 +67,9 @@ sha256sum *.deb > SHA256SUMS
 ls -lh
 
 # --- smoke test: every symbol must resolve against this userspace ---
-mkdir -p smoke
-for d in ./*.deb; do dpkg-deb -x "$d" smoke; done
-LD_LIBRARY_PATH="$PWD/smoke/usr/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-  LD_BIND_NOW=1 ./smoke/usr/bin/kwin_wayland --version
+# (extract outside OUT so the uploaded artifact stays debs-only)
+SMOKE=$(mktemp -d)
+for d in ./*.deb; do dpkg-deb -x "$d" "$SMOKE"; done
+LD_LIBRARY_PATH="$SMOKE/usr/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  LD_BIND_NOW=1 "$SMOKE/usr/bin/kwin_wayland" --version
 echo BUILD_DONE

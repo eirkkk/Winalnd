@@ -1,0 +1,300 @@
+# Manage releases from PR labels.
+#
+# Adapted from Portal's auto-bump-version.yml workflow. The single
+# version source of truth is engine/Cargo.toml (winland-desktop); the
+# Android app version in app/build.gradle.kts is kept in sync
+# (versionName = X.Y.Z, versionCode = major*10000 + minor*100 + patch).
+
+name: Manage releases from PR labels
+
+on:
+  pull_request_target:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - labeled
+      - unlabeled
+      - ready_for_review
+      - closed
+    branches:
+      - main
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  prepare-release:
+    name: Prepare Release
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+
+    steps:
+      - name: Resolve release label
+        id: release
+        env:
+          LABELS_JSON: ${{ toJson(github.event.pull_request.labels) }}
+        run: |
+          python -I <<'PY'
+          import json
+          import os
+
+          release_labels = {
+              'release:breaking': 'major',
+              'release:feature': 'minor',
+              'release:bugfix': 'patch',
+              'release:patch': 'patch',
+              'release:improvement': 'patch',
+              'release:optimisation': 'patch',
+              'release:docs': '',
+          }
+          labels = {item['name'] for item in json.loads(os.environ['LABELS_JSON'])}
+          selected = [label for label in release_labels if label in labels]
+
+          if len(selected) != 1:
+              print('PRs to main must have exactly one release label:')
+              print('  - release:breaking     (major)')
+              print('  - release:feature      (minor)')
+              print('  - release:bugfix       (patch)')
+              print('  - release:patch        (patch)')
+              print('  - release:improvement  (patch)')
+              print('  - release:optimisation (patch)')
+              print('  - release:docs         (no version bump / no app release)')
+              print(f'Found: {selected or "none"}')
+              raise SystemExit(1)
+
+          label = selected[0]
+          level = release_labels[label]
+          print(f'Using release label: {label}')
+
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
+              f.write(f'label={label}\n')
+              f.write(f'level={level}\n')
+          PY
+
+      - name: Require same-repo branch
+        if: github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          echo "::error::Release version automation can only push to branches in ${GITHUB_REPOSITORY}."
+          echo "::error::Please add the engine/Cargo.toml + app version bump manually for fork PRs."
+          exit 1
+
+      - name: Check out PR branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Sync release version commit
+        env:
+          BUMP_LEVEL: ${{ steps.release.outputs.level }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          git fetch origin "main:refs/remotes/origin/main" --tags --force
+
+          EXPECTED_VERSION=$(python -I <<'PY'
+          import os
+          import re
+          import subprocess
+
+          def parse_version(raw):
+              match = re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)', raw.strip())
+              if not match:
+                  return None
+              return tuple(map(int, match.groups()))
+
+          def version_str(version):
+              return '.'.join(map(str, version))
+
+          def bump(version, level):
+              major, minor, patch = version
+              if level == 'major':
+                  return (major + 1, 0, 0)
+              if level == 'minor':
+                  return (major, minor + 1, 0)
+              return (major, minor, patch + 1)
+
+          main_manifest = subprocess.run(
+              ['git', 'show', 'origin/main:engine/Cargo.toml'],
+              check=True,
+              capture_output=True,
+              text=True,
+          ).stdout
+          match = re.search(r'^version\s*=\s*"(\d+)\.(\d+)\.(\d+)"', main_manifest, re.M)
+          if not match:
+              raise SystemExit('Could not find version in engine/Cargo.toml on main')
+
+          main_version = tuple(map(int, match.groups()))
+          latest_tag_version = None
+          tags = subprocess.run(
+              ['git', 'tag', '--list', 'v*.*.*', '--sort=-v:refname'],
+              check=True,
+              capture_output=True,
+              text=True,
+          ).stdout.splitlines()
+
+          for tag in tags:
+              parsed = parse_version(tag)
+              if parsed is not None:
+                  latest_tag_version = parsed
+                  break
+
+          base_version = max(main_version, latest_tag_version or main_version)
+          level = os.environ['BUMP_LEVEL']
+          expected_version = bump(base_version, level) if level else base_version
+          print(version_str(expected_version))
+          PY
+          )
+          echo "Expected version: ${EXPECTED_VERSION}"
+          export EXPECTED_VERSION
+
+          python -I <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          expected_version = os.environ['EXPECTED_VERSION']
+          major, minor, patch = map(int, expected_version.split('.'))
+          version_code = major * 10000 + minor * 100 + patch
+
+          cargo_toml = Path('engine/Cargo.toml')
+          cargo_toml_text = cargo_toml.read_text(encoding='utf-8')
+          cargo_toml_text, toml_replacements = re.subn(
+              r'^version\s*=\s*"\d+\.\d+\.\d+"',
+              f'version = "{expected_version}"',
+              cargo_toml_text,
+              count=1,
+              flags=re.M,
+          )
+          if toml_replacements != 1:
+              raise SystemExit('Failed to update version in engine/Cargo.toml')
+          cargo_toml.write_text(cargo_toml_text, encoding='utf-8')
+
+          cargo_lock = Path('engine/Cargo.lock')
+          cargo_lock_text = cargo_lock.read_text(encoding='utf-8')
+          cargo_lock_text, lock_replacements = re.subn(
+              r'(\[\[package\]\]\nname = "winland-desktop"\nversion = ")\d+\.\d+\.\d+(")',
+              rf'\g<1>{expected_version}\2',
+              cargo_lock_text,
+              count=1,
+          )
+          if lock_replacements != 1:
+              raise SystemExit('Failed to update winland-desktop package version in engine/Cargo.lock')
+          cargo_lock.write_text(cargo_lock_text, encoding='utf-8')
+
+          gradle = Path('app/build.gradle.kts')
+          gradle_text = gradle.read_text(encoding='utf-8')
+          gradle_text, name_replacements = re.subn(
+              r'versionName\s*=\s*"[^"]*"',
+              f'versionName = "{expected_version}"',
+              gradle_text,
+              count=1,
+          )
+          if name_replacements != 1:
+              raise SystemExit('Failed to update versionName in app/build.gradle.kts')
+          gradle_text, code_replacements = re.subn(
+              r'versionCode\s*=\s*\d+',
+              f'versionCode = {version_code}',
+              gradle_text,
+              count=1,
+          )
+          if code_replacements != 1:
+              raise SystemExit('Failed to update versionCode in app/build.gradle.kts')
+          gradle.write_text(gradle_text, encoding='utf-8')
+          PY
+
+          if git diff --quiet -- engine/Cargo.toml engine/Cargo.lock app/build.gradle.kts; then
+            echo "Version files already match v${EXPECTED_VERSION}."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add engine/Cargo.toml engine/Cargo.lock app/build.gradle.kts
+          git commit -m "chore: set version to v${EXPECTED_VERSION}"
+          git push origin "HEAD:${HEAD_REF}"
+
+  tag-release:
+    name: Tag Release
+    if: github.event.action == 'closed' && github.event.pull_request.merged == true && !contains(github.event.pull_request.labels.*.name, 'release:docs')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+
+    steps:
+      - name: Resolve release label
+        env:
+          LABELS_JSON: ${{ toJson(github.event.pull_request.labels) }}
+        run: |
+          python -I <<'PY'
+          import json
+          import os
+
+          release_labels = {
+              'release:breaking',
+              'release:feature',
+              'release:bugfix',
+              'release:patch',
+              'release:improvement',
+              'release:optimisation',
+          }
+          labels = {item['name'] for item in json.loads(os.environ['LABELS_JSON'])}
+          selected = [label for label in release_labels if label in labels]
+
+          if len(selected) != 1:
+              raise SystemExit(
+                  'Merged release PRs must have exactly one non-docs release label.'
+              )
+
+          print(f'Using release label: {selected[0]}')
+          PY
+
+      - name: Check out main
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Create release tag
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          VERSION=$(python -I <<'PY'
+          import re
+          from pathlib import Path
+
+          manifest = Path('engine/Cargo.toml').read_text(encoding='utf-8')
+          match = re.search(r'^version\s*=\s*"(\d+)\.(\d+)\.(\d+)"', manifest, re.M)
+          if not match:
+              raise SystemExit('Could not find version in engine/Cargo.toml')
+          print(match.group(1))
+          PY
+          )
+          TAG="v${VERSION}"
+
+          git fetch origin "+refs/tags/*:refs/tags/*"
+          if git rev-parse --verify --quiet "refs/tags/${TAG}" >/dev/null; then
+            TAG_COMMIT=$(git rev-list -n 1 "${TAG}")
+            HEAD_COMMIT=$(git rev-parse HEAD)
+            if [ "$TAG_COMMIT" = "$HEAD_COMMIT" ]; then
+              echo "Tag ${TAG} already points to HEAD."
+              exit 0
+            fi
+
+            echo "::error::Tag ${TAG} already exists on a different commit."
+            exit 1
+          fi
+
+          printf '%s\n' "${PR_BODY:-$PR_TITLE}" > "${RUNNER_TEMP}/release-notes.md"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${TAG}" -F "${RUNNER_TEMP}/release-notes.md"
+          git push origin "refs/tags/${TAG}"

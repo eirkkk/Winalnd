@@ -1,0 +1,85 @@
+# Checks: host tests, Android clippy, shipped-ELF page-size audit.
+#
+# Adapted from Portal's checks.yml workflow to this repository's layout:
+# the Rust engine lives in engine/, shipped native libraries in
+# app/src/main/jniLibs/, the NDK is r30 (matching .cargo/config.toml),
+# and Portal's tawcroot reproducibility job is omitted because the
+# shipped libtawcroot.so here was not built from a source tree present
+# in this repository.
+
+name: Checks
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  host-tests:
+    name: Host tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: cargo test (engine)
+        working-directory: engine
+        run: cargo test --tests --locked
+
+      - name: Tooling test suites compile
+        # tests/scale/* are device-driven screenshot suites; on the host
+        # we only prove they parse (they run against a live guest only
+        # through the app's own test harness).
+        run: |
+          python3 -m py_compile tests/scale/*.py
+
+  android-clippy:
+    name: Android clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Download Android NDK r30
+        run: |
+          curl -sSfL -o android-ndk-r30-linux.zip https://dl.google.com/android/repository/android-ndk-r30-linux.zip
+          unzip -q android-ndk-r30-linux.zip
+          rm android-ndk-r30-linux.zip
+
+      - name: Verify AAudio playback symbols on Android 8 and 9
+        run: python3 scripts/ci/check_aaudio_api.py android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64
+
+      # Clippy's deny-by-default lints fail the job; warnings do not.
+      # Environment overrides the path-bound linker in engine/.cargo/config.toml.
+      - name: cargo clippy (aarch64-linux-android)
+        working-directory: engine
+        run: |
+          rustup target add aarch64-linux-android
+          rustup component add clippy
+          TOOLCHAIN="$PWD/../android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android31-clang"
+          export CXX_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android31-clang++"
+          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-android31-clang"
+          cargo clippy --target aarch64-linux-android --lib --locked
+
+  native-assets:
+    name: Native assets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: 16 KB page compatibility of shipped ELF files
+        run: python3 scripts/ci/check_elf_page_size.py app/src/main/jniLibs

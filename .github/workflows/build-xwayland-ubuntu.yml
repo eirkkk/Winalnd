@@ -1,0 +1,148 @@
+# Ubuntu XWayland package, built from source on ARM64.
+#
+# Adapted from lfdevs/anland-termux build-xwayland.yml (ubuntu-resolute
+# job) with Portal xwayland-arm64.yml hardening: the lfdevs/xwayland
+# source is pinned by tag AND commit SHA (fail-closed), and the result
+# is compared against the canonical lfdevs release asset this project
+# currently installs in setup_ubuntu.sh (5.13.4, SHA-256 pinned below).
+#
+# Builds natively on the ubuntu-26.04-arm runner (resolute userspace,
+# no container) and uploads the .deb + sha256sums.txt as an artifact.
+#
+# permissions: contents:read. No secrets, releases or pushes.
+
+name: XWayland Ubuntu package (ARM64)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/build-xwayland-ubuntu.yml
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/build-xwayland-ubuntu.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned lfdevs XWayland state (matches the 5.13.4 release asset
+  # installed by setup_ubuntu.sh today). Advance explicitly.
+  LFDEVS_XWAYLAND_TAG: anland-5.13-ubuntu-2_24.1.10-92
+  LFDEVS_XWAYLAND_SHA: e28aa55fcf1118bff4b00ad1c7812f20828f21ec
+  CANONICAL_DEB_URL: https://github.com/lfdevs/anland-termux/releases/download/5.13.4/xwayland_24.1.10-92_arm64.deb
+  CANONICAL_DEB_SHA256: 62b6ff60164b46e4eecad5b2e752d89c5fa47f58749570b654924d46e30bcf3d
+
+jobs:
+  build:
+    name: Build XWayland Ubuntu deb (ARM64 resolute)
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install dependencies
+        run: |
+          set -eu
+          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt update
+          sudo apt build-dep -y xwayland
+          sudo apt install -y git ccache build-essential devscripts fakeroot quilt git-buildpackage pristine-tar
+
+      - name: Cache ccache
+        uses: actions/cache@v5
+        with:
+          path: ~/.ccache
+          key: ccache-xwayland-ubuntu-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-xwayland-ubuntu-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Configure ccache
+        run: |
+          export CCACHE_DIR=~/.ccache
+          ccache --max-size=2G
+          ccache --zero-stats || true
+
+      - name: Check out pinned lfdevs xwayland source
+        uses: actions/checkout@v5
+        with:
+          repository: lfdevs/xwayland
+          ref: ${{ env.LFDEVS_XWAYLAND_TAG }}
+          path: xwayland-src
+
+      - name: Verify pinned source SHA (fail closed)
+        run: |
+          set -eu
+          actual="$(git -C xwayland-src rev-parse HEAD)"
+          test "$actual" = "$LFDEVS_XWAYLAND_SHA"
+          echo "lfdevs xwayland source: $actual"
+          head -n 3 xwayland-src/debian/changelog
+
+      - name: Build Xwayland
+        run: |
+          set -eu
+          git config --global user.email "actions@github.com"
+          git config --global user.name "GitHub Actions"
+          export CCACHE_DIR=~/.ccache
+          cd xwayland-src
+          origtargz
+          gbp buildpackage -uc -us -jauto --git-ignore-branch
+          echo "Xwayland build completed successfully!"
+
+      - name: Save ccache
+        uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: ~/.ccache
+          key: ccache-xwayland-ubuntu-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Collect packages
+        run: |
+          set -eu
+          mkdir -p out
+          cp ./xwayland_*.deb out/
+          rm -f out/*dbgsym*
+          cd out
+          sha256sum *.deb | sort -k2 > sha256sums.txt
+          cat sha256sums.txt
+          ls -lh
+
+      - name: Compare against canonical lfdevs asset
+        run: |
+          set -eu
+          curl -fsSL -o /tmp/canonical.deb "$CANONICAL_DEB_URL"
+          echo "$CANONICAL_DEB_SHA256  /tmp/canonical.deb" | sha256sum -c -
+          built="$(ls out/xwayland_*_arm64.deb | head -n 1)"
+          {
+            echo "## Package comparison (xwayland ubuntu ${LFDEVS_XWAYLAND_TAG})"
+            echo
+            echo "| field | canonical | reproduced |"
+            echo "|---|---|---|"
+            echo "| Version | $(dpkg-deb -f /tmp/canonical.deb Version) | $(dpkg-deb -f "$built" Version) |"
+            echo "| Architecture | $(dpkg-deb -f /tmp/canonical.deb Architecture) | $(dpkg-deb -f "$built" Architecture) |"
+            echo "| Xwayland SHA256 | $(dpkg-deb --fsys-tarfile /tmp/canonical.deb | tar -xO ./usr/bin/Xwayland | sha256sum | cut -d' ' -f1) | $(dpkg-deb --fsys-tarfile "$built" | tar -xO ./usr/bin/Xwayland | sha256sum | cut -d' ' -f1) |"
+            echo
+            echo "### File-list delta (canonical vs reproduced, .deb payload)"
+            diff <(dpkg-deb -c /tmp/canonical.deb | awk '{print $6}' | sort) \
+                 <(dpkg-deb -c "$built" | awk '{print $6}' | sort) \
+              && echo "identical file layout" || echo "LAYOUT DIFFERS (see above)"
+          } | tee /tmp/compare-xwayland-ubuntu.md >> "$GITHUB_STEP_SUMMARY"
+          test "$(dpkg-deb -f /tmp/canonical.deb Version)" = "$(dpkg-deb -f "$built" Version)"
+
+      - name: Upload build outputs
+        uses: actions/upload-artifact@v7
+        with:
+          name: xwayland_${{ env.LFDEVS_XWAYLAND_TAG }}
+          retention-days: 90
+          path: |
+            out/*.deb
+            out/sha256sums.txt
+            /tmp/compare-xwayland-ubuntu.md
+          if-no-files-found: error

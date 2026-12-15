@@ -1,0 +1,157 @@
+# Ubuntu Anland KWin packages, built from source on ARM64.
+#
+# Adapted from lfdevs/anland-termux build-kwin.yml (ubuntu-resolute job)
+# with Portal xwayland-arm64.yml hardening: the lfdevs/kwin source is
+# pinned by tag AND commit SHA (fail-closed), and the result is compared
+# against the canonical lfdevs release asset this project currently
+# installs in setup_ubuntu.sh (5.13.4 zip, SHA-256 pinned below).
+#
+# Builds natively on the ubuntu-26.04-arm runner (resolute userspace,
+# no container): apt build-dep kwin, origtargz, gbp buildpackage.
+# Uploads kwin_anland-<tag>.zip (the four runtime debs + sha256sums.txt,
+# same layout as the canonical asset) as a run artifact.
+#
+# permissions: contents:read. No secrets, releases or pushes.
+
+name: KWin Ubuntu packages (ARM64)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/build-kwin-ubuntu.yml
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/build-kwin-ubuntu.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned lfdevs KWin state (matches the 5.13.4 release asset installed
+  # by setup_ubuntu.sh today). Advance explicitly, never silently.
+  LFDEVS_KWIN_TAG: anland-5.13-4_6.6.6-0ubuntu91
+  LFDEVS_KWIN_SHA: 392b9ef800967662a014dd8cb50a589ff6a82fa8
+  CANONICAL_ZIP_URL: https://github.com/lfdevs/anland-termux/releases/download/5.13.4/kwin_anland-5.13-4_6.6.6-0ubuntu91.zip
+  CANONICAL_ZIP_SHA256: aaefe8379aae8f1cbcb7fb11074d7eb4bf0d10331771ac2faf395a5d9afa0bdc
+
+jobs:
+  build:
+    name: Build KWin Ubuntu debs (ARM64 resolute)
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install dependencies
+        run: |
+          set -eu
+          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt update
+          sudo apt build-dep -y kwin
+          sudo apt install -y git ccache build-essential devscripts fakeroot quilt git-buildpackage pristine-tar zip
+
+      - name: Cache ccache
+        uses: actions/cache@v5
+        with:
+          path: ~/.ccache
+          key: ccache-kwin-ubuntu-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-kwin-ubuntu-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Configure ccache
+        run: |
+          export CCACHE_DIR=~/.ccache
+          ccache --max-size=2G
+          ccache --zero-stats || true
+
+      - name: Check out pinned lfdevs kwin source
+        uses: actions/checkout@v5
+        with:
+          repository: lfdevs/kwin
+          ref: ${{ env.LFDEVS_KWIN_TAG }}
+          path: kwin-src
+
+      - name: Verify pinned source SHA (fail closed)
+        run: |
+          set -eu
+          actual="$(git -C kwin-src rev-parse HEAD)"
+          test "$actual" = "$LFDEVS_KWIN_SHA"
+          echo "lfdevs kwin source: $actual"
+          head -n 3 kwin-src/debian/changelog
+
+      - name: Build KWin
+        run: |
+          set -eu
+          git config --global user.email "actions@github.com"
+          git config --global user.name "GitHub Actions"
+          export CCACHE_DIR=~/.ccache
+          cd kwin-src
+          origtargz
+          gbp buildpackage -uc -us -jauto --git-ignore-branch
+          echo "KWin build completed successfully!"
+
+      - name: Save ccache
+        uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: ~/.ccache
+          key: ccache-kwin-ubuntu-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Collect packages into the canonical zip layout
+        run: |
+          set -eu
+          mkdir -p out
+          cp ./*.deb out/
+          rm -f out/*dev* out/*dbgsym*
+          cd out
+          sha256sum *.deb | sort -k2 > sha256sums.txt
+          cat sha256sums.txt
+          zip -9 "../kwin_anland-${LFDEVS_KWIN_TAG}.zip" ./*.deb sha256sums.txt
+          ls -lh ../kwin_anland-*.zip
+
+      - name: Compare against canonical lfdevs asset
+        run: |
+          set -eu
+          curl -fsSL -o /tmp/canonical.zip "$CANONICAL_ZIP_URL"
+          echo "$CANONICAL_ZIP_SHA256  /tmp/canonical.zip" | sha256sum -c -
+          mkdir -p /tmp/canon /tmp/built
+          unzip -q /tmp/canonical.zip -d /tmp/canon
+          unzip -q "kwin_anland-${LFDEVS_KWIN_TAG}.zip" -d /tmp/built
+          {
+            echo "## Package comparison (kwin ubuntu ${LFDEVS_KWIN_TAG})"
+            echo
+            echo "| package | canonical | reproduced |"
+            echo "|---|---|---|"
+            for deb in /tmp/canon/*.deb; do
+              name="$(basename "$deb" | sed 's/_.*//')"
+              ours="$(ls /tmp/built/${name}_*.deb)"
+              echo "| $name | $(dpkg-deb -f "$deb" Version) | $(dpkg-deb -f "$ours" Version) |"
+            done
+            echo
+            echo "### File-list delta (canonical vs reproduced)"
+            diff <(cd /tmp/canon && sha256sum *.deb | awk '{print $2}' | sort) \
+                 <(cd /tmp/built && sha256sum *.deb | awk '{print $2}' | sort) \
+              && echo "identical deb set" || echo "DEB SET DIFFERS (see above)"
+          } | tee /tmp/compare-kwin-ubuntu.md >> "$GITHUB_STEP_SUMMARY"
+          # Fail closed only on version/layout drift, not build entropy:
+          # reproduced deb filenames (name_version_arch) must match exactly.
+          diff <(ls /tmp/canon/*.deb | xargs -n1 basename | sort) \
+               <(ls /tmp/built/*.deb | xargs -n1 basename | sort)
+
+      - name: Upload build outputs
+        uses: actions/upload-artifact@v7
+        with:
+          name: kwin_${{ env.LFDEVS_KWIN_TAG }}
+          retention-days: 90
+          path: |
+            kwin_anland-*.zip
+            /tmp/compare-kwin-ubuntu.md
+          if-no-files-found: error

@@ -1,0 +1,72 @@
+# Kali Anland KWin packages, built from source on ARM64.
+#
+# Adapted from Portal's kwin-anland-arm64.yml workflow (native ARM64
+# runner, containerised distro userspace, build script shipped in the
+# repo, artifact-only results). Here the container is Kali rolling
+# instead of Debian trixie and the build produces the four runtime
+# .deb packages staged in app/src/main/assets/anland-kali/
+# (kwin-common, kwin-data, kwin-wayland, libkwin6 — version
+# 4:6.7.4-96kali1: Kali KWin 6.7.4 sources with the lfdevs Ubuntu
+# Anland patches ported forward, see scripts/kali-kwin/patches/).
+#
+# permissions: contents:read. No secrets, releases or pushes.
+
+name: KWin Anland Kali packages (ARM64)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/kali-kwin/**
+      - .github/workflows/build-kali-kwin.yml
+  push:
+    branches:
+      - main
+    paths:
+      - scripts/kali-kwin/**
+      - .github/workflows/build-kali-kwin.yml
+    tags:
+      - "kali-kwin-v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Kali Anland KWin debs (ARM64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    container:
+      image: kalilinux/kali-rolling:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install git (minimal images may lack it)
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates
+
+      - uses: actions/checkout@v5
+        with:
+          path: winland
+
+      - name: Build Kali Anland KWin packages
+        run: winland/scripts/kali-kwin/guest-build.sh "$GITHUB_WORKSPACE/winland" "$GITHUB_WORKSPACE/out"
+
+      - name: Compare with the shipped-in-APK packages
+        run: |
+          echo "built packages:"
+          (cd out && sha256sum *.deb)
+          echo "shipped packages (assets/anland-kali):"
+          (cd winland/app/src/main/assets/anland-kali && sha256sum *.deb)
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kali-kwin-6.7.4-anland
+          path: out/
+          if-no-files-found: error

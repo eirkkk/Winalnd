@@ -1,0 +1,12 @@
+relax-plasma-internal-build-deps.patch
+fix-drm-open-fallback-to-logind-fd.patch
+Add-support-for-Anland-display-daemon.patch
+Add-support-for-running-without-a-DRM-device.patch
+Fall-back-to-memfd-without-a-DRM-device.patch
+backends-anland-Harden-and-trace-consumer-reconnects.patch
+backends-anland-Detach-audio-before-closing-transport-fds.patch
+plugins-qpa-avoid-null-paint-devices-after-buffer-failures.patch
+plugins-qpa-fall-back-to-software-without-a-DRM-device.patch
+backends-anland-fix-audio-socket-handling-on-read-errors.patch
+backends-anland-fix-audio-socket-lifetime-during-fallback.patch
+wayland-optimize-dma-buf-synchronization-for-Anland.patch

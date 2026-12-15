@@ -7,9 +7,14 @@ real KDE Plasma desktop on them. The guest's KWin (with the Anland backend) rend
 directly into shared buffers that the Android-side Rust engine presents on the display
 surface, accelerated by Mesa's KGSL/Turnip driver on Adreno GPUs.
 
-[![Platform](https://img.shields.io/badge/platform-Android%20API%2026%2B-green.svg)](app/build.gradle.kts)
-[![Architecture](https://img.shields.io/badge/arch-ARM64-red.svg)](build-arm64.sh)
-[![Build](https://img.shields.io/badge/build-Termux%20on--device-blue.svg)](build-arm64.sh)
+[![Platform](https://img.shields.io/badge/platform-Android%20API%2026%2B-green.svg?logo=android&logoColor=white)](app/build.gradle.kts)
+[![Architecture](https://img.shields.io/badge/arch-ARM64-red.svg?logo=linux&logoColor=white)](build-arm64.sh)
+[![Build](https://img.shields.io/badge/build-Termux%20on--device-blue.svg?logo=termux&logoColor=white)](build-arm64.sh)
+[![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF.svg?logo=kotlin&logoColor=white)](app/build.gradle.kts)
+[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-4285F4.svg?logo=jetpackcompose&logoColor=white)](app/src/main/kotlin/com/winland/server/ui)
+[![Rust](https://img.shields.io/badge/Rust-000000.svg?logo=rust&logoColor=white)](engine/Cargo.toml)
+[![KDE Plasma](https://img.shields.io/badge/KDE%20Plasma-1D99F3.svg?logo=kde&logoColor=white)](https://kde.org)
+[![Mesa KGSL](https://img.shields.io/badge/Mesa%2026.3-KGSL%20Turnip-orange.svg)](app/src/main/assets/mesa)
 
 ---
 

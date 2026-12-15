@@ -139,12 +139,12 @@ install_flatpak_gl() {
     # Flatpak GL extensions for org.freedesktop.Platform (24.08/25.08/26.08).
     command -v flatpak >/dev/null 2>&1 || return 0
     [ -e /dev/kgsl-3d0 ] || return 0
-    BASE="https://github.com/Retrorerr/Portal/releases/download/flatpak-gl-portal-26.3.0-20261126"
+    BASE="https://github.com/eirkkk/Winalnd/releases/download/flatpak-gl-portal-26.3.0-winland1"
     for branch in 24.08 25.08 26.08; do
         case "$branch" in
-            24.08) sha=10c371bbcbf0eed0087af4f0e4b5c16203cfdfa37161228a484460eba0eee301 ;;
-            25.08) sha=629689a9ba4db5339574166f21de3b5c20ac30d0f5eac8a0b486112182c010a3 ;;
-            26.08) sha=0419bd3b3a628de9196b7759713fea6a15b1891336ceaec52de6af04b9d96764 ;;
+            24.08) sha=08e451298cf1e42b75ac17534e4f1b00407cbf3d1d7e3286fb305af218e738f8 ;;
+            25.08) sha=c4f7ce558d9c28df6a2c29e9dbeca94100a51053399e0b90ae3d76ce0aaa6b5d ;;
+            26.08) sha=45b64e08f8e992cb44374d365bfd0ebf054037b441d254afa38837fae2c091cf ;;
         esac
         bundle=/tmp/gl-portal-$branch.flatpak
         if command -v curl >/dev/null 2>&1; then

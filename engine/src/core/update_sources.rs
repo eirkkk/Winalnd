@@ -30,8 +30,8 @@ pub const APP_ASSET: &str = "Portal.apk";
 /// `--latest=false`, so the app feed never sees them) sit among the app's.
 /// Not lfdevs' own feed: its builds lack Portal's KGSL implicit sync.
 pub const MESA_RELEASES_API: &str =
-    "https://api.github.com/repos/Retrorerr/Portal/releases?per_page=100";
-pub const MESA_DOWNLOAD_PREFIX: &str = "https://github.com/Retrorerr/Portal/releases/download/";
+    "https://api.github.com/repos/eirkkk/Winalnd/releases?per_page=100";
+pub const MESA_DOWNLOAD_PREFIX: &str = "https://github.com/eirkkk/Winalnd/releases/download/";
 /// Ubuntu guests use lfdevs' resolute Mesa layer from their own release.
 pub const LFDEVS_MESA_DOWNLOAD_PREFIX: &str =
     "https://github.com/lfdevs/mesa-for-android-container/releases/download/";
@@ -58,7 +58,7 @@ pub const SOURCE_CHECK_INTERVAL_SECS: u64 = 30 * 60;
 /// The maintainer's update gate, fetched before every check so a broken
 /// upstream build can be stopped on every install without a new APK.
 pub const POLICY_URL: &str =
-    "https://raw.githubusercontent.com/Retrorerr/Portal/main/assets/update-policy.json";
+    "https://raw.githubusercontent.com/eirkkk/Winalnd/main/portal/assets/update-policy.json";
 /// The copy this APK was built with: the fallback when the fetch fails and
 /// nothing newer is cached.
 pub const BUILTIN_POLICY: &str = include_str!("../../assets/update-policy.json");

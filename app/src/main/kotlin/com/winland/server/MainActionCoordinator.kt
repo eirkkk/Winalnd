@@ -105,19 +105,24 @@ class MainActionCoordinator(
     }
 
     fun handleDistroRestart(distroId: String) {
+        viewModel.setRestartingDistro(distroId)
         if (!WinlandDesktopActivity.hosted) {
             // Legacy (Smithay) transport: no native desktop host owns the
             // session, so keep the Kotlin stop+start restart path.
             scope.launch(Dispatchers.IO) {
-                val result = restartChrootUseCase(appContext, distroId)
-                withContext(Dispatchers.Main) {
-                    if (result.isSuccess) {
-                        viewModel.setLiveDistro(distroId)
-                        viewModel.refreshChrootRuntimeState()
-                        showToast("Chroot restarted", false)
-                    } else {
-                        showToast("Restart failed: ${result.exceptionOrNull()?.message}", true)
+                try {
+                    val result = restartChrootUseCase(appContext, distroId)
+                    withContext(Dispatchers.Main) {
+                        if (result.isSuccess) {
+                            viewModel.setLiveDistro(distroId)
+                            viewModel.refreshChrootRuntimeState()
+                            showToast("Chroot restarted", false)
+                        } else {
+                            showToast("Restart failed: ${result.exceptionOrNull()?.message}", true)
+                        }
                     }
+                } finally {
+                    viewModel.setRestartingDistro(null)
                 }
             }
             return
@@ -131,6 +136,7 @@ class MainActionCoordinator(
 
     private fun launchDistro(distroId: String, forceRebuild: Boolean, openDesktop: Boolean = true) {
         if (!viewModel.tryBeginOperation(MainViewModel.UiOperation.RUN)) {
+            if (forceRebuild) viewModel.setRestartingDistro(null)
             showToast("Another operation is running. Wait until it finishes.", false)
             return
         }
@@ -203,6 +209,7 @@ class MainActionCoordinator(
                     viewModel.updateDistroStage(distroId, "Run failed")
                 }
             } finally {
+                if (forceRebuild) viewModel.setRestartingDistro(null)
                 // Keep the launch bubble up until MainActivity's delayed
                 // desktop start fires, so the black bubble fully expands
                 // before the desktop activity takes over the screen.

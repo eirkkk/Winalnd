@@ -64,6 +64,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
@@ -133,6 +134,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
@@ -356,19 +359,34 @@ fun WinlandDashboardScreen(
                             var textValue by remember(tab.id) { mutableStateOf(tab.label.value) }
                             AlertDialog(
                                 onDismissRequest = { showRenameDialog = null },
-                                title = { Text("Rename Session") },
+                                shape = RoundedCornerShape(24.dp),
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                title = { Text("Rename Session", fontWeight = FontWeight.SemiBold) },
                                 text = {
                                     OutlinedTextField(
                                         value = textValue,
                                         onValueChange = { textValue = it },
-                                        singleLine = true
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 },
                                 confirmButton = {
-                                    TextButton(onClick = {
-                                        renameSession(tab.id, textValue)
-                                        showRenameDialog = null
-                                    }) {
+                                    Button(
+                                        onClick = {
+                                            renameSession(tab.id, textValue)
+                                            showRenameDialog = null
+                                        },
+                                        shape = CircleShape
+                                    ) {
                                         Text("Rename")
                                     }
                                 },
@@ -532,9 +550,8 @@ fun WinlandDashboardScreen(
                                         sessionTabs = sessionTabs.map { tab ->
                                             if (tab.id == activeSessionId) tab.copy(distroId = distroId) else tab
                                         }
-                                        embeddedTerminal.restartSession(activeSessionId, distroId)
+                                        embeddedTerminal.releaseSession(activeSessionId)
                                     }
-                                    viewModel.setSelectedTab(DashboardTab.Terminal)
                                 },
                                 activeDistroId = activeDistroId,
                                 controlsEnabled = activeUiOperation == null,
@@ -1448,6 +1465,7 @@ private fun DistroCard(
     val updateStage: (String) -> Unit = { next -> viewModel.updateDistroStage(distro.id, next) }
     val perDistroStates by viewModel.perDistroChrootState.collectAsState()
     val liveDistroId by viewModel.liveDistroId.collectAsState()
+    val restartingDistroId by viewModel.restartingDistroId.collectAsState()
     val isLiveDistro = liveDistroId == distro.id
     val refreshSignal by viewModel.perDistroRefreshSignal.collectAsState()
     val distroChrootState = perDistroStates[distro.id]
@@ -1630,8 +1648,7 @@ private fun DistroCard(
                         }
 
                         val restartRotation = remember { Animatable(0f) }
-                        val isRestarting = stageText.startsWith("Restarting") &&
-                            activeUiOperation == MainViewModel.UiOperation.RUN
+                        val isRestarting = restartingDistroId == distro.id
                         LaunchedEffect(isRestarting) {
                             if (isRestarting) {
                                 while (true) {
@@ -2246,78 +2263,140 @@ private fun SessionSwitcherBar(
         Box {
             Row(
                 modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                     .clickable { expanded = true }
-                    .padding(8.dp),
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(activeLabel, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF10B981))
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    activeLabel,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 14.sp
+                )
                 Spacer(Modifier.width(4.dp))
                 Icon(
                     Icons.Default.KeyboardArrowDown,
                     contentDescription = "Switch session",
-                    tint = MaterialTheme.colorScheme.onSurface
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
                 )
             }
 
-            DropdownMenu(
-                expanded = expanded,
-                onDismissRequest = { expanded = false }
-            ) {
-                sessionTabs.forEach { tab ->
-                    val isActive = tab.id == activeSessionId
-                    DropdownMenuItem(
-                        onClick = {
-                            onSelectTab(tab.id)
-                            expanded = false
-                        },
-                        text = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    if (isActive) "\u25CF" else "\u25CB",
-                                    color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 12.sp
+            if (expanded) {
+                Popup(
+                    onDismissRequest = { expanded = false },
+                    properties = PopupProperties(focusable = true)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .padding(top = 44.dp)
+                            .width(240.dp)
+                            .shadow(8.dp, RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+                            .padding(vertical = 6.dp)
+                    ) {
+                        sessionTabs.forEach { tab ->
+                            val isActive = tab.id == activeSessionId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onSelectTab(tab.id)
+                                        expanded = false
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .then(
+                                            if (isActive) Modifier.background(MaterialTheme.colorScheme.primary)
+                                            else Modifier.border(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant, CircleShape)
+                                        )
                                 )
-                                Spacer(Modifier.width(8.dp))
+                                Spacer(Modifier.width(10.dp))
                                 Text(
                                     tab.label.value,
                                     color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 13.sp
+                                    fontSize = 13.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.weight(1f)
                                 )
-                            }
-                        },
-                        trailingIcon = {
-                            if (sessionTabs.size > 1) {
-                                IconButton(
-                                    onClick = { onCloseTab(tab.id) },
-                                    modifier = Modifier.size(24.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.Close,
-                                        contentDescription = "Close session",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                                if (sessionTabs.size > 1) {
+                                    IconButton(
+                                        onClick = { onCloseTab(tab.id) },
+                                        modifier = Modifier.size(24.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Close session",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
-                    )
-                }
-                HorizontalDivider()
-                DropdownMenuItem(
-                    onClick = { onAddTab(); expanded = false },
-                    text = {
-                        Text("\uFF0B New Session", color = MaterialTheme.colorScheme.primary)
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onAddTab()
+                                    expanded = false
+                                }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.Add,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                "New Session",
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 13.sp
+                            )
+                        }
                     }
-                )
+                }
             }
         }
-        IconButton(onClick = {
-            onRenameRequest(sessionTabs.first { it.id == activeSessionId })
-        }) {
+        Box(
+            Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                .clickable {
+                    onRenameRequest(sessionTabs.first { it.id == activeSessionId })
+                },
+            contentAlignment = Alignment.Center
+        ) {
             Icon(
                 Icons.Default.Edit,
                 contentDescription = "Rename session",
-                tint = MaterialTheme.colorScheme.onSurface
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(17.dp)
             )
         }
     }

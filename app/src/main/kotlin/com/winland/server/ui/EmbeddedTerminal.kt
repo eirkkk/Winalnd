@@ -388,6 +388,22 @@ class EmbeddedTerminal(context: Context) : TerminalSessionClient, TerminalViewCl
         }
     }
 
+    /**
+     * Release a session without restarting it: the old process is
+     * finished and the auto-restart guard stays raised, so no orphan
+     * "default" session is resurrected on the old distro. The next
+     * attachSession for this id boots a fresh session for whatever
+     * distro the tab now carries (and clears the guard). Used by the
+     * Settings Default Distro quick switch.
+     */
+    fun releaseSession(sessionId: String) {
+        sessionFinishedHandled = true
+        sessions.remove(sessionId)?.finishIfRunning()
+        sessionDistros.remove(sessionId)
+        restartCount = 0
+        onSessionStateChanged?.invoke(false)
+    }
+
     fun increaseFontSize() {
         val newSize = (currentFontSize + 1).coerceIn(6, 48)
         if (newSize != currentFontSize) {

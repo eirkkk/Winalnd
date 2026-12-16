@@ -285,6 +285,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * exact button of the pressed distro card. */
     val runButtonCenters = mutableMapOf<String, Pair<Float, Float>>()
 
+    private val _restartingDistroId = MutableStateFlow<String?>(null)
+    val restartingDistroId: StateFlow<String?> = _restartingDistroId.asStateFlow()
+
+    fun setRestartingDistro(id: String?) {
+        _restartingDistroId.value = id
+    }
+
     fun ensureDistroStates(ids: List<String>) {
         val current = _distroUiStates.value.toMutableMap()
         var changed = false

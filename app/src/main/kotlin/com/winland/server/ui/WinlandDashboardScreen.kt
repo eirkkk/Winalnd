@@ -462,7 +462,7 @@ fun WinlandDashboardScreen(
                         if (selectedTab == DashboardTab.Home) {
                             if (isWide) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().weight(1f).padding(bottom = 96.dp),
+                                    modifier = Modifier.fillMaxWidth().weight(1f).padding(bottom = 28.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     LogPanel(
@@ -486,7 +486,7 @@ fun WinlandDashboardScreen(
                             } else {
                                 LazyColumn(
                                     modifier = Modifier.fillMaxWidth().weight(1f),
-                                    contentPadding = PaddingValues(bottom = 104.dp),
+                                    contentPadding = PaddingValues(bottom = 28.dp),
                                     verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     items(distros) { distro ->
@@ -838,7 +838,7 @@ private fun SettingsPanel(
     Column(
         modifier = modifier
             .verticalScroll(scroll)
-            .padding(start = 4.dp, end = 4.dp, bottom = 84.dp),
+            .padding(start = 4.dp, end = 4.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
@@ -1994,9 +1994,11 @@ private fun ProfessionalTopBar(activeOperationText: String?) {
 }
 
 /**
- * Custom terminal glyph for the nav bar: rounded monitor outline with a
- * `>` chevron and an underscore cursor that blinks in hard steps (like a
- * real terminal), instead of the stock icon plus a detached corner dash.
+ * Custom terminal glyph for the nav bar, drawn with the design's own
+ * geometry (24dp viewBox): a monitor outline wider than tall
+ * (x3..21, y4..20, rx3), a `>` chevron and an underscore INSIDE the
+ * outline. Only the underscore moves - it blinks in hard steps in
+ * every tab state; the icon itself never moves.
  */
 @Composable
 private fun TerminalNavGlyph(
@@ -2005,18 +2007,19 @@ private fun TerminalNavGlyph(
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier.size(24.dp)) {
-        val strokeW = 2.dp.toPx()
+        val strokeW = 2.1.dp.toPx()
+        fun ux(v: Float) = v.dp.toPx()
         drawRoundRect(
             color = color,
-            topLeft = Offset(strokeW / 2, strokeW / 2),
-            size = Size(size.width - strokeW, size.height - strokeW),
-            cornerRadius = CornerRadius(4.5.dp.toPx()),
+            topLeft = Offset(ux(3f), ux(4f)),
+            size = Size(ux(18f), ux(16f)),
+            cornerRadius = CornerRadius(ux(3f)),
             style = Stroke(width = strokeW)
         )
         val chevron = Path().apply {
-            moveTo(7.5.dp.toPx(), 8.dp.toPx())
-            lineTo(11.5.dp.toPx(), 12.dp.toPx())
-            lineTo(7.5.dp.toPx(), 16.dp.toPx())
+            moveTo(ux(7f), ux(9f))
+            lineTo(ux(10f), ux(12f))
+            lineTo(ux(7f), ux(15f))
         }
         drawPath(
             path = chevron,
@@ -2026,9 +2029,9 @@ private fun TerminalNavGlyph(
         if (cursorAlpha > 0.5f) {
             drawLine(
                 color = color,
-                start = Offset(13.dp.toPx(), 16.5.dp.toPx()),
-                end = Offset(17.5.dp.toPx(), 16.5.dp.toPx()),
-                strokeWidth = strokeW,
+                start = Offset(ux(12f), ux(15f)),
+                end = Offset(ux(17f), ux(15f)),
+                strokeWidth = 2.3.dp.toPx(),
                 cap = StrokeCap.Round
             )
         }
@@ -2093,12 +2096,6 @@ private fun ModernNavigationBar(selectedTab: DashboardTab, onTabSelected: (Dashb
                     ),
                     label = "cursorBlink"
                 )
-                val termBob by navAnim.animateFloat(
-                    initialValue = 0f,
-                    targetValue = 1f,
-                    animationSpec = infiniteRepeatable(tween(600, easing = LinearEasing), RepeatMode.Reverse),
-                    label = "termBob"
-                )
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
@@ -2120,15 +2117,7 @@ private fun ModernNavigationBar(selectedTab: DashboardTab, onTabSelected: (Dashb
                             if (tab == DashboardTab.Terminal) {
                                 TerminalNavGlyph(
                                     color = color,
-                                    cursorAlpha = cursorBlink,
-                                    modifier = Modifier.graphicsLayer {
-                                        if (isSelected) {
-                                            translationY = -9f * termBob
-                                            val s = 1f + 0.07f * termBob
-                                            scaleX = s
-                                            scaleY = s
-                                        }
-                                    }
+                                    cursorAlpha = cursorBlink
                                 )
                             } else {
                                 Icon(

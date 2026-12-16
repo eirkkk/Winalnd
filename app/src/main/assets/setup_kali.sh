@@ -74,7 +74,7 @@ install_with_retry \
 # aborts the overlay instead of breaking a working guest.
 # ---------------------------------------------------------------------------
 MESA_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-layer-26.3.0-winland1/mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz"
-MESA_SHA="b367b87b4b62dbf9dcd5c8ca8c42d4d93a9181fc13bd018668889b9987931df9"
+MESA_SHA="72d92dc4030ce19900b4bbc1114ba1b7466743361d3722288e57acbdc34e33a7"
 MESA_TAR="/tmp/anland-mesa.tar.gz"
 
 install_mesa_deps() {

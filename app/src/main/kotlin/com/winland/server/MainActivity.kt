@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
                 // Let the dashboard's black launch bubble expand to fill the
                 // screen first, then hand over to the desktop activity.
                 lifecycleScope.launch {
-                    delay(650)
+                    delay(950)
                     val anland = CompositorMode.isAnlandRequested(this@MainActivity)
                     if (anland) {
                         Log.i("WinlandDiag", "Display transport: Portal Rust engine (android_main)")

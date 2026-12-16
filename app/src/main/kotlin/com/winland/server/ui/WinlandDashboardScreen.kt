@@ -1897,7 +1897,7 @@ private fun LaunchBubbleOverlay(visible: Boolean, distroName: String, distroId: 
         val progress = remember { Animatable(0f) }
         LaunchedEffect(Unit) {
             progress.snapTo(0f)
-            progress.animateTo(1f, tween(480, easing = FastOutSlowInEasing))
+            progress.animateTo(1f, tween(750, easing = FastOutSlowInEasing))
         }
         val anim = rememberInfiniteTransition(label = "launchBubble")
         val bounceY by anim.animateFloat(

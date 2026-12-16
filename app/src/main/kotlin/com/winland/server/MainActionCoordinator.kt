@@ -206,7 +206,7 @@ class MainActionCoordinator(
                 // Keep the launch bubble up until MainActivity's delayed
                 // desktop start fires, so the black bubble fully expands
                 // before the desktop activity takes over the screen.
-                if (openDesktop) delay(700)
+                if (openDesktop) delay(1000)
                 withContext(Dispatchers.Main) {
                     viewModel.setDistroRunLaunching(distroId, false)
                 }

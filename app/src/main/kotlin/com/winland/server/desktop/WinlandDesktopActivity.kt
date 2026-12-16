@@ -170,8 +170,6 @@ open class WinlandDesktopActivity : GameActivity() {
     private val imeVisible = mutableStateOf(false)
     private val exitShrinkActive = mutableStateOf(false)
     private var exitOverlayView: android.view.View? = null
-    private var exitOriginXPx = 0f
-    private var exitOriginYPx = 0f
     private var exitCxPx = -1f
     private var exitCyPx = -1f
     private var exitDistroId = "ubuntu"
@@ -391,11 +389,7 @@ open class WinlandDesktopActivity : GameActivity() {
             exitCxPx = dm.widthPixels / 2f
             exitCyPx = dm.heightPixels * 0.85f
         }
-        val loc = IntArray(2)
-        exitOverlayView?.getLocationOnScreen(loc)
-        exitOriginXPx = loc[0].toFloat()
-        exitOriginYPx = loc[1].toFloat()
-        Log.i("WinlandDiag", "exit shrink start cx=$exitCxPx cy=$exitCyPx origin=${loc[0]},${loc[1]}")
+        Log.i("WinlandDiag", "exit shrink start cx=$exitCxPx cy=$exitCyPx")
         exitShrinkActive.value = true
     }
 
@@ -408,8 +402,6 @@ open class WinlandDesktopActivity : GameActivity() {
                         ExitShrinkOverlay(
                             cxPx = exitCxPx,
                             cyPx = exitCyPx,
-                            originXPx = exitOriginXPx,
-                            originYPx = exitOriginYPx,
                             distroId = exitDistroId,
                             snapshot = DashboardSnapshotHolder.bitmap,
                             onFinished = { goToDashboard() }
@@ -701,15 +693,13 @@ open class WinlandDesktopActivity : GameActivity() {
 private fun ExitShrinkOverlay(
     cxPx: Float,
     cyPx: Float,
-    originXPx: Float,
-    originYPx: Float,
     distroId: String,
     snapshot: Bitmap?,
     onFinished: () -> Unit
 ) {
     val progress = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
-        progress.animateTo(1f, tween(600, easing = FastOutSlowInEasing))
+        progress.animateTo(1f, tween(850, easing = FastOutSlowInEasing))
         onFinished()
     }
     val p = progress.value
@@ -717,7 +707,17 @@ private fun ExitShrinkOverlay(
     val brand = if (isKali) Color(0xFF8FB4D9) else Color(0xFFE95420)
     val logoRes = if (isKali) R.drawable.ic_distro_kali else R.drawable.ic_distro_ubuntu
     val density = LocalDensity.current
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    var originX by remember { mutableStateOf(0f) }
+    var originY by remember { mutableStateOf(0f) }
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned {
+                val pos = it.positionInWindow()
+                originX = pos.x
+                originY = pos.y
+            }
+    ) {
         if (snapshot != null) {
             Image(
                 bitmap = snapshot.asImageBitmap(),
@@ -726,7 +726,7 @@ private fun ExitShrinkOverlay(
                 contentScale = ContentScale.FillBounds
             )
         }
-        val center = Offset(cxPx - originXPx, cyPx - originYPx)
+        val center = Offset(cxPx - originX, cyPx - originY)
         val maxRadiusDp = (sqrt(maxWidth.value * maxWidth.value + maxHeight.value * maxHeight.value) / 2f * 1.1f).dp
         Canvas(modifier = Modifier.fillMaxSize()) {
             val maxR = with(density) { maxRadiusDp.toPx() }
@@ -756,8 +756,8 @@ private fun ExitShrinkOverlay(
                 Modifier
                     .offset {
                         IntOffset(
-                            (cxPx - originXPx - logoPx / 2f).toInt(),
-                            (cyPx - originYPx - logoPx / 2f).toInt()
+                            (cxPx - originX - logoPx / 2f).toInt(),
+                            (cyPx - originY - logoPx / 2f).toInt()
                         )
                     }
                     .size(logoDp)

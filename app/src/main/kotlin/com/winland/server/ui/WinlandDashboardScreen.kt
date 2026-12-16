@@ -1997,8 +1997,9 @@ private fun ProfessionalTopBar(activeOperationText: String?) {
  * Custom terminal glyph for the nav bar, drawn with the design's own
  * geometry (24dp viewBox): a monitor outline wider than tall
  * (x3..21, y4..20, rx3), a `>` chevron and an underscore INSIDE the
- * outline. Only the underscore moves - it blinks in hard steps in
- * every tab state; the icon itself never moves.
+ * outline. Only the underscore moves, and only while the Terminal
+ * interface is open (hard-step blink); the icon itself never moves
+ * and the underscore is steady in every other tab.
  */
 @Composable
 private fun TerminalNavGlyph(
@@ -2027,14 +2028,11 @@ private fun TerminalNavGlyph(
             style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
         if (cursorAlpha > 0.5f) {
-            // Fixed emerald in every state: inheriting the (muted) unselected
-            // tab color made the blinking underscore effectively invisible
-            // until the Terminal tab was selected.
             drawLine(
-                color = Color(0xFF10B981),
+                color = color,
                 start = Offset(ux(12f), ux(15f)),
-                end = Offset(ux(18f), ux(15f)),
-                strokeWidth = 2.6.dp.toPx(),
+                end = Offset(ux(17f), ux(15f)),
+                strokeWidth = strokeW,
                 cap = StrokeCap.Round
             )
         }
@@ -2120,7 +2118,9 @@ private fun ModernNavigationBar(selectedTab: DashboardTab, onTabSelected: (Dashb
                             if (tab == DashboardTab.Terminal) {
                                 TerminalNavGlyph(
                                     color = color,
-                                    cursorAlpha = cursorBlink
+                                    // The underscore blinks only while the Terminal
+                                    // interface is open; in every other tab it is steady.
+                                    cursorAlpha = if (isSelected) cursorBlink else 1f
                                 )
                             } else {
                                 Icon(

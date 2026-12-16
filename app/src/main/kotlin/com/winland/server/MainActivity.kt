@@ -96,7 +96,18 @@ class MainActivity : ComponentActivity() {
                             addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
                             putExtra("distro_id", distroId)
                             putExtra("input_mode", uiViewModel.inputMode.value.value)
+                            uiViewModel.runButtonCenters[distroId]?.let { (cx, cy) ->
+                                putExtra("bubble_cx", cx)
+                                putExtra("bubble_cy", cy)
+                            }
                         })
+                        // No system window slide: the launch bubble owns the transition.
+                        if (Build.VERSION.SDK_INT >= 34) {
+                            // OVERRIDE_TRANSIT_OPEN=0, OVERRIDE_TRANSIT_CLOSE=1 (Activity API 34 literals;
+                            // the named constants are not in this compileSdk).
+                            overrideActivityTransition(0, 0, 0)
+                            overrideActivityTransition(1, 0, 0)
+                        }
                     } else {
                         Log.i("WinlandDiag", "Display transport: Smithay (legacy)")
                         startActivity(Intent(this@MainActivity, DisplayActivity::class.java).apply {

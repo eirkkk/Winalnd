@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedVisibility
@@ -44,8 +45,12 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -222,6 +227,7 @@ fun WinlandDashboardScreen(
     val launchingDistroName = launchingDistroId?.let { id ->
         distros.firstOrNull { it.id == id }?.name
     }
+    val launchingCenter = launchingDistroId?.let { viewModel.runButtonCenters[it] }
     LaunchedEffect(distros) {
         viewModel.ensureDistroStates(distros.map { it.id })
     }
@@ -538,7 +544,7 @@ fun WinlandDashboardScreen(
             }
         }
     }
-    LaunchBubbleOverlay(visible = launchingDistroName != null, distroName = launchingDistroName.orEmpty(), distroId = launchingDistroId.orEmpty())
+    LaunchBubbleOverlay(visible = launchingDistroName != null, distroName = launchingDistroName.orEmpty(), distroId = launchingDistroId.orEmpty(), centerXpx = launchingCenter?.first, centerYpx = launchingCenter?.second)
     }
 }
 
@@ -621,9 +627,10 @@ private fun LogPanel(
                 Box(
                     Modifier
                         .size(36.dp)
+                        .shadow(0.dp, RoundedCornerShape(10.dp))
                         .clip(RoundedCornerShape(10.dp))
                         .background(
-                            if (logsPaused) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            if (logsPaused) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.18f)
                             else Color.Transparent
                         )
                         .clickable { onToggleLogsPaused() },
@@ -644,46 +651,57 @@ private fun LogPanel(
                 animationSpec = tween(300),
                 label = "searchRot"
             )
-            OutlinedTextField(
-                value = logSearchQuery,
-                onValueChange = onSearchChange,
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .onFocusChanged { searchFocused = it.isFocused },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                    focusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unfocusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant
-                ),
-                textStyle = LocalTextStyle.current.copy(fontSize = 12.sp),
-                placeholder = {
-                    Text(
-                        "Filter logs...",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                    .border(
+                        1.dp,
+                        if (searchFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                        RoundedCornerShape(12.dp)
                     )
-                },
-                trailingIcon = {
-                    Icon(
-                        Icons.Default.Search,
-                        "Search logs",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.graphicsLayer {
-                            rotationZ = searchRot
-                            val s = if (searchFocused) 1.08f else 1f
-                            scaleX = s
-                            scaleY = s
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicTextField(
+                    value = logSearchQuery,
+                    onValueChange = onSearchChange,
+                    modifier = Modifier
+                        .weight(1f)
+                        .onFocusChanged { searchFocused = it.isFocused },
+                    singleLine = true,
+                    textStyle = LocalTextStyle.current.copy(
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 12.sp
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    decorationBox = { inner ->
+                        Box {
+                            if (logSearchQuery.isEmpty()) {
+                                Text(
+                                    "Filter logs...",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            inner()
                         }
-                    )
-                }
-            )
+                    }
+                )
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    Icons.Default.Search,
+                    "Search logs",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp).graphicsLayer {
+                        rotationZ = searchRot
+                        val s = if (searchFocused) 1.08f else 1f
+                        scaleX = s
+                        scaleY = s
+                    }
+                )
+            }
 
             val listState = rememberLazyListState()
             Box(
@@ -1651,7 +1669,15 @@ private fun DistroCard(
                         )
 
                         Button(
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .onGloballyPositioned { coords ->
+                                    val topLeft = coords.positionInWindow()
+                                    viewModel.runButtonCenters[distro.id] = Pair(
+                                        topLeft.x + coords.size.width / 2f,
+                                        topLeft.y + coords.size.height / 2f
+                                    )
+                                },
                             shape = CircleShape,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             onClick = {
@@ -1778,7 +1804,7 @@ private fun formatDownloadDetail(fraction: Float, bytesRead: Long, totalBytes: L
 @Composable
 private fun WinlandSnackbar(message: String, isError: Boolean) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         // Fixed dark pill in both themes, matching the reference notification.
         color = Color(0xFF21252E),
         contentColor = Color.White,
@@ -1786,12 +1812,12 @@ private fun WinlandSnackbar(message: String, isError: Boolean) {
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(26.dp)
                     .clip(CircleShape)
                     .background(if (isError) MaterialTheme.colorScheme.error else Color(0xFF15803D)),
                 contentAlignment = Alignment.Center
@@ -1800,13 +1826,13 @@ private fun WinlandSnackbar(message: String, isError: Boolean) {
                     imageVector = if (isError) Icons.Default.Close else Icons.Default.Check,
                     contentDescription = null,
                     tint = Color.White,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(15.dp)
                 )
             }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(10.dp))
             Text(
                 text = message,
-                style = MaterialTheme.typography.bodyMedium,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier.weight(1f)
             )
@@ -1822,7 +1848,7 @@ private fun WinlandSnackbar(message: String, isError: Boolean) {
  * with expanding rings and a travelling loading bar.
  */
 @Composable
-private fun LaunchBubbleOverlay(visible: Boolean, distroName: String, distroId: String) {
+private fun LaunchBubbleOverlay(visible: Boolean, distroName: String, distroId: String, centerXpx: Float? = null, centerYpx: Float? = null) {
     val isKali = distroId.contains("kali", ignoreCase = true)
     val brand = if (isKali) Color(0xFF8FB4D9) else Color(0xFFE95420)
     val logoRes = if (isKali) R.drawable.ic_distro_kali else R.drawable.ic_distro_ubuntu
@@ -1879,16 +1905,24 @@ private fun LaunchBubbleOverlay(visible: Boolean, distroName: String, distroId: 
             animationSpec = infiniteRepeatable(tween(850, easing = FastOutSlowInEasing), RepeatMode.Reverse),
             label = "bubbleLoadingDot"
         )
+        val density = LocalDensity.current
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val bubbleSize = maxOf(maxWidth, maxHeight) * 1.45f * progress.value
+            val bubbleOffset = if (centerXpx != null && centerYpx != null) {
+                with(density) { centerXpx.toDp() } - maxWidth / 2 to with(density) { centerYpx.toDp() } - maxHeight / 2
+            } else {
+                0.dp to 0.dp
+            }
             // Full-screen black underlay fading in as the bubble expands:
             // the corners are guaranteed covered once expansion ends.
             val blackAlpha = (progress.value * 1.5f - 0.35f).coerceIn(0f, 1f)
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = blackAlpha)))
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                // The expanding black bubble.
+                // The expanding black bubble, centred on the pressed Run
+                // button when known (exact mirror of the desktop exit shrink).
                 Box(
                     Modifier
+                        .offset(x = bubbleOffset.first, y = bubbleOffset.second)
                         .size(bubbleSize)
                         .clip(CircleShape)
                         .background(Color.Black)

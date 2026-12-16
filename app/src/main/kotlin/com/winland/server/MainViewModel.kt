@@ -280,6 +280,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _showDebugOverlay.value = !_showDebugOverlay.value
     }
 
+    /** Run-button centres in window pixels, recorded on layout by the
+     * dashboard so the launch bubble and the exit shrink can target the
+     * exact button of the pressed distro card. */
+    val runButtonCenters = mutableMapOf<String, Pair<Float, Float>>()
+
     fun ensureDistroStates(ids: List<String>) {
         val current = _distroUiStates.value.toMutableMap()
         var changed = false

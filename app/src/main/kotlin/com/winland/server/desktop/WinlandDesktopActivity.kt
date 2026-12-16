@@ -3,6 +3,10 @@ package com.winland.server.desktop
 import android.content.Intent
 import android.graphics.PixelFormat
 import android.os.Bundle
+import android.os.Build
+import android.animation.ValueAnimator
+import android.graphics.drawable.ColorDrawable
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.WindowManager
 import android.view.MotionEvent
 import android.view.InputDevice
@@ -12,6 +16,33 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.google.androidgamesdk.GameActivity
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.material3.Icon
+import com.winland.server.R
+import kotlin.math.sqrt
 import androidx.activity.OnBackPressedCallback
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +87,9 @@ open class WinlandDesktopActivity : GameActivity() {
         val mode = intent?.getIntExtra("input_mode", 0)?.takeIf { it != 0 }
             ?: getSharedPreferences("winland_prefs", MODE_PRIVATE).getInt("input_mode_mask", 1)
         trackpadActive = mode != 1
+        exitCxPx = intent?.getFloatExtra("bubble_cx", -1f) ?: -1f
+        exitCyPx = intent?.getFloatExtra("bubble_cy", -1f) ?: -1f
+        exitDistroId = intent?.getStringExtra("distro_id") ?: "ubuntu"
         super.onCreate(savedInstanceState)
         // Push Android clipboard changes to the guest (native clipboard.rs).
         WinlandClipboardWatch.attach(this)
@@ -64,12 +98,12 @@ open class WinlandDesktopActivity : GameActivity() {
         // Back hides the keyboard first; a second Back leaves the desktop.
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (imeVisible.value) hideIme() else goToDashboard()
+                if (imeVisible.value) hideIme() else startExitShrink()
             }
         })
         // Winland's original Compose control bar lives INSIDE WinlandDesktopActivity so
         // no second window/ghost layer is created during gesture navigation.
-        window.decorView.post { installInActivityOverlay() }
+        window.decorView.post { installInActivityOverlay(); installExitOverlay() }
     }
 
     // The native capture helper asks the Activity for RECORD_AUDIO/CAMERA the
@@ -89,8 +123,23 @@ open class WinlandDesktopActivity : GameActivity() {
         WinlandCapturePermissions.onResult(this, requestCode, grantResults)
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // Reused via REORDER_TO_FRONT on later Runs: refresh the exit
+        // bubble target instead of keeping the first launch's values.
+        setIntent(intent)
+        intent.getFloatExtra("bubble_cx", -1f).takeIf { it >= 0f }?.let { exitCxPx = it }
+        intent.getFloatExtra("bubble_cy", -1f).takeIf { it >= 0f }?.let { exitCyPx = it }
+        intent.getStringExtra("distro_id")?.let { exitDistroId = it }
+    }
+
     override fun onResume() {
         super.onResume()
+        exitShrinkActive.value = false
+        exitScale.value = 1f
+        window.decorView.scaleX = 1f
+        window.decorView.scaleY = 1f
+        window.setBackgroundDrawable(null)
         WinlandBatteryBridge.refresh(this)
         // Already-granted mic/camera must reach the native side every resume;
         // this is also where the rotation used for camera frames is reported.
@@ -118,6 +167,11 @@ open class WinlandDesktopActivity : GameActivity() {
     }
 
     private val imeVisible = mutableStateOf(false)
+    private val exitShrinkActive = mutableStateOf(false)
+    private val exitScale = mutableStateOf(1f)
+    private var exitCxPx = -1f
+    private var exitCyPx = -1f
+    private var exitDistroId = "ubuntu"
     private var overlayView: android.view.View? = null
     private var pointerX = 540f
     private var pointerY = 1200f
@@ -322,8 +376,78 @@ open class WinlandDesktopActivity : GameActivity() {
         WinlandSoftKeyboardBridge.hide(this)
     }
 
+    /**
+     * Reverse of the dashboard launch bubble: the desktop shrinks as a
+     * circle into the pressed Run button (coordinates passed via extras),
+     * then the dashboard returns. The guest session keeps running.
+     */
+    private fun startExitShrink() {
+        if (exitShrinkActive.value) return
+        if (exitCxPx < 0f || exitCyPx < 0f) {
+            val dm = resources.displayMetrics
+            exitCxPx = dm.widthPixels / 2f
+            exitCyPx = dm.heightPixels * 0.85f
+        }
+        exitShrinkActive.value = true
+        exitScale.value = 1f
+        // Transparent window background: as the whole desktop window shrinks
+        // toward the Run button, the dashboard beneath shows around it.
+        window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+        val decor = window.decorView
+        decor.background = null
+        decor.pivotX = exitCxPx
+        decor.pivotY = exitCyPx
+        ValueAnimator.ofFloat(1f, 0.07f).apply {
+            duration = 480
+            interpolator = AccelerateDecelerateInterpolator()
+            addUpdateListener { anim ->
+                val s = anim.animatedValue as Float
+                decor.scaleX = s
+                decor.scaleY = s
+                exitScale.value = s
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    goToDashboard()
+                }
+            })
+            start()
+        }
+    }
+
+    private fun installExitOverlay() {
+        val overlay = ComposeView(this).apply {
+            elevation = 20_000f
+            setContent {
+                WinlandServerTheme {
+                    if (exitShrinkActive.value) {
+                        ExitShrinkOverlay(
+                            cxPx = exitCxPx,
+                            cyPx = exitCyPx,
+                            distroId = exitDistroId,
+                            scale = exitScale.value
+                        )
+                    }
+                }
+            }
+        }
+        val params = android.widget.FrameLayout.LayoutParams(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        addContentView(overlay, params)
+        overlay.bringToFront()
+    }
+
     /** Go back to the dashboard without ending the guest session. */
     private fun goToDashboard() {
+        // No system window slide: the shrink animation already landed on
+        // the Run button; the dashboard simply takes over there.
+        if (Build.VERSION.SDK_INT >= 34) {
+            // OVERRIDE_TRANSIT_OPEN=0, OVERRIDE_TRANSIT_CLOSE=1 (Activity API 34 literals).
+            overrideActivityTransition(0, 0, 0)
+            overrideActivityTransition(1, 0, 0)
+        }
         startActivity(
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
         )
@@ -571,5 +695,63 @@ open class WinlandDesktopActivity : GameActivity() {
         @JvmStatic external fun nativeCapturedButton(code: Int, pressed: Boolean)
         @JvmStatic external fun nativeCapturedWheel(horizontal: Float, vertical: Float)
         @JvmStatic external fun nativeAudioOutputChanged()
+    }
+}
+
+/**
+ * Exit companion to the window shrink: the activity's decorView scales
+ * toward the Run button (driven by [scale], shared with the window
+ * animator), so the black layer and the desktop shrink together and
+ * the dashboard shows around them. This overlay punches a shrinking
+ * transparent circle at the button point and fades the distro logo in
+ * there as the circle closes.
+ */
+@Composable
+private fun ExitShrinkOverlay(
+    cxPx: Float,
+    cyPx: Float,
+    distroId: String,
+    scale: Float
+) {
+    val isKali = distroId.contains("kali", ignoreCase = true)
+    val brand = if (isKali) Color(0xFF8FB4D9) else Color(0xFFE95420)
+    val logoRes = if (isKali) R.drawable.ic_distro_kali else R.drawable.ic_distro_ubuntu
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val maxRadiusDp = (sqrt(maxWidth.value * maxWidth.value + maxHeight.value * maxHeight.value) / 2f * 1.1f).dp
+        val radiusDp = maxRadiusDp * scale.coerceAtLeast(0.03f)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawRect(Color.Black)
+            drawCircle(
+                color = Color.Transparent,
+                radius = with(density) { radiusDp.toPx() },
+                center = Offset(cxPx, cyPx),
+                blendMode = BlendMode.Clear
+            )
+        }
+        val logoAlpha = ((0.9f - scale) / 0.9f).coerceIn(0f, 1f)
+        if (logoAlpha > 0f) {
+            val logoDp = minOf(44.dp, radiusDp * 0.9f)
+            val logoPx = with(density) { logoDp.toPx() }
+            Box(
+                Modifier
+                    .offset {
+                        IntOffset(
+                            (cxPx - logoPx / 2f).toInt(),
+                            (cyPx - logoPx / 2f).toInt()
+                        )
+                    }
+                    .size(logoDp)
+                    .alpha(logoAlpha),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    painter = painterResource(logoRes),
+                    contentDescription = null,
+                    tint = brand,
+                    modifier = Modifier.size(logoDp * 0.62f)
+                )
+            }
+        }
     }
 }

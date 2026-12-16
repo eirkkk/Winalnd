@@ -2027,11 +2027,14 @@ private fun TerminalNavGlyph(
             style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
         if (cursorAlpha > 0.5f) {
+            // Fixed emerald in every state: inheriting the (muted) unselected
+            // tab color made the blinking underscore effectively invisible
+            // until the Terminal tab was selected.
             drawLine(
-                color = color,
+                color = Color(0xFF10B981),
                 start = Offset(ux(12f), ux(15f)),
-                end = Offset(ux(17f), ux(15f)),
-                strokeWidth = 2.3.dp.toPx(),
+                end = Offset(ux(18f), ux(15f)),
+                strokeWidth = 2.6.dp.toPx(),
                 cap = StrokeCap.Round
             )
         }
@@ -2086,11 +2089,11 @@ private fun ModernNavigationBar(selectedTab: DashboardTab, onTabSelected: (Dashb
                     targetValue = 0f,
                     animationSpec = infiniteRepeatable(
                         keyframes {
-                            durationMillis = 1000
+                            durationMillis = 800
                             1f at 0
-                            1f at 490
-                            0f at 500
-                            0f at 1000
+                            1f at 390
+                            0f at 400
+                            0f at 800
                         },
                         RepeatMode.Restart
                     ),

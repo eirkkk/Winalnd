@@ -1,7 +1,7 @@
 //! Upstream release feeds Portal updates itself and its dependencies from.
 //!
-//! * The app: the newest stable release of Retrorerr/Portal on GitHub, whose
-//!   fixed-name `Portal.apk` asset is the signed release build.
+//! * The app: the newest stable release of this repository on GitHub, whose
+//!   fixed-name `Winland.apk` asset is the signed release build.
 //! * The Mesa KGSL layer: the newest `mesa-*` release of Retrorerr/Portal,
 //!   lfdevs' mesa-for-android-container rebuilt with Portal's patches
 //!   (`patches/mesa/`; the GL driver KWin and every app render with).
@@ -18,13 +18,13 @@
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
-/// Newest non-draft, non-prerelease Portal release.
-pub const APP_RELEASE_API: &str = "https://api.github.com/repos/Retrorerr/Portal/releases/latest";
+/// Newest non-draft, non-prerelease Winland release.
+pub const APP_RELEASE_API: &str = "https://api.github.com/repos/eirkkk/Winalnd/releases/latest";
 /// Every release asset of the app must come from here.
-pub const APP_DOWNLOAD_PREFIX: &str = "https://github.com/Retrorerr/Portal/releases/download/";
+pub const APP_DOWNLOAD_PREFIX: &str = "https://github.com/eirkkk/Winalnd/releases/download/";
 /// The release build under a name that never changes (CI uploads it with
 /// every release; the README's download button relies on it too).
-pub const APP_ASSET: &str = "Portal.apk";
+pub const APP_ASSET: &str = "Winland.apk";
 
 /// Recent Portal releases; the Mesa layer builds (published with
 /// `--latest=false`, so the app feed never sees them) sit among the app's.

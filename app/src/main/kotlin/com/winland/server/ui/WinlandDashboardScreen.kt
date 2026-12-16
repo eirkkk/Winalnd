@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -134,6 +135,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.core.content.FileProvider
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -153,6 +155,9 @@ import com.winland.server.MainViewModel
 import com.winland.server.R
 import com.winland.server.StorageAccess
 import java.util.UUID
+import java.io.File
+import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
 import java.net.HttpURLConnection
 import java.net.URL
 import org.json.JSONObject
@@ -1228,14 +1233,148 @@ private fun SettingsPanel(
                 var checkingUpdate by remember { mutableStateOf(false) }
                 var updateAvailableVersion by remember { mutableStateOf<String?>(null) }
                 var updateDownloadUrl by remember { mutableStateOf<String?>(null) }
+                var updateSha256 by remember { mutableStateOf<String?>(null) }
+                var updateSumsUrl by remember { mutableStateOf<String?>(null) }
+                var downloadedApkPath by remember { mutableStateOf<String?>(null) }
+                var downloadProgress by remember { mutableStateOf<Float?>(null) }
+                var downloadJob by remember { mutableStateOf<Job?>(null) }
                 var showUpdateDialog by remember { mutableStateOf(false) }
 
-                fun openExternalUrl(url: String) {
-                    runCatching {
-                        appContext.startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                fun launchInstall(apkFile: File) {
+                    val uri = FileProvider.getUriForFile(
+                        appContext, "${appContext.packageName}.fileprovider", apkFile
+                    )
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    runCatching { appContext.startActivity(intent) }
+                        .onFailure { viewModel.showMessage("Could not open the installer", true) }
+                }
+
+                fun installDownloadedApk() {
+                    val path = downloadedApkPath ?: return
+                    val file = File(path)
+                    if (!file.isFile) {
+                        downloadedApkPath = null
+                        return
+                    }
+                    if (!appContext.packageManager.canRequestPackageInstalls()) {
+                        viewModel.showMessage(
+                            "Allow installs from Winland in system settings, then tap Install again", false
                         )
-                    }.onFailure { viewModel.showMessage("No browser found to open the link", true) }
+                        runCatching {
+                            appContext.startActivity(
+                                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${appContext.packageName}"))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                        return
+                    }
+                    launchInstall(file)
+                }
+
+                fun startInAppDownload() {
+                    val url = updateDownloadUrl ?: run {
+                        viewModel.showMessage("Download link unavailable", true)
+                        return
+                    }
+                    if (downloadJob?.isActive == true) return
+                    val version = updateAvailableVersion ?: currentAppVersion
+                    downloadProgress = 0f
+                    downloadJob = updateScope.launch {
+                        var outFile: File? = null
+                        try {
+                            val file = withContext(Dispatchers.IO) {
+                                val dir = File(appContext.cacheDir, "updates").apply { mkdirs() }
+                                val out = File(dir, "Winland-$version.apk")
+                                outFile = out
+                                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                                    connectTimeout = 30000
+                                    readTimeout = 60000
+                                    setRequestProperty("User-Agent", "Winland-Android")
+                                }
+                                try {
+                                    val code = conn.responseCode
+                                    if (code !in 200..299) error("HTTP $code")
+                                    val total = conn.contentLengthLong
+                                    conn.inputStream.use { input ->
+                                        out.outputStream().use { output ->
+                                            val buf = ByteArray(16384)
+                                            var readTotal = 0L
+                                            while (true) {
+                                                val n = input.read(buf)
+                                                if (n < 0) break
+                                                output.write(buf, 0, n)
+                                                readTotal += n
+                                                if (total > 0) {
+                                                    val frac = readTotal.toFloat() / total.toFloat()
+                                                    if (downloadProgress == null || frac - (downloadProgress ?: 0f) >= 0.01f) {
+                                                        downloadProgress = frac
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    conn.disconnect()
+                                }
+                                out
+                            }
+                            downloadProgress = 1f
+                            // Verify SHA-256: asset digest first, else the release SHA256SUMS.
+                            val expected = updateSha256 ?: updateSumsUrl?.let { sumsUrl ->
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val c = (URL(sumsUrl).openConnection() as HttpURLConnection).apply {
+                                            connectTimeout = 15000
+                                            readTimeout = 15000
+                                            setRequestProperty("User-Agent", "Winland-Android")
+                                        }
+                                        try {
+                                            val text = c.inputStream.bufferedReader().use { it.readText() }
+                                            text.lineSequence()
+                                                .firstOrNull { it.isNotBlank() && it.trim().endsWith("Winland.apk") }
+                                                ?.split(Regex("\\s+"))?.firstOrNull()
+                                        } finally {
+                                            c.disconnect()
+                                        }
+                                    }.getOrNull()
+                                }
+                            }
+                            val actual = withContext(Dispatchers.IO) {
+                                val md = MessageDigest.getInstance("SHA-256")
+                                file.inputStream().use { input ->
+                                    val buf = ByteArray(16384)
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        md.update(buf, 0, n)
+                                    }
+                                }
+                                md.digest().joinToString("") { "%02x".format(it) }
+                            }
+                            if (expected != null && !expected.equals(actual, ignoreCase = true)) {
+                                file.delete()
+                                downloadProgress = null
+                                showUpdateDialog = false
+                                viewModel.showMessage("Downloaded file failed verification (SHA-256 mismatch)", true)
+                                return@launch
+                            }
+                            downloadedApkPath = file.absolutePath
+                            downloadProgress = null
+                            viewModel.showMessage("Update downloaded — tap Install to finish", false)
+                        } catch (e: CancellationException) {
+                            outFile?.delete()
+                            downloadProgress = null
+                            throw e
+                        } catch (e: Exception) {
+                            outFile?.delete()
+                            downloadProgress = null
+                            showUpdateDialog = false
+                            viewModel.showMessage("Download failed: ${e.message ?: "network error"}", true)
+                        }
+                    }
                 }
 
                 fun checkForUpdates() {
@@ -1258,25 +1397,33 @@ private fun SettingsPanel(
                                     val json = JSONObject(body)
                                     val tag = json.optString("tag_name").trim().removePrefix("v")
                                     var apkUrl = ""
+                                    var apkDigest = ""
+                                    var sumsUrl = ""
                                     val assets = json.optJSONArray("assets")
                                     if (assets != null) {
                                         for (i in 0 until assets.length()) {
                                             val asset = assets.getJSONObject(i)
-                                            if (asset.optString("name") == "Winland.apk") {
-                                                apkUrl = asset.optString("browser_download_url")
-                                                break
+                                            when (asset.optString("name")) {
+                                                "Winland.apk" -> {
+                                                    apkUrl = asset.optString("browser_download_url")
+                                                    apkDigest = asset.optString("digest")
+                                                }
+                                                "SHA256SUMS" -> sumsUrl = asset.optString("browser_download_url")
                                             }
                                         }
                                     }
-                                    tag to apkUrl
+                                    listOf(tag, apkUrl, apkDigest, sumsUrl)
                                 } finally {
                                     conn.disconnect()
                                 }
                             }
-                            val (latestVersion, apkUrl) = fetched
+                            val latestVersion = fetched[0]
+                            val apkUrl = fetched[1]
                             if (latestVersion.isNotEmpty() && isVersionNewer(latestVersion, currentAppVersion)) {
                                 updateAvailableVersion = latestVersion
                                 updateDownloadUrl = apkUrl.ifEmpty { null }
+                                updateSha256 = fetched[2].removePrefix("sha256:").lowercase().ifEmpty { null }
+                                updateSumsUrl = fetched[3].ifEmpty { null }
                                 showUpdateDialog = true
                             } else {
                                 viewModel.showMessage("Winland is up to date (v$currentAppVersion)", false)
@@ -1299,8 +1446,11 @@ private fun SettingsPanel(
 
                 GlassSurface(
                     onClick = {
-                        val url = updateDownloadUrl
-                        if (url != null) openExternalUrl(url) else checkForUpdates()
+                        if (downloadedApkPath != null || updateDownloadUrl != null) {
+                            showUpdateDialog = true
+                        } else {
+                            checkForUpdates()
+                        }
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -1334,6 +1484,8 @@ private fun SettingsPanel(
                             Text(
                                 text = when {
                                     checkingUpdate -> "Checking GitHub releases…"
+                                    downloadProgress != null -> "Downloading… ${((downloadProgress ?: 0f) * 100).toInt()}%"
+                                    downloadedApkPath != null -> "Update downloaded — tap to install"
                                     updateAvailableVersion != null -> "Version $updateAvailableVersion available — tap to download"
                                     else -> "Installed version $currentAppVersion"
                                 },
@@ -1341,10 +1493,10 @@ private fun SettingsPanel(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        if (updateDownloadUrl != null) {
+                        if (downloadedApkPath != null || updateDownloadUrl != null) {
                             Spacer(Modifier.width(8.dp))
                             Icon(
-                                Icons.Default.OpenInNew,
+                                if (downloadedApkPath != null) Icons.Default.Check else Icons.Default.Download,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(18.dp)
@@ -1354,21 +1506,54 @@ private fun SettingsPanel(
                 }
 
                 if (showUpdateDialog && updateAvailableVersion != null) {
+                    val inProgress = downloadProgress != null
                     AlertDialog(
-                        onDismissRequest = { showUpdateDialog = false },
+                        onDismissRequest = { if (!inProgress) showUpdateDialog = false },
                         icon = { Icon(Icons.Default.Update, contentDescription = null) },
-                        title = { Text("Update available") },
-                        text = { Text("Winland $updateAvailableVersion is ready to download from the project's GitHub releases.") },
+                        title = { Text(if (downloadedApkPath != null) "Update downloaded" else "Update available") },
+                        text = {
+                            Column {
+                                Text(
+                                    if (downloadedApkPath != null)
+                                        "Winland $updateAvailableVersion is downloaded. Install it now?"
+                                    else
+                                        "Winland $updateAvailableVersion is ready to download."
+                                )
+                                if (inProgress) {
+                                    Spacer(Modifier.height(14.dp))
+                                    LinearProgressIndicator(
+                                        progress = { downloadProgress ?: 0f },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        "Downloading… ${((downloadProgress ?: 0f) * 100).toInt()}%",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        },
                         confirmButton = {
-                            Button(onClick = {
-                                showUpdateDialog = false
-                                val url = updateDownloadUrl
-                                if (url != null) openExternalUrl(url)
-                                else viewModel.showMessage("Download link unavailable", true)
-                            }) { Text("Download") }
+                            if (inProgress) {
+                                TextButton(onClick = {
+                                    downloadJob?.cancel()
+                                    downloadProgress = null
+                                    showUpdateDialog = false
+                                }) { Text("Cancel") }
+                            } else if (downloadedApkPath != null) {
+                                Button(onClick = {
+                                    showUpdateDialog = false
+                                    installDownloadedApk()
+                                }) { Text("Install") }
+                            } else {
+                                Button(onClick = { startInAppDownload() }) { Text("Download") }
+                            }
                         },
                         dismissButton = {
-                            TextButton(onClick = { showUpdateDialog = false }) { Text("Later") }
+                            if (!inProgress) {
+                                TextButton(onClick = { showUpdateDialog = false }) { Text("Later") }
+                            }
                         }
                     )
                 }

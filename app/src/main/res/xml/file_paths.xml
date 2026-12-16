@@ -5,4 +5,5 @@
 <paths>
     <cache-path name="screenshots" path="screenshots/" />
     <cache-path name="clipboard_staging" path="clipboard_staging/" />
+    <cache-path name="updates" path="updates/" />
 </paths>

@@ -1240,6 +1240,28 @@ private fun SettingsPanel(
                 var downloadJob by remember { mutableStateOf<Job?>(null) }
                 var showUpdateDialog by remember { mutableStateOf(false) }
 
+                suspend fun expectedSha256(): String? {
+                    updateSha256?.let { return it }
+                    val sumsUrl = updateSumsUrl ?: return null
+                    return withContext(Dispatchers.IO) {
+                        runCatching {
+                            val c = (URL(sumsUrl).openConnection() as HttpURLConnection).apply {
+                                connectTimeout = 15000
+                                readTimeout = 15000
+                                setRequestProperty("User-Agent", "Winland-Android")
+                            }
+                            try {
+                                val text = c.inputStream.bufferedReader().use { it.readText() }
+                                text.lineSequence()
+                                    .firstOrNull { it.isNotBlank() && it.trim().endsWith("Winland.apk") }
+                                    ?.split(Regex("\\s+"))?.firstOrNull()
+                            } finally {
+                                c.disconnect()
+                            }
+                        }.getOrNull()
+                    }
+                }
+
                 fun launchInstall(apkFile: File) {
                     val uri = FileProvider.getUriForFile(
                         appContext, "${appContext.packageName}.fileprovider", apkFile
@@ -1271,7 +1293,33 @@ private fun SettingsPanel(
                         }
                         return
                     }
-                    launchInstall(file)
+                    updateScope.launch {
+                        val expected = expectedSha256()
+                        val verified = withContext(Dispatchers.IO) {
+                            if (expected == null) {
+                                true
+                            } else {
+                                val md = MessageDigest.getInstance("SHA-256")
+                                file.inputStream().use { input ->
+                                    val buf = ByteArray(16384)
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        md.update(buf, 0, n)
+                                    }
+                                }
+                                md.digest().joinToString("") { "%02x".format(it) }
+                                    .equals(expected, ignoreCase = true)
+                            }
+                        }
+                        if (verified) {
+                            launchInstall(file)
+                        } else {
+                            file.delete()
+                            downloadedApkPath = null
+                            viewModel.showMessage("Downloaded file failed verification (SHA-256 mismatch)", true)
+                        }
+                    }
                 }
 
                 fun startInAppDownload() {
@@ -1322,26 +1370,7 @@ private fun SettingsPanel(
                                 out
                             }
                             downloadProgress = 1f
-                            // Verify SHA-256: asset digest first, else the release SHA256SUMS.
-                            val expected = updateSha256 ?: updateSumsUrl?.let { sumsUrl ->
-                                withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        val c = (URL(sumsUrl).openConnection() as HttpURLConnection).apply {
-                                            connectTimeout = 15000
-                                            readTimeout = 15000
-                                            setRequestProperty("User-Agent", "Winland-Android")
-                                        }
-                                        try {
-                                            val text = c.inputStream.bufferedReader().use { it.readText() }
-                                            text.lineSequence()
-                                                .firstOrNull { it.isNotBlank() && it.trim().endsWith("Winland.apk") }
-                                                ?.split(Regex("\\s+"))?.firstOrNull()
-                                        } finally {
-                                            c.disconnect()
-                                        }
-                                    }.getOrNull()
-                                }
-                            }
+                            val expected = expectedSha256()
                             val actual = withContext(Dispatchers.IO) {
                                 val md = MessageDigest.getInstance("SHA-256")
                                 file.inputStream().use { input ->
@@ -1424,6 +1453,10 @@ private fun SettingsPanel(
                                 updateDownloadUrl = apkUrl.ifEmpty { null }
                                 updateSha256 = fetched[2].removePrefix("sha256:").lowercase().ifEmpty { null }
                                 updateSumsUrl = fetched[3].ifEmpty { null }
+                                val cached = File(appContext.cacheDir, "updates/Winland-$latestVersion.apk")
+                                if (cached.isFile && cached.length() > 0) {
+                                    downloadedApkPath = cached.absolutePath
+                                }
                                 showUpdateDialog = true
                             } else {
                                 viewModel.showMessage("Winland is up to date (v$currentAppVersion)", false)

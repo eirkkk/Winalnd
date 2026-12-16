@@ -99,6 +99,7 @@ class MainActivity : ComponentActivity() {
                             uiViewModel.runButtonCenters[distroId]?.let { (cx, cy) ->
                                 putExtra("bubble_cx", cx)
                                 putExtra("bubble_cy", cy)
+                                Log.i("WinlandDiag", "bubble extras distro=$distroId cx=$cx cy=$cy")
                             }
                         })
                         // No system window slide: the launch bubble owns the transition.

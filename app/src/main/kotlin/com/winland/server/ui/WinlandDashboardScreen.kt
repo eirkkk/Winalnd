@@ -1,6 +1,8 @@
 package com.winland.server.ui
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -181,6 +183,20 @@ data class WinlandDashboardActions(
     val onShowMessage: (String, Boolean) -> Unit,
     val onRequestStorage: () -> Unit = {}
 )
+
+/**
+ * Latest dashboard snapshot, captured at Run press (before the launch
+ * bubble rises) and used as the backdrop revealed by the desktop exit
+ * shrink. Recycled on replacement.
+ */
+object DashboardSnapshotHolder {
+    @Volatile var bitmap: Bitmap? = null
+    fun set(b: Bitmap) {
+        val old = bitmap
+        bitmap = b
+        if (old != null && old !== b) old.recycle()
+    }
+}
 
 private enum class ConfirmAction { STOP, RESTART }
 
@@ -626,11 +642,11 @@ private fun LogPanel(
                 }
                 Box(
                     Modifier
-                        .size(36.dp)
-                        .shadow(0.dp, RoundedCornerShape(10.dp))
-                        .clip(RoundedCornerShape(10.dp))
+                        .size(30.dp)
+                        .shadow(0.dp, RoundedCornerShape(9.dp))
+                        .clip(RoundedCornerShape(9.dp))
                         .background(
-                            if (logsPaused) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.18f)
+                            if (logsPaused) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.12f)
                             else Color.Transparent
                         )
                         .clickable { onToggleLogsPaused() },
@@ -640,7 +656,7 @@ private fun LogPanel(
                         if (logsPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
                         if (logsPaused) "Resume logs" else "Pause logs",
                         tint = if (logsPaused) Color(0xFF60A5FA) else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
             }
@@ -651,6 +667,7 @@ private fun LogPanel(
                 animationSpec = tween(300),
                 label = "searchRot"
             )
+            Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1421,6 +1438,7 @@ private fun DistroCard(
     viewModel: MainViewModel,
     actions: WinlandDashboardActions
 ) {
+    val appContext = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val activeUiOperation by viewModel.activeUiOperation.collectAsState()
     val isSettingUp = activeUiOperation == MainViewModel.UiOperation.SETUP
@@ -1668,12 +1686,13 @@ private fun DistroCard(
                             label = "playNudgeX"
                         )
 
+                        var runBtnCenter by remember { mutableStateOf<Pair<Float, Float>?>(null) }
                         Button(
                             modifier = Modifier
                                 .weight(1f)
                                 .onGloballyPositioned { coords ->
                                     val topLeft = coords.positionInWindow()
-                                    viewModel.runButtonCenters[distro.id] = Pair(
+                                    runBtnCenter = Pair(
                                         topLeft.x + coords.size.width / 2f,
                                         topLeft.y + coords.size.height / 2f
                                     )
@@ -1697,6 +1716,24 @@ private fun DistroCard(
                                     actions.onShowMessage("Run is already in progress", false)
                                     return@Button
                                 }
+                                // Capture the dashboard exactly as it looks now
+                                // (before the bubble rises) for the exit reveal.
+                                (appContext as? android.app.Activity)?.let { act ->
+                                    runCatching {
+                                        val decor = act.window.decorView
+                                        if (decor.width > 0 && decor.height > 0) {
+                                            val bmp = Bitmap.createBitmap(
+                                                decor.width, decor.height, Bitmap.Config.ARGB_8888
+                                            )
+                                            decor.draw(Canvas(bmp))
+                                            DashboardSnapshotHolder.set(bmp)
+                                        }
+                                    }
+                                }
+                                // Pin the pre-launch centre now: starting the run
+                                // inserts the operation card and shifts the whole
+                                // dashboard down, which must not move the target.
+                                runBtnCenter?.let { viewModel.runButtonCenters[distro.id] = it }
                                 actions.onDistroRun(distro.id)
                             },
                             enabled = !operationLocked && !isRunLaunching && !isDownloading && !isSettingUp,

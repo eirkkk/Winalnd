@@ -3,10 +3,9 @@ package com.winland.server.desktop
 import android.content.Intent
 import android.graphics.PixelFormat
 import android.os.Bundle
+import android.util.Log
+import android.graphics.Bitmap
 import android.os.Build
-import android.animation.ValueAnimator
-import android.graphics.drawable.ColorDrawable
-import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.WindowManager
 import android.view.MotionEvent
 import android.view.InputDevice
@@ -17,6 +16,12 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.google.androidgamesdk.GameActivity
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import com.winland.server.ui.DashboardSnapshotHolder
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -136,10 +141,6 @@ open class WinlandDesktopActivity : GameActivity() {
     override fun onResume() {
         super.onResume()
         exitShrinkActive.value = false
-        exitScale.value = 1f
-        window.decorView.scaleX = 1f
-        window.decorView.scaleY = 1f
-        window.setBackgroundDrawable(null)
         WinlandBatteryBridge.refresh(this)
         // Already-granted mic/camera must reach the native side every resume;
         // this is also where the rotation used for camera frames is reported.
@@ -168,7 +169,9 @@ open class WinlandDesktopActivity : GameActivity() {
 
     private val imeVisible = mutableStateOf(false)
     private val exitShrinkActive = mutableStateOf(false)
-    private val exitScale = mutableStateOf(1f)
+    private var exitOverlayView: android.view.View? = null
+    private var exitOriginXPx = 0f
+    private var exitOriginYPx = 0f
     private var exitCxPx = -1f
     private var exitCyPx = -1f
     private var exitDistroId = "ubuntu"
@@ -388,31 +391,12 @@ open class WinlandDesktopActivity : GameActivity() {
             exitCxPx = dm.widthPixels / 2f
             exitCyPx = dm.heightPixels * 0.85f
         }
+        val loc = IntArray(2)
+        exitOverlayView?.getLocationOnScreen(loc)
+        exitOriginXPx = loc[0].toFloat()
+        exitOriginYPx = loc[1].toFloat()
+        Log.i("WinlandDiag", "exit shrink start cx=$exitCxPx cy=$exitCyPx origin=${loc[0]},${loc[1]}")
         exitShrinkActive.value = true
-        exitScale.value = 1f
-        // Transparent window background: as the whole desktop window shrinks
-        // toward the Run button, the dashboard beneath shows around it.
-        window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
-        val decor = window.decorView
-        decor.background = null
-        decor.pivotX = exitCxPx
-        decor.pivotY = exitCyPx
-        ValueAnimator.ofFloat(1f, 0.07f).apply {
-            duration = 480
-            interpolator = AccelerateDecelerateInterpolator()
-            addUpdateListener { anim ->
-                val s = anim.animatedValue as Float
-                decor.scaleX = s
-                decor.scaleY = s
-                exitScale.value = s
-            }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) {
-                    goToDashboard()
-                }
-            })
-            start()
-        }
     }
 
     private fun installExitOverlay() {
@@ -424,8 +408,11 @@ open class WinlandDesktopActivity : GameActivity() {
                         ExitShrinkOverlay(
                             cxPx = exitCxPx,
                             cyPx = exitCyPx,
+                            originXPx = exitOriginXPx,
+                            originYPx = exitOriginYPx,
                             distroId = exitDistroId,
-                            scale = exitScale.value
+                            snapshot = DashboardSnapshotHolder.bitmap,
+                            onFinished = { goToDashboard() }
                         )
                     }
                 }
@@ -437,6 +424,7 @@ open class WinlandDesktopActivity : GameActivity() {
         )
         addContentView(overlay, params)
         overlay.bringToFront()
+        exitOverlayView = overlay
     }
 
     /** Go back to the dashboard without ending the guest session. */
@@ -699,50 +687,81 @@ open class WinlandDesktopActivity : GameActivity() {
 }
 
 /**
- * Exit companion to the window shrink: the activity's decorView scales
- * toward the Run button (driven by [scale], shared with the window
- * animator), so the black layer and the desktop shrink together and
- * the dashboard shows around them. This overlay punches a shrinking
- * transparent circle at the button point and fades the distro logo in
- * there as the circle closes.
+ * Exit mirror of the dashboard launch bubble, in two smooth phases over
+ * the dashboard snapshot captured at Run press:
+ *  1. the desktop shows through a transparent circle that shrinks into
+ *     the pressed Run button over a black field;
+ *  2. the black field itself becomes a disk centred on the button and
+ *     shrinks into it, revealing the dashboard snapshot around it.
+ * The distro logo fades in at the button point during phase 2. At the
+ * end the real dashboard (identical to the snapshot) takes over with
+ * no transition, so the collapse lands exactly on the Run button.
  */
 @Composable
 private fun ExitShrinkOverlay(
     cxPx: Float,
     cyPx: Float,
+    originXPx: Float,
+    originYPx: Float,
     distroId: String,
-    scale: Float
+    snapshot: Bitmap?,
+    onFinished: () -> Unit
 ) {
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        progress.animateTo(1f, tween(600, easing = FastOutSlowInEasing))
+        onFinished()
+    }
+    val p = progress.value
     val isKali = distroId.contains("kali", ignoreCase = true)
     val brand = if (isKali) Color(0xFF8FB4D9) else Color(0xFFE95420)
     val logoRes = if (isKali) R.drawable.ic_distro_kali else R.drawable.ic_distro_ubuntu
     val density = LocalDensity.current
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val maxRadiusDp = (sqrt(maxWidth.value * maxWidth.value + maxHeight.value * maxHeight.value) / 2f * 1.1f).dp
-        val radiusDp = maxRadiusDp * scale.coerceAtLeast(0.03f)
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawRect(Color.Black)
-            drawCircle(
-                color = Color.Transparent,
-                radius = with(density) { radiusDp.toPx() },
-                center = Offset(cxPx, cyPx),
-                blendMode = BlendMode.Clear
+        if (snapshot != null) {
+            Image(
+                bitmap = snapshot.asImageBitmap(),
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.FillBounds
             )
         }
-        val logoAlpha = ((0.9f - scale) / 0.9f).coerceIn(0f, 1f)
-        if (logoAlpha > 0f) {
-            val logoDp = minOf(44.dp, radiusDp * 0.9f)
+        val center = Offset(cxPx - originXPx, cyPx - originYPx)
+        val maxRadiusDp = (sqrt(maxWidth.value * maxWidth.value + maxHeight.value * maxHeight.value) / 2f * 1.1f).dp
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val maxR = with(density) { maxRadiusDp.toPx() }
+            if (p < 0.5f) {
+                drawRect(Color.Black)
+                val holeR = maxR * (1f - (p / 0.5f).coerceIn(0f, 1f))
+                if (holeR > 1f) {
+                    drawCircle(
+                        color = Color.Transparent,
+                        radius = holeR,
+                        center = center,
+                        blendMode = BlendMode.Clear
+                    )
+                }
+            } else {
+                val q = ((p - 0.5f) / 0.5f).coerceIn(0f, 1f)
+                val diskR = maxR * (1f - q) + with(density) { 10.dp.toPx() } * q
+                drawCircle(Color.Black, diskR.coerceAtLeast(1f), center)
+            }
+        }
+        if (p > 0.5f) {
+            val q = ((p - 0.5f) / 0.5f).coerceIn(0f, 1f)
+            val diskRadiusDp = maxRadiusDp * (1f - q) + 10.dp * q
+            val logoDp = minOf(44.dp, diskRadiusDp * 0.85f)
             val logoPx = with(density) { logoDp.toPx() }
             Box(
                 Modifier
                     .offset {
                         IntOffset(
-                            (cxPx - logoPx / 2f).toInt(),
-                            (cyPx - logoPx / 2f).toInt()
+                            (cxPx - originXPx - logoPx / 2f).toInt(),
+                            (cyPx - originYPx - logoPx / 2f).toInt()
                         )
                     }
                     .size(logoDp)
-                    .alpha(logoAlpha),
+                    .alpha(q),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(

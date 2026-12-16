@@ -1,7 +1,7 @@
 //! Portal's own updates, from the newest stable release of
 //! Retrorerr/Portal on GitHub.
 //!
-//! The check reads the release feed and picks the fixed-name `Portal.apk`
+//! The check reads the release feed and picks the fixed-name `Winland.apk`
 //! (see `core::update_sources::app_update`). The APK is downloaded into the
 //! app's files, verified against the SHA-256 GitHub recorded at upload, and
 //! handed to Android's PackageInstaller by `AppUpdateInstaller.kt`, which
@@ -62,7 +62,7 @@ pub fn check(policy: &UpdatePolicy) -> anyhow::Result<Option<AppRelease>> {
 }
 
 pub fn apk_path(release: &AppRelease) -> PathBuf {
-    updates_dir().join(format!("Portal-{}.apk", release.version))
+    updates_dir().join(format!("Winland-{}.apk", release.version))
 }
 
 /// Whether the release's APK is already downloaded and verified.
@@ -90,7 +90,7 @@ fn discard_stale_locked(keep: Option<&AppRelease>) {
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.starts_with("Portal-") {
+        if !name.starts_with("Winland-") {
             continue;
         }
         let kept = keep.as_ref().is_some_and(|keep| {
@@ -113,7 +113,7 @@ pub fn discard_installed() {
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let version = name
-            .strip_prefix("Portal-")
+            .strip_prefix("Winland-")
             .and_then(|rest| rest.strip_suffix(".apk").or_else(|| rest.strip_suffix(".apk.part")))
             .and_then(parse_semver);
         if version.is_some_and(|version| Some(version) <= current) {

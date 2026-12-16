@@ -564,7 +564,7 @@ mod tests {
             .unwrap();
         assert_eq!(update.version, "2.5.0");
         assert_eq!(update.notes, "Fixes the thing.\nAnd another.");
-        assert!(update.download.url.ends_with("/Portal.apk"));
+        assert!(update.download.url.ends_with(&format!("/{APP_ASSET}")));
         assert_eq!(update.download.sha256.len(), 64);
 
         assert_eq!(app_update(&app_release("v2.4.1"), "2.4.1", APP_DOWNLOAD_PREFIX, &open()).unwrap(), None);
@@ -585,7 +585,7 @@ mod tests {
         assert!(app_update(&no_digest, "2.4.1", APP_DOWNLOAD_PREFIX, &open()).is_err());
 
         let mut elsewhere = app_release("v2.5.0");
-        elsewhere.assets[1].browser_download_url = "https://example.com/Portal.apk".to_owned();
+        elsewhere.assets[1].browser_download_url = "https://example.com/Winland.apk".to_owned();
         assert!(app_update(&elsewhere, "2.4.1", APP_DOWNLOAD_PREFIX, &open()).is_err());
 
         let mut missing = app_release("v2.5.0");

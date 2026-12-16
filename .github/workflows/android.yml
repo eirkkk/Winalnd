@@ -8,7 +8,9 @@
 # paths through environment variables (cargo config [env] does not
 # override variables already set in the environment).
 #
-# permissions: contents:read. No secrets, releases or pushes.
+# Tagged builds additionally publish a signed Winland.apk GitHub
+# Release (job-scoped contents:write; signing secrets only reach the
+# keystore/release steps, Portal build.yml pattern).
 
 name: Android Build
 
@@ -20,6 +22,8 @@ on:
   push:
     branches:
       - main
+    tags:
+      - "v*.*.*"
 
 permissions:
   contents: read
@@ -36,6 +40,8 @@ jobs:
     name: Build APK (debug)
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    permissions:
+      contents: write # Create GitHub Release (tag builds only)
     steps:
       - uses: actions/checkout@v5
 
@@ -87,3 +93,47 @@ jobs:
           path: "**/build/outputs/apk/debug/*.apk"
           archive: false
           if-no-files-found: error
+
+      # ---- Signed release (tags only) ----
+      - name: Setup signing keystore
+        if: github.ref_type == 'tag'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -eu
+          printf '%s\n' "$ANDROID_KEYSTORE_BASE64" | base64 -d > winland-release.keystore
+          keytool -list -v -keystore winland-release.keystore -storepass "$ANDROID_KEYSTORE_PASSWORD" | head -20
+
+      - name: Build release APK
+        if: github.ref_type == 'tag'
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/30.0.16248370
+          CC_aarch64_linux_android: ${{ env.ANDROID_SDK_ROOT }}/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang
+          CXX_aarch64_linux_android: ${{ env.ANDROID_SDK_ROOT }}/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang++
+          AR_aarch64_linux_android: ${{ env.ANDROID_SDK_ROOT }}/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: ${{ env.ANDROID_SDK_ROOT }}/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease -Pandroid.aapt2FromMavenOverride="$ANDROID_SDK_ROOT/build-tools/34.0.0/aapt2"
+
+      - name: Rename release APK
+        if: github.ref_type == 'tag'
+        run: |
+          set -eu
+          cp app/build/outputs/apk/release/app-release.apk Winland.apk
+          sha256sum Winland.apk > SHA256SUMS
+          ls -lh Winland.apk SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create GitHub Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v3
+        with:
+          token: ${{ github.token }}
+          name: Winland ${{ github.ref_name }}
+          tag_name: ${{ github.ref_name }}
+          files: |
+            Winland.apk
+            SHA256SUMS

@@ -928,21 +928,6 @@ pub fn anland_repair_handoff_active() -> bool {
     ANLAND_REPAIR_HANDOFF_ACTIVE.load(Ordering::Acquire)
 }
 
-fn setup_debian_runtime(options: &SetupOptions) -> StageOutput {
-    let artifact = crate::core::provisioning::RuntimeArtifact::production();
-    if artifact.is_bootable(production_fs_root()) {
-        return None;
-    }
-    let report = options.progress.clone();
-    let base = get_application_context().data_dir.clone();
-    Some(thread::spawn(move || {
-        artifact.provision_with_progress(&base, |snapshot| {
-            diagnostics::host_event("runtime-provisioning", &snapshot.message);
-            report(snapshot);
-        })
-    }))
-}
-
 fn installed_dpkg_packages(fs_root: &Path) -> anyhow::Result<HashSet<String>> {
     let status = fs::read_to_string(fs_root.join("var/lib/dpkg/status"))
         .context("Could not read Debian package status before optional app provisioning")?;
@@ -5361,7 +5346,6 @@ fn join_stage(
 
 fn stages() -> Vec<NamedSetupStage> {
     vec![
-        ("debian-runtime", Box::new(setup_debian_runtime)),
         ("renderer-mode", Box::new(setup_renderer_mode)),
         ("linux-sysdata", Box::new(simulate_linux_sysdata_stage)),
         ("machine-id", Box::new(setup_machine_id)),
@@ -5388,9 +5372,9 @@ fn run_all_stages(
 ) -> Result<(), SetupFailure> {
     let mut dns_follower = None;
     for (index, (name, stage)) in stages.into_iter().enumerate() {
-        // The first stage creates the root filesystem; nothing may write
-        // into it before that stage has committed it.
-        if index == 1 {
+        // Start following DNS before the first stage writes into the
+        // guest rootfs (extracted by the Android-side installer).
+        if index == 0 {
             dns_follower = Some(GuestDnsFollower::start());
         }
         let (start, end) = stage_span(name, options);
@@ -6617,7 +6601,7 @@ fn is_truly_fresh_runtime(root: &Path) -> bool {
     let stem = root
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "runtime-B".to_string());
+        .unwrap_or_else(|| "rootfs_ubuntu".to_string());
     [
         format!("{stem}.staging"),
         format!("{stem}.previous"),
@@ -6904,7 +6888,7 @@ mod tests {
             normalize_guest_text("#!/bin/bash\r\nready\r\n"),
             "#!/bin/bash\nready\n"
         );
-        assert_eq!(normalize_guest_text("line\rnext\n"), "line\next\n");
+        assert_eq!(normalize_guest_text("line\rnext\n"), "line\nnext\n");
     }
 
     #[test]

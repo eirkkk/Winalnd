@@ -102,30 +102,21 @@ impl RuntimeLayout {
         }
     }
 
-    pub fn slot_b(&self) -> RuntimeSlot {
+    /// The active runtime is the distro rootfs selected by the dashboard's
+    /// Run action (`rootfs_ubuntu` / `rootfs_kali`, re-read live from
+    /// `runtime-root` on every call) instead of a single hard-coded slot.
+    /// The persisted slot id label is kept unchanged for compatibility.
+    pub fn active_slot(&self) -> RuntimeSlot {
+        let resolved = crate::core::config::production_fs_root();
         RuntimeSlot {
             id: "slot-b".to_string(),
-            rootfs_path: self.base_dir.join("runtime-B"),
-            distro_name: "Debian 13 (Trixie) ARM64".to_string(),
-            is_active: false,
+            distro_name: match resolved.file_name().and_then(|name| name.to_str()) {
+                Some("rootfs_kali") => "Kali ARM64".to_string(),
+                _ => "Ubuntu 26.04 ARM64".to_string(),
+            },
+            rootfs_path: resolved.to_path_buf(),
+            is_active: true,
         }
-    }
-
-    /// Debian is the production runtime even on fresh app data or old Arch installs.
-    pub fn active_slot(&self) -> RuntimeSlot {
-        let mut slot = self.slot_b();
-        // The dashboard's Run action selects the distro rootfs by name
-        // (rootfs_ubuntu / rootfs_kali / runtime-B); the engine operates on
-        // that folder directly instead of a single hard-coded slot.
-        let resolved = crate::core::config::production_fs_root();
-        slot.rootfs_path = resolved.to_path_buf();
-        slot.distro_name = match resolved.file_name().and_then(|name| name.to_str()) {
-            Some("rootfs_ubuntu") => "Ubuntu 26.04 ARM64".to_string(),
-            Some("rootfs_kali") => "Kali ARM64".to_string(),
-            _ => slot.distro_name,
-        };
-        slot.is_active = true;
-        slot
     }
 
     pub fn set_active_slot(&self, slot_id: &str) -> std::io::Result<()> {
@@ -152,12 +143,12 @@ mod tests {
     }
 
     #[test]
-    fn runtime_layout_defaults_to_debian() {
+    fn runtime_layout_defaults_to_ubuntu() {
         let temp_dir = std::env::temp_dir().join(format!("portal-test-{}", std::process::id()));
         let layout = RuntimeLayout::new(&temp_dir);
         let active = layout.active_slot();
         assert_eq!(active.id, "slot-b");
-        assert_eq!(active.distro_name, "Debian 13 (Trixie) ARM64");
+        assert_eq!(active.distro_name, "Ubuntu 26.04 ARM64");
         assert!(active.is_active);
 
         let _ = std::fs::remove_dir_all(&temp_dir);

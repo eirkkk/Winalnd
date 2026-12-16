@@ -71,10 +71,7 @@ class MainActivity : ComponentActivity() {
                 // call, so the rebuilt session resolves the new distro
                 // while the old one is still tearing down.
                 runCatching {
-                    val rootDirName = when (distroId) {
-                        "debian" -> "runtime-B"
-                        else -> "rootfs_$distroId"
-                    }
+                    val rootDirName = "rootfs_$distroId"
                     val filesDir = File(getUnifiedFilesDir())
                     File(filesDir, "runtime-root").writeText(rootDirName)
                     File(filesDir, "active-distro").writeText(distroId)

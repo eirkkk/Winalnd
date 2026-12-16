@@ -19,24 +19,24 @@ pub const APP_FILES_ROOT: &str = "/data/data/com.winland.server/files";
 pub const APP_FILES_ROOT: &str = "/data/local/tmp";
 
 #[cfg(all(not(test), feature = "portal-debug"))]
-pub const PRODUCTION_FS_ROOT: &str = "/data/data/com.winland.server/files/runtime-B";
+pub const PRODUCTION_FS_ROOT: &str = "/data/data/com.winland.server/files/rootfs_ubuntu";
 #[cfg(all(not(test), not(feature = "portal-debug")))]
-pub const PRODUCTION_FS_ROOT: &str = "/data/data/com.winland.server/files/runtime-B";
+pub const PRODUCTION_FS_ROOT: &str = "/data/data/com.winland.server/files/rootfs_ubuntu";
 #[cfg(test)]
-pub const PRODUCTION_FS_ROOT: &str = "/data/local/tmp/runtime-B";
+pub const PRODUCTION_FS_ROOT: &str = "/data/local/tmp/rootfs_ubuntu";
 
 /// Production rootfs directory selected for the current desktop session.
 ///
 /// The dashboard's Run action writes the chosen distro's rootfs directory
-/// name (`rootfs_ubuntu`, `rootfs_kali`, or `runtime-B` for the Portal
-/// Debian image) to `<files>/runtime-root` before launching the desktop
+/// name (`rootfs_ubuntu` or `rootfs_kali`) to `<files>/runtime-root`
+/// before launching the desktop
 /// activity. This is re-read on every call (not cached once per process):
 /// a distro switch keeps the app process — and this engine — alive, and
 /// the rebuilt session must resolve the newly selected rootfs. The small
 /// selection file is read per call; resolved paths are cached behind a
 /// lock and older ones leaked (switches are rare, paths are tiny), which
 /// keeps the `&'static Path` return contract of the many call sites. A
-/// missing or malformed selection falls back to `runtime-B`.
+/// missing or malformed selection falls back to `rootfs_ubuntu`.
 pub fn production_fs_root() -> &'static Path {
     static CACHE: RwLock<Option<(String, &'static Path)>> = RwLock::new(None);
     let base = Path::new(APP_FILES_ROOT);
@@ -50,7 +50,7 @@ pub fn production_fs_root() -> &'static Path {
                 && name != "."
                 && name != ".."
         })
-        .unwrap_or_else(|| "runtime-B".to_string());
+        .unwrap_or_else(|| "rootfs_ubuntu".to_string());
     if let Ok(cache) = CACHE.read() {
         if let Some((cached_name, path)) = cache.as_ref() {
             if *cached_name == name {

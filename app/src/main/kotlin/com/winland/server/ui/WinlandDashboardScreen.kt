@@ -216,8 +216,9 @@ fun WinlandDashboardScreen(
         }
     }
     val distroUiStates by viewModel.distroUiStates.collectAsState()
-    val launchingDistroName = distroUiStates.entries.firstOrNull { it.value.isRunLaunching }?.let { entry ->
-        distros.firstOrNull { it.id == entry.key }?.name
+    val launchingDistroId = distroUiStates.entries.firstOrNull { it.value.isRunLaunching }?.key
+    val launchingDistroName = launchingDistroId?.let { id ->
+        distros.firstOrNull { it.id == id }?.name
     }
     LaunchedEffect(distros) {
         viewModel.ensureDistroStates(distros.map { it.id })
@@ -537,7 +538,7 @@ fun WinlandDashboardScreen(
             }
         }
     }
-    LaunchBubbleOverlay(visible = launchingDistroName != null, distroName = launchingDistroName.orEmpty())
+    LaunchBubbleOverlay(visible = launchingDistroName != null, distroName = launchingDistroName.orEmpty(), distroId = launchingDistroId.orEmpty())
     }
 }
 
@@ -607,7 +608,7 @@ private fun LogPanel(
                     Icon(
                         if (logsCopied) Icons.Default.Check else Icons.Default.ContentCopy,
                         "Copy logs",
-                        tint = if (logsCopied) Color(0xFF10B981) else Color.Unspecified
+                        tint = if (logsCopied) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurface
                     )
                 }
                 IconButton(
@@ -620,7 +621,7 @@ private fun LogPanel(
                     Icon(
                         if (logsPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
                         if (logsPaused) "Resume logs" else "Pause logs",
-                        tint = if (logsPaused) Color(0xFF60A5FA) else Color.Unspecified,
+                        tint = if (logsPaused) Color(0xFF60A5FA) else MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -639,12 +640,30 @@ private fun LogPanel(
                     .fillMaxWidth()
                     .onFocusChanged { searchFocused = it.isFocused },
                 singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    focusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unfocusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant
+                ),
                 textStyle = LocalTextStyle.current.copy(fontSize = 12.sp),
-                placeholder = { Text("Filter logs...", fontSize = 12.sp) },
+                placeholder = {
+                    Text(
+                        "Filter logs...",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
                 trailingIcon = {
                     Icon(
                         Icons.Default.Search,
                         "Search logs",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.graphicsLayer {
                             rotationZ = searchRot
                             val s = if (searchFocused) 1.08f else 1f
@@ -691,11 +710,12 @@ private fun LogPanel(
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                     modifier = Modifier.size(22.dp)
                                 )
-                                Spacer(Modifier.width(3.dp))
+                                Spacer(Modifier.width(4.dp))
                                 Box(
                                     Modifier
-                                        .size(width = 10.dp, height = 2.dp)
-                                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                                        .size(width = 12.dp, height = 3.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(MaterialTheme.colorScheme.onSurfaceVariant)
                                         .alpha(cursorAlpha)
                                 )
                             }
@@ -708,7 +728,7 @@ private fun LogPanel(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "Run an operation (Install, Setup, Run) and its output will appear here.",
+                            "Run an operation (Install, Setup, Run) and live output will appear here.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -725,14 +745,42 @@ private fun LogPanel(
                                 key = { index -> index }
                             ) { index ->
                                 val line = displayedLogs[index]
-                                Text(
-                                    text = line,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    lineHeight = 16.sp,
-                                    modifier = Modifier.animateItemPlacement()
-                                )
+                                Column(modifier = Modifier.animateItemPlacement()) {
+                                    Row(modifier = Modifier.padding(bottom = 5.dp)) {
+                                        val tsEnd = line.indexOf("] ")
+                                        if (tsEnd in 1..12 && line.startsWith("[")) {
+                                            Text(
+                                                text = line.substring(0, tsEnd + 1),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 12.sp,
+                                                lineHeight = 16.sp
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = line.substring(tsEnd + 2),
+                                                color = logLineColor(line, MaterialTheme.colorScheme.onSurface),
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 12.sp,
+                                                lineHeight = 16.sp,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        } else {
+                                            Text(
+                                                text = line,
+                                                color = logLineColor(line, MaterialTheme.colorScheme.onSurface),
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 12.sp,
+                                                lineHeight = 16.sp,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                    if (index < displayedLogs.lastIndex) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                                        Spacer(Modifier.height(5.dp))
+                                    }
+                                }
                             }
                         }
                     }
@@ -1765,6 +1813,19 @@ private fun ExecutionModeBadge(mode: ExecutionMode) {
 
 /* Shared StatusBadge(text, tone) from WinlandComponents.kt is used instead. */
 
+private fun logLineColor(line: String, default: Color): Color {
+    val l = line.lowercase()
+    return when {
+        l.contains("fail") || l.contains("error") || l.contains("exception") ||
+            l.contains("stopped") || l.contains("denied") -> Color(0xFFF43F5E)
+        l.contains("ready") || l.contains("complete") || l.contains("success") ||
+            l.contains("active") || l.contains("done") -> Color(0xFF10B981)
+        l.contains("starting") || l.contains("restarting") || l.contains("launching") ||
+            l.contains("install") || l.contains("setup") || l.contains("download") -> Color(0xFF3B82F6)
+        else -> default
+    }
+}
+
 private fun isVersionNewer(candidate: String, current: String): Boolean {
     fun parts(v: String) = v.trim().removePrefix("v").split('.', '-', '+')
         .mapNotNull { it.takeWhile { c -> c.isDigit() }.toIntOrNull() }
@@ -1852,55 +1913,76 @@ private fun WinlandSnackbar(message: String, isError: Boolean) {
 }
 
 /**
- * Full-screen black bubble shown while a distro launches: a circle expands
- * from the centre to cover the screen, with a bouncing terminal tile, a
- * blinking cursor and expanding rings in the middle.
+ * Full-screen black bubble shown while a distro launches: a black circle
+ * expands from the centre while a full-screen black layer fades in behind
+ * it, so the corners are always covered by the end of the expansion. The
+ * distro logo (Ubuntu/Kali brand mark) bounces and pulses in the middle
+ * with expanding rings and a travelling loading bar.
  */
 @Composable
-private fun LaunchBubbleOverlay(visible: Boolean, distroName: String) {
+private fun LaunchBubbleOverlay(visible: Boolean, distroName: String, distroId: String) {
+    val isKali = distroId.contains("kali", ignoreCase = true)
+    val brand = if (isKali) Color(0xFF8FB4D9) else Color(0xFFE95420)
+    val logoRes = if (isKali) R.drawable.ic_distro_kali else R.drawable.ic_distro_ubuntu
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(150)),
+        enter = fadeIn(tween(120)),
         exit = fadeOut(tween(200))
     ) {
         val progress = remember { Animatable(0f) }
         LaunchedEffect(Unit) {
             progress.snapTo(0f)
-            progress.animateTo(1f, tween(620, easing = FastOutSlowInEasing))
+            progress.animateTo(1f, tween(480, easing = FastOutSlowInEasing))
         }
         val anim = rememberInfiniteTransition(label = "launchBubble")
         val bounceY by anim.animateFloat(
             initialValue = 0f,
-            targetValue = -18f,
-            animationSpec = infiniteRepeatable(tween(550, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            targetValue = -34f,
+            animationSpec = infiniteRepeatable(tween(600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
             label = "bubbleBounce"
+        )
+        val sway by anim.animateFloat(
+            initialValue = -5f,
+            targetValue = 5f,
+            animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "bubbleSway"
         )
         val tileScale by anim.animateFloat(
             initialValue = 1f,
-            targetValue = 1.08f,
-            animationSpec = infiniteRepeatable(tween(700, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            targetValue = 1.13f,
+            animationSpec = infiniteRepeatable(tween(650, easing = FastOutSlowInEasing), RepeatMode.Reverse),
             label = "bubblePulse"
         )
         val ringScale by anim.animateFloat(
             initialValue = 0.9f,
-            targetValue = 2.1f,
-            animationSpec = infiniteRepeatable(tween(1350, easing = LinearEasing), RepeatMode.Restart),
+            targetValue = 2.0f,
+            animationSpec = infiniteRepeatable(tween(1300, easing = LinearEasing), RepeatMode.Restart),
             label = "bubbleRingScale"
         )
         val ringAlpha by anim.animateFloat(
-            initialValue = 0.55f,
+            initialValue = 0.5f,
             targetValue = 0f,
-            animationSpec = infiniteRepeatable(tween(1350, easing = LinearEasing), RepeatMode.Restart),
+            animationSpec = infiniteRepeatable(tween(1300, easing = LinearEasing), RepeatMode.Restart),
             label = "bubbleRingAlpha"
         )
-        val cursorAlpha by anim.animateFloat(
-            initialValue = 1f,
-            targetValue = 0f,
-            animationSpec = infiniteRepeatable(tween(550, easing = LinearEasing), RepeatMode.Reverse),
-            label = "bubbleCursor"
+        val ring2Scale by anim.animateFloat(
+            initialValue = 1.4f,
+            targetValue = 2.5f,
+            animationSpec = infiniteRepeatable(tween(1300, easing = LinearEasing), RepeatMode.Restart),
+            label = "bubbleRing2Scale"
+        )
+        val dotX by anim.animateFloat(
+            initialValue = -64f,
+            targetValue = 64f,
+            animationSpec = infiniteRepeatable(tween(850, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "bubbleLoadingDot"
         )
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val bubbleSize = maxOf(maxWidth, maxHeight) * 1.45f * progress.value
+            // Full-screen black underlay fading in as the bubble expands:
+            // the corners are guaranteed covered once expansion ends.
+            val blackAlpha = (progress.value * 1.5f - 0.35f).coerceIn(0f, 1f)
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = blackAlpha)))
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 // The expanding black bubble.
                 Box(
@@ -1910,48 +1992,48 @@ private fun LaunchBubbleOverlay(visible: Boolean, distroName: String) {
                         .background(Color.Black)
                 )
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(modifier = Modifier.size(120.dp), contentAlignment = Alignment.Center) {
-                        // Expanding echo rings behind the tile.
+                    Box(modifier = Modifier.size(150.dp), contentAlignment = Alignment.Center) {
+                        // Expanding echo rings behind the logo tile.
                         Box(
                             Modifier
-                                .size(84.dp)
+                                .size(108.dp)
                                 .graphicsLayer { scaleX = ringScale; scaleY = ringScale }
                                 .alpha(ringAlpha)
                                 .clip(CircleShape)
-                                .border(2.dp, Color.White.copy(alpha = 0.7f), CircleShape)
+                                .border(2.dp, brand.copy(alpha = 0.8f), CircleShape)
                         )
-                        // Bouncing terminal tile with blinking cursor.
                         Box(
                             Modifier
-                                .size(78.dp)
+                                .size(108.dp)
+                                .graphicsLayer { scaleX = ring2Scale; scaleY = ring2Scale }
+                                .alpha(ringAlpha * 0.6f)
+                                .clip(CircleShape)
+                                .border(2.dp, Color.White.copy(alpha = 0.5f), CircleShape)
+                        )
+                        // Bouncing, swaying distro logo tile.
+                        Box(
+                            Modifier
+                                .size(108.dp)
                                 .graphicsLayer {
                                     translationY = bounceY
+                                    rotationZ = sway
                                     scaleX = tileScale
                                     scaleY = tileScale
                                 }
-                                .clip(RoundedCornerShape(22.dp))
+                                .clip(RoundedCornerShape(30.dp))
                                 .background(Color(0xFF1C1F26))
-                                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(22.dp)),
+                                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(30.dp)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                Icons.Default.Terminal,
+                                painter = painterResource(logoRes),
                                 contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(36.dp)
-                            )
-                            Box(
-                                Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(end = 16.dp, bottom = 14.dp)
-                                    .size(width = 14.dp, height = 3.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(Color(0xFF10B981))
-                                    .alpha(cursorAlpha)
+                                tint = brand,
+                                modifier = Modifier.size(58.dp)
                             )
                         }
                     }
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(22.dp))
                     Text(
                         distroName,
                         style = MaterialTheme.typography.titleLarge,
@@ -1964,6 +2046,24 @@ private fun LaunchBubbleOverlay(visible: Boolean, distroName: String) {
                         style = MaterialTheme.typography.bodyMedium,
                         color = Color.White.copy(alpha = 0.65f)
                     )
+                    Spacer(Modifier.height(20.dp))
+                    // Travelling loading bar dot.
+                    Box(
+                        Modifier
+                            .width(180.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color.White.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Box(
+                            Modifier
+                                .size(width = 44.dp, height = 4.dp)
+                                .graphicsLayer { translationX = dotX + 68f }
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(brand)
+                        )
+                    }
                 }
             }
         }
@@ -2080,7 +2180,8 @@ private fun ModernNavigationBar(selectedTab: DashboardTab, onTabSelected: (Dashb
                                 Box(
                                     Modifier
                                         .align(Alignment.BottomEnd)
-                                        .size(width = 9.dp, height = 2.dp)
+                                        .size(width = 12.dp, height = 3.dp)
+                                        .clip(RoundedCornerShape(2.dp))
                                         .background(color)
                                         .alpha(cursorBlink)
                                 )

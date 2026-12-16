@@ -111,12 +111,12 @@ jobs:
           git --version
 
       - name: Check out Winland (patch + pins source)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
 
       - name: Check out pinned lfdevs xwayland source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: lfdevs/xwayland
           ref: ${{ env.LFDEVS_XWAYLAND_SHA }}

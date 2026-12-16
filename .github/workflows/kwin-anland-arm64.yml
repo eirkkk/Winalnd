@@ -60,7 +60,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends git ca-certificates
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Build
         run: portal/patches/kwin/anland-6.3.6/build.sh portal out "${{ github.event.inputs.variant || 'portal' }}"

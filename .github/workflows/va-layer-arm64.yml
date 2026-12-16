@@ -51,7 +51,7 @@ jobs:
           apt-get build-dep -y mesa
           apt-get install -y --no-install-recommends ca-certificates git libva-dev binutils
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Build
         run: SRC="$PWD/mesa" OUT="$PWD/out" bash portal/patches/mesa/va-layer-r1/build.sh

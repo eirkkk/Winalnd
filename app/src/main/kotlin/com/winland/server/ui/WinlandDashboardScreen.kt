@@ -39,11 +39,20 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.keyframes
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material.icons.Icons
@@ -63,7 +72,6 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Update
 import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material.icons.filled.DisplaySettings
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.TouchApp
@@ -104,7 +112,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
@@ -168,11 +175,6 @@ data class WinlandDashboardActions(
     val onDistroRestart: (String) -> Unit,
     val onShowMessage: (String, Boolean) -> Unit,
     val onRequestStorage: () -> Unit = {}
-)
-
-private data class ResolutionOption(
-    val label: String,
-    val scale: Float
 )
 
 private enum class ConfirmAction { STOP, RESTART }
@@ -460,7 +462,7 @@ fun WinlandDashboardScreen(
                         if (selectedTab == DashboardTab.Home) {
                             if (isWide) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().weight(1f),
+                                    modifier = Modifier.fillMaxWidth().weight(1f).padding(bottom = 96.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     LogPanel(
@@ -484,6 +486,7 @@ fun WinlandDashboardScreen(
                             } else {
                                 LazyColumn(
                                     modifier = Modifier.fillMaxWidth().weight(1f),
+                                    contentPadding = PaddingValues(bottom = 104.dp),
                                     verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     items(distros) { distro ->
@@ -512,9 +515,6 @@ fun WinlandDashboardScreen(
                                 onDynamicColorChanged = { viewModel.updateDynamicColor(it) },
                                 onThemeModeChanged = { followSystem, darkEnabled ->
                                     viewModel.updateThemeMode(followSystem, darkEnabled)
-                                },
-                                onResolutionApplied = { resolution ->
-                                    actions.onShowMessage("Resolution updated to $resolution", false)
                                 },
                                 onRequestUsb = actions.onRequestUsb,
                                 onStopChroot = { activeDistroId?.let { actions.onDistroStop(it) } },
@@ -604,19 +604,30 @@ private fun LogPanel(
                         logsCopied = false
                     }
                 }
-                IconButton(onClick = { onCopyLogs(); logsCopied = true }) {
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onCopyLogs(); logsCopied = true },
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
                         if (logsCopied) Icons.Default.Check else Icons.Default.ContentCopy,
                         "Copy logs",
-                        tint = if (logsCopied) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurface
+                        tint = if (logsCopied) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
-                IconButton(
-                    onClick = onToggleLogsPaused,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (logsPaused) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (logsPaused) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            else Color.Transparent
+                        )
+                        .clickable { onToggleLogsPaused() },
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         if (logsPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
@@ -804,7 +815,6 @@ private fun SettingsPanel(
     dynamicColorEnabled: Boolean,
     onThemeModeChanged: (Boolean, Boolean) -> Unit,
     onDynamicColorChanged: (Boolean) -> Unit,
-    onResolutionApplied: (String) -> Unit,
     onRequestUsb: () -> Unit,
     onStopChroot: () -> Unit,
     onRestartChroot: () -> Unit,
@@ -813,7 +823,6 @@ private fun SettingsPanel(
     modifier: Modifier = Modifier
 ) {
     val appContext = LocalContext.current
-    val displayInfo by viewModel.displayInfo.collectAsState()
     var localFollowSystem by remember { mutableStateOf(followSystemTheme) }
     var localDarkMode by remember { mutableStateOf(darkModeEnabled) }
     val installedDistros = remember { appContext.getInstalledDistros() }
@@ -823,35 +832,13 @@ private fun SettingsPanel(
         localDarkMode = darkModeEnabled
     }
 
-    val resolution1080p by remember {
-        derivedStateOf {
-            ResolutionOption("1080p", 1.0f)
-        }
-    }
-    val resolution720p by remember {
-        derivedStateOf {
-            ResolutionOption("720p", 1.5f)
-        }
-    }
-    val resolution540p by remember {
-        derivedStateOf {
-            ResolutionOption("540p", 2.0f)
-        }
-    }
-    var selectedResolutionLabel by rememberSaveable { mutableStateOf(resolution1080p.label) }
-    val selectedResolution = when (selectedResolutionLabel) {
-        resolution720p.label -> resolution720p
-        resolution540p.label -> resolution540p
-        else -> resolution1080p
-    }
-
     val scroll = rememberScrollState()
     var confirmAction by remember { mutableStateOf<ConfirmAction?>(null) }
 
     Column(
         modifier = modifier
             .verticalScroll(scroll)
-            .padding(horizontal = 4.dp),
+            .padding(start = 4.dp, end = 4.dp, bottom = 84.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
@@ -1013,91 +1000,6 @@ private fun SettingsPanel(
                         dismissButton = {
                             TextButton(onClick = { showRestartDialog = false; pendingMode = null }) { Text("Cancel") }
                         }
-                    )
-                }
-            }
-        }
-
-        GlassCard {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                SectionHeader(icon = Icons.Default.DisplaySettings, title = "Display")
-
-                Spacer(Modifier.height(4.dp))
-
-                listOf(resolution1080p, resolution720p, resolution540p).forEach { option ->
-                    val isSelected = selectedResolution.label == option.label
-                    GlassSurface(
-                        onClick = {
-                            selectedResolutionLabel = option.label
-                            NativeBridge.setScaleSafe(option.scale)
-                            onResolutionApplied("${option.label}: scale=${option.scale}")
-                        },
-                        selected = isSelected,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = isSelected,
-                                onClick = {}
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                text = option.label,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        GlassCard {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionHeader(icon = Icons.Default.DisplaySettings, title = "Display Info")
-
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    Text("Window Bound", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    Text(
-                        if (displayInfo.windowBound) "Yes" else if (displayInfo.logicalW == 0) "N/A" else "No",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (displayInfo.windowBound) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                    )
-                }
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    Text("Logical (native)", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    Text(
-                        if (displayInfo.logicalW == 0) "N/A" else "${displayInfo.logicalW} x ${displayInfo.logicalH}",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    Text("Physical (viewport)", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    Text(
-                        if (displayInfo.physicalW == 0) "N/A" else "${displayInfo.physicalW} x ${displayInfo.physicalH}",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    Text("Scale", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    Text(
-                        if (displayInfo.logicalW == 0) "N/A" else "${"%.2f".format(displayInfo.scaleW)} x ${"%.2f".format(displayInfo.scaleH)}",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    Text("SHM", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    Text(
-                        if (displayInfo.shmEnabled) "Enabled" else if (displayInfo.logicalW == 0) "N/A" else "Disabled",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (displayInfo.shmEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                     )
                 }
             }
@@ -2091,6 +1993,48 @@ private fun ProfessionalTopBar(activeOperationText: String?) {
     }
 }
 
+/**
+ * Custom terminal glyph for the nav bar: rounded monitor outline with a
+ * `>` chevron and an underscore cursor that blinks in hard steps (like a
+ * real terminal), instead of the stock icon plus a detached corner dash.
+ */
+@Composable
+private fun TerminalNavGlyph(
+    color: Color,
+    cursorAlpha: Float,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(24.dp)) {
+        val strokeW = 2.dp.toPx()
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(strokeW / 2, strokeW / 2),
+            size = Size(size.width - strokeW, size.height - strokeW),
+            cornerRadius = CornerRadius(4.5.dp.toPx()),
+            style = Stroke(width = strokeW)
+        )
+        val chevron = Path().apply {
+            moveTo(7.5.dp.toPx(), 8.dp.toPx())
+            lineTo(11.5.dp.toPx(), 12.dp.toPx())
+            lineTo(7.5.dp.toPx(), 16.dp.toPx())
+        }
+        drawPath(
+            path = chevron,
+            color = color,
+            style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        if (cursorAlpha > 0.5f) {
+            drawLine(
+                color = color,
+                start = Offset(13.dp.toPx(), 16.5.dp.toPx()),
+                end = Offset(17.5.dp.toPx(), 16.5.dp.toPx()),
+                strokeWidth = strokeW,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
 @Composable
 private fun ModernNavigationBar(selectedTab: DashboardTab, onTabSelected: (DashboardTab) -> Unit, modifier: Modifier = Modifier) {
     Surface(
@@ -2137,8 +2081,23 @@ private fun ModernNavigationBar(selectedTab: DashboardTab, onTabSelected: (Dashb
                 val cursorBlink by navAnim.animateFloat(
                     initialValue = 1f,
                     targetValue = 0f,
-                    animationSpec = infiniteRepeatable(tween(550, easing = LinearEasing), RepeatMode.Reverse),
+                    animationSpec = infiniteRepeatable(
+                        keyframes {
+                            durationMillis = 1000
+                            1f at 0
+                            1f at 490
+                            0f at 500
+                            0f at 1000
+                        },
+                        RepeatMode.Restart
+                    ),
                     label = "cursorBlink"
+                )
+                val termBob by navAnim.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(tween(600, easing = LinearEasing), RepeatMode.Reverse),
+                    label = "termBob"
                 )
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -2158,32 +2117,37 @@ private fun ModernNavigationBar(selectedTab: DashboardTab, onTabSelected: (Dashb
                         modifier = Modifier.size(28.dp)
                     ) {
                         Box(modifier = Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = label,
-                                tint = color,
-                                modifier = Modifier
-                                    .size(if (isSelected) 24.dp else 22.dp)
-                                    .graphicsLayer {
-                                        if (tab == DashboardTab.Home) {
-                                            val s = 1f + 0.06f * homeBounce
+                            if (tab == DashboardTab.Terminal) {
+                                TerminalNavGlyph(
+                                    color = color,
+                                    cursorAlpha = cursorBlink,
+                                    modifier = Modifier.graphicsLayer {
+                                        if (isSelected) {
+                                            translationY = -9f * termBob
+                                            val s = 1f + 0.07f * termBob
                                             scaleX = s
                                             scaleY = s
-                                            translationY = -3f * homeBounce
-                                        }
-                                        if (tab == DashboardTab.Settings && isSelected) {
-                                            rotationZ = gearRot
                                         }
                                     }
-                            )
-                            if (tab == DashboardTab.Terminal) {
-                                Box(
-                                    Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .size(width = 12.dp, height = 3.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(color)
-                                        .alpha(cursorBlink)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = label,
+                                    tint = color,
+                                    modifier = Modifier
+                                        .size(if (isSelected) 24.dp else 22.dp)
+                                        .graphicsLayer {
+                                            if (tab == DashboardTab.Home) {
+                                                val s = 1f + 0.06f * homeBounce
+                                                scaleX = s
+                                                scaleY = s
+                                                translationY = -3f * homeBounce
+                                            }
+                                            if (tab == DashboardTab.Settings && isSelected) {
+                                                rotationZ = gearRot
+                                            }
+                                        }
                                 )
                             }
                         }

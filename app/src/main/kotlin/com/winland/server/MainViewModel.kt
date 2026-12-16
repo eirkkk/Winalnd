@@ -248,6 +248,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleLogsPaused() {
         _logsPaused.value = !_logsPaused.value
+        showMessage(
+            if (_logsPaused.value) "Live log stream paused" else "Live log stream resumed",
+            false
+        )
     }
 
     fun setTerminalInput(value: String) {

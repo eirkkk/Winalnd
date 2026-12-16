@@ -11,6 +11,7 @@ import com.winland.server.engine.usecase.StopChrootUseCase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 fun interface RuntimeLauncher {
@@ -19,8 +20,12 @@ fun interface RuntimeLauncher {
      * current guest session and rebuild it for [distroId] (different distro
      * than the live one, a restart, or a stale session whose guest exited);
      * false to resume the live session or cold-launch a fresh process.
+     * @param openDesktop true brings the desktop activity to the front
+     * (Run/Resume, after the launch-bubble animation); false keeps the
+     * dashboard in front (background Restart: the guest rebuild is queued
+     * and completes the next time the desktop surface resumes).
      */
-    fun launchRuntime(distroId: String, switchSession: Boolean)
+    fun launchRuntime(distroId: String, switchSession: Boolean, openDesktop: Boolean)
 }
 
 class MainActionCoordinator(
@@ -119,10 +124,12 @@ class MainActionCoordinator(
         }
         // Anland host alive: restart means rebuilding the same distro's
         // guest session natively (preserves its rootfs and user data).
-        launchDistro(distroId, forceRebuild = true)
+        // The dashboard stays in front: the rebuild runs in the background
+        // and the desktop is only opened when the user presses Run/Resume.
+        launchDistro(distroId, forceRebuild = true, openDesktop = false)
     }
 
-    private fun launchDistro(distroId: String, forceRebuild: Boolean) {
+    private fun launchDistro(distroId: String, forceRebuild: Boolean, openDesktop: Boolean = true) {
         if (!viewModel.tryBeginOperation(MainViewModel.UiOperation.RUN)) {
             showToast("Another operation is running. Wait until it finishes.", false)
             return
@@ -155,7 +162,9 @@ class MainActionCoordinator(
         // every downstream consumer (service, session builder, and the Rust
         // engine's runtime-root selection) agrees on the same rootfs.
         viewModel.setActiveDistro(distroId)
-        viewModel.setDistroRunLaunching(distroId, true)
+        // The launch bubble is tied to isRunLaunching; a background restart
+        // must not raise it (the dashboard stays visible throughout).
+        viewModel.setDistroRunLaunching(distroId, openDesktop)
         viewModel.updateDistroStage(distroId, stage)
         scope.launch(Dispatchers.IO) {
             try {
@@ -168,8 +177,19 @@ class MainActionCoordinator(
                     return@launch
                 }
 
+                if (!openDesktop) {
+                    // Background restart: stop the live guest now so the
+                    // queued native rebuild is a true restart. The host
+                    // rebuilds the session for the selected rootfs when the
+                    // desktop surface next resumes (Run/Resume).
+                    runCatching { stopChrootUseCase(appContext, distroId) }
+                }
+
                 withContext(Dispatchers.Main) {
-                    runtimeLauncher.launchRuntime(distroId, needsSwitch)
+                    runtimeLauncher.launchRuntime(distroId, needsSwitch, openDesktop)
+                    if (!openDesktop) {
+                        showToast("Restarting in the background", false)
+                    }
                     viewModel.setLiveDistro(distroId)
                     viewModel.refreshChrootRuntimeState()
                     viewModel.updateDistroStage(
@@ -183,6 +203,10 @@ class MainActionCoordinator(
                     viewModel.updateDistroStage(distroId, "Run failed")
                 }
             } finally {
+                // Keep the launch bubble up until MainActivity's delayed
+                // desktop start fires, so the black bubble fully expands
+                // before the desktop activity takes over the screen.
+                if (openDesktop) delay(700)
                 withContext(Dispatchers.Main) {
                     viewModel.setDistroRunLaunching(distroId, false)
                 }

@@ -1,6 +1,7 @@
 package com.winland.server.ui
 
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -10,6 +11,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -22,6 +25,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -55,6 +61,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.filled.Update
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.DisplaySettings
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -110,6 +118,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
@@ -124,8 +133,12 @@ import com.winland.server.ExecutionMode
 import com.winland.server.ExecutionModeManager
 import com.winland.server.LinuxDistro
 import com.winland.server.MainViewModel
+import com.winland.server.R
 import com.winland.server.StorageAccess
 import java.util.UUID
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONObject
 import com.winland.server.NativeBridge
 import com.winland.server.engine.ChrootInstaller
 import com.winland.server.engine.ProotManager
@@ -191,14 +204,20 @@ fun WinlandDashboardScreen(
     val displayedLogs by viewModel.filteredLogs.collectAsState()
     val storageAccess by viewModel.storageAccess.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    var snackbarIsError by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         viewModel.messages.collect { (message, isError) ->
+            snackbarIsError = isError
             snackbarHostState.showSnackbar(
                 message = message,
-                withDismissAction = true,
+                withDismissAction = false,
                 duration = if (isError) SnackbarDuration.Long else SnackbarDuration.Short
             )
         }
+    }
+    val distroUiStates by viewModel.distroUiStates.collectAsState()
+    val launchingDistroName = distroUiStates.entries.firstOrNull { it.value.isRunLaunching }?.let { entry ->
+        distros.firstOrNull { it.id == entry.key }?.name
     }
     LaunchedEffect(distros) {
         viewModel.ensureDistroStates(distros.map { it.id })
@@ -260,22 +279,18 @@ fun WinlandDashboardScreen(
         keyboardController?.hide()
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         topBar = {
             if (selectedTab != DashboardTab.Terminal) {
-                val topDark = if (themeSettings.followSystemTheme) isSystemInDarkTheme() else themeSettings.darkModeEnabled
-                ProfessionalTopBar(
-                    activeOperationText = activeOperationText,
-                    darkTheme = topDark,
-                    onToggleTheme = { viewModel.updateThemeMode(followSystem = false, darkEnabled = !topDark) }
-                )
+                ProfessionalTopBar(activeOperationText = activeOperationText)
             }
         },
         snackbarHost = {
             SnackbarHost(
                 hostState = snackbarHostState,
-                modifier = Modifier.padding(bottom = 84.dp)
-            )
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 96.dp)
+            ) { data -> WinlandSnackbar(data.visuals.message, snackbarIsError) }
         },
         contentWindowInsets = WindowInsets.systemBars.only(WindowInsetsSides.Top),
     ) { innerPadding ->
@@ -522,6 +537,8 @@ fun WinlandDashboardScreen(
             }
         }
     }
+    LaunchBubbleOverlay(visible = launchingDistroName != null, distroName = launchingDistroName.orEmpty())
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -593,8 +610,19 @@ private fun LogPanel(
                         tint = if (logsCopied) Color(0xFF10B981) else Color.Unspecified
                     )
                 }
-                IconButton(onClick = onToggleLogsPaused) {
-                    Icon(if (logsPaused) Icons.Default.PlayArrow else Icons.Default.Pause, "Pause logs")
+                IconButton(
+                    onClick = onToggleLogsPaused,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (logsPaused) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
+                ) {
+                    Icon(
+                        if (logsPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                        if (logsPaused) "Resume logs" else "Pause logs",
+                        tint = if (logsPaused) Color(0xFF60A5FA) else Color.Unspecified,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
 
@@ -1191,48 +1219,196 @@ private fun SettingsPanel(
 
         GlassCard {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionHeader(icon = Icons.Default.Info, title = "Help")
+                SectionHeader(icon = Icons.Default.Update, title = "App")
                 HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-                val features = listOf(
-                    "Linux Desktop" to "Run full XFCE desktop environment with Wayland compositor on your Android device.",
-                    "Multiple Distros" to "Support for Ubuntu, Debian, and other Linux distributions with easy install and setup.",
-                    "Terminal Emulator" to "Built-in terminal with proot/chroot sessions, extra keys, and session management.",
-                    "Root & Rootless" to "Choose between root mode (chroot) for full capabilities or rootless mode (proot) without root access.",
-                    "GPU Support" to "Hardware-accelerated rendering via Vulkan/OpenGL ES when running in root mode.",
-                    "Display Scaling" to "Adjust display resolution and scale factor for optimal viewing on any screen size.",
-                    "USB Devices" to "Pass-through USB devices like keyboard and mouse to the Linux environment.",
-                    "Clipboard Sync" to "Seamless clipboard sharing between Android and the Linux desktop.",
-                    "Wayland Compositor" to "Native Wayland display server using Smithay for high-performance window management.",
-                    "Proot Bundled" to "Built-in proot binary compiled for aarch64. No external downloads needed for rootless mode."
-                )
+                val currentAppVersion = remember {
+                    runCatching { appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName }
+                        .getOrNull() ?: "?"
+                }
+                val updateScope = rememberCoroutineScope()
+                var checkingUpdate by remember { mutableStateOf(false) }
+                var updateAvailableVersion by remember { mutableStateOf<String?>(null) }
+                var updateDownloadUrl by remember { mutableStateOf<String?>(null) }
+                var showUpdateDialog by remember { mutableStateOf(false) }
 
-                features.forEach { (title, description) ->
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary
+                fun openExternalUrl(url: String) {
+                    runCatching {
+                        appContext.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         )
-                        Text(
-                            text = description,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    }.onFailure { viewModel.showMessage("No browser found to open the link", true) }
+                }
+
+                fun checkForUpdates() {
+                    if (checkingUpdate) return
+                    checkingUpdate = true
+                    updateScope.launch {
+                        try {
+                            val fetched = withContext(Dispatchers.IO) {
+                                val conn = (URL("https://api.github.com/repos/eirkkk/Winalnd/releases/latest").openConnection() as HttpURLConnection).apply {
+                                    connectTimeout = 15000
+                                    readTimeout = 15000
+                                    setRequestProperty("Accept", "application/vnd.github+json")
+                                    setRequestProperty("User-Agent", "Winland-Android")
+                                }
+                                try {
+                                    val code = conn.responseCode
+                                    val body = (if (code == 200) conn.inputStream else conn.errorStream)
+                                        ?.bufferedReader()?.use { it.readText() } ?: ""
+                                    if (code != 200) error("HTTP $code")
+                                    val json = JSONObject(body)
+                                    val tag = json.optString("tag_name").trim().removePrefix("v")
+                                    var apkUrl = ""
+                                    val assets = json.optJSONArray("assets")
+                                    if (assets != null) {
+                                        for (i in 0 until assets.length()) {
+                                            val asset = assets.getJSONObject(i)
+                                            if (asset.optString("name") == "Winland.apk") {
+                                                apkUrl = asset.optString("browser_download_url")
+                                                break
+                                            }
+                                        }
+                                    }
+                                    tag to apkUrl
+                                } finally {
+                                    conn.disconnect()
+                                }
+                            }
+                            val (latestVersion, apkUrl) = fetched
+                            if (latestVersion.isNotEmpty() && isVersionNewer(latestVersion, currentAppVersion)) {
+                                updateAvailableVersion = latestVersion
+                                updateDownloadUrl = apkUrl.ifEmpty { null }
+                                showUpdateDialog = true
+                            } else {
+                                viewModel.showMessage("Winland is up to date (v$currentAppVersion)", false)
+                            }
+                        } catch (e: Exception) {
+                            viewModel.showMessage("Update check failed: ${e.message ?: "network error"}", true)
+                        } finally {
+                            checkingUpdate = false
+                        }
                     }
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                val spinAnim = rememberInfiniteTransition(label = "updateSpin")
+                val spinRot by spinAnim.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 360f,
+                    animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart),
+                    label = "updateSpinRot"
+                )
 
-                Text(
-                    text = "Winland Server v1.0",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth(),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                GlassSurface(
+                    onClick = {
+                        val url = updateDownloadUrl
+                        if (url != null) openExternalUrl(url) else checkForUpdates()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (checkingUpdate) Icons.Default.Refresh else Icons.Default.Update,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp).graphicsLayer {
+                                    if (checkingUpdate) rotationZ = spinRot
+                                }
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Check for updates",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = when {
+                                    checkingUpdate -> "Checking GitHub releases…"
+                                    updateAvailableVersion != null -> "Version $updateAvailableVersion available — tap to download"
+                                    else -> "Installed version $currentAppVersion"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (updateDownloadUrl != null) {
+                            Spacer(Modifier.width(8.dp))
+                            Icon(
+                                Icons.Default.OpenInNew,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (showUpdateDialog && updateAvailableVersion != null) {
+                    AlertDialog(
+                        onDismissRequest = { showUpdateDialog = false },
+                        icon = { Icon(Icons.Default.Update, contentDescription = null) },
+                        title = { Text("Update available") },
+                        text = { Text("Winland $updateAvailableVersion is ready to download from the project's GitHub releases.") },
+                        confirmButton = {
+                            Button(onClick = {
+                                showUpdateDialog = false
+                                val url = updateDownloadUrl
+                                if (url != null) openExternalUrl(url)
+                                else viewModel.showMessage("Download link unavailable", true)
+                            }) { Text("Download") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showUpdateDialog = false }) { Text("Later") }
+                        }
+                    )
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            IconButton(
+                onClick = {
+                    runCatching {
+                        appContext.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/eirkkk/Winalnd"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }.onFailure { viewModel.showMessage("No browser found to open the link", true) }
+                },
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_github),
+                    contentDescription = "GitHub",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(26.dp)
                 )
             }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "GitHub",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
         when (confirmAction) {
@@ -1589,6 +1765,19 @@ private fun ExecutionModeBadge(mode: ExecutionMode) {
 
 /* Shared StatusBadge(text, tone) from WinlandComponents.kt is used instead. */
 
+private fun isVersionNewer(candidate: String, current: String): Boolean {
+    fun parts(v: String) = v.trim().removePrefix("v").split('.', '-', '+')
+        .mapNotNull { it.takeWhile { c -> c.isDigit() }.toIntOrNull() }
+    val a = parts(candidate)
+    val b = parts(current)
+    for (i in 0 until maxOf(a.size, b.size)) {
+        val x = a.getOrElse(i) { 0 }
+        val y = b.getOrElse(i) { 0 }
+        if (x != y) return x > y
+    }
+    return false
+}
+
 private fun formatBytes(bytes: Long): String = when {
     bytes < 0 -> "?"
     bytes < 1024L -> "$bytes B"
@@ -1618,105 +1807,186 @@ private fun formatDownloadDetail(fraction: Float, bytesRead: Long, totalBytes: L
     return parts.joinToString(" • ").ifEmpty { "Downloading..." }
 }
 
-/** Small emerald ping dot used by the header KGSL pill. */
+/**
+ * Notification pill matching the reference design: dark rounded bar with a
+ * filled status circle (green check / red cross) and message text. Floats
+ * above the navigation bar; auto-dismisses via SnackbarHostState.
+ */
 @Composable
-private fun PingDot() {
-    val transition = rememberInfiniteTransition(label = "pingDot")
-    val scale by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = 2.2f,
-        animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Restart),
-        label = "pingScale"
-    )
-    val alpha by transition.animateFloat(
-        initialValue = 0.6f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Restart),
-        label = "pingAlpha"
-    )
-    Box(modifier = Modifier.size(8.dp), contentAlignment = Alignment.Center) {
-        Box(
-            Modifier
-                .size(8.dp)
-                .graphicsLayer { scaleX = scale; scaleY = scale }
-                .alpha(alpha)
-                .clip(CircleShape)
-                .background(Color(0xFF10B981))
+private fun WinlandSnackbar(message: String, isError: Boolean) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        // Fixed dark pill in both themes, matching the reference notification.
+        color = Color(0xFF21252E),
+        contentColor = Color.White,
+        shadowElevation = 8.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(if (isError) MaterialTheme.colorScheme.error else Color(0xFF15803D)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isError) Icons.Default.Close else Icons.Default.Check,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+/**
+ * Full-screen black bubble shown while a distro launches: a circle expands
+ * from the centre to cover the screen, with a bouncing terminal tile, a
+ * blinking cursor and expanding rings in the middle.
+ */
+@Composable
+private fun LaunchBubbleOverlay(visible: Boolean, distroName: String) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(150)),
+        exit = fadeOut(tween(200))
+    ) {
+        val progress = remember { Animatable(0f) }
+        LaunchedEffect(Unit) {
+            progress.snapTo(0f)
+            progress.animateTo(1f, tween(620, easing = FastOutSlowInEasing))
+        }
+        val anim = rememberInfiniteTransition(label = "launchBubble")
+        val bounceY by anim.animateFloat(
+            initialValue = 0f,
+            targetValue = -18f,
+            animationSpec = infiniteRepeatable(tween(550, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "bubbleBounce"
         )
-        Box(
-            Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(Color(0xFF10B981))
+        val tileScale by anim.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.08f,
+            animationSpec = infiniteRepeatable(tween(700, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "bubblePulse"
         )
+        val ringScale by anim.animateFloat(
+            initialValue = 0.9f,
+            targetValue = 2.1f,
+            animationSpec = infiniteRepeatable(tween(1350, easing = LinearEasing), RepeatMode.Restart),
+            label = "bubbleRingScale"
+        )
+        val ringAlpha by anim.animateFloat(
+            initialValue = 0.55f,
+            targetValue = 0f,
+            animationSpec = infiniteRepeatable(tween(1350, easing = LinearEasing), RepeatMode.Restart),
+            label = "bubbleRingAlpha"
+        )
+        val cursorAlpha by anim.animateFloat(
+            initialValue = 1f,
+            targetValue = 0f,
+            animationSpec = infiniteRepeatable(tween(550, easing = LinearEasing), RepeatMode.Reverse),
+            label = "bubbleCursor"
+        )
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val bubbleSize = maxOf(maxWidth, maxHeight) * 1.45f * progress.value
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                // The expanding black bubble.
+                Box(
+                    Modifier
+                        .size(bubbleSize)
+                        .clip(CircleShape)
+                        .background(Color.Black)
+                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(modifier = Modifier.size(120.dp), contentAlignment = Alignment.Center) {
+                        // Expanding echo rings behind the tile.
+                        Box(
+                            Modifier
+                                .size(84.dp)
+                                .graphicsLayer { scaleX = ringScale; scaleY = ringScale }
+                                .alpha(ringAlpha)
+                                .clip(CircleShape)
+                                .border(2.dp, Color.White.copy(alpha = 0.7f), CircleShape)
+                        )
+                        // Bouncing terminal tile with blinking cursor.
+                        Box(
+                            Modifier
+                                .size(78.dp)
+                                .graphicsLayer {
+                                    translationY = bounceY
+                                    scaleX = tileScale
+                                    scaleY = tileScale
+                                }
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(Color(0xFF1C1F26))
+                                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(22.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Terminal,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(36.dp)
+                            )
+                            Box(
+                                Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(end = 16.dp, bottom = 14.dp)
+                                    .size(width = 14.dp, height = 3.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color(0xFF10B981))
+                                    .alpha(cursorAlpha)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(20.dp))
+                    Text(
+                        distroName,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Launching desktop…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.65f)
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun ProfessionalTopBar(
-    activeOperationText: String?,
-    darkTheme: Boolean,
-    onToggleTheme: () -> Unit
-) {
+private fun ProfessionalTopBar(activeOperationText: String?) {
     Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Left: KGSL status pill.
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    PingDot()
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        "KGSL 26.3",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            // Center: title stack.
-            Column(
-                modifier = Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text("Winland", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(
-                    activeOperationText ?: "Linux Desktop Environment",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (activeOperationText != null) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            // Right: theme toggle.
-            IconButton(
-                onClick = onToggleTheme,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
-            ) {
-                Icon(
-                    imageVector = if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                    contentDescription = "Toggle theme",
-                    tint = if (darkTheme) Color(0xFFFCD34D) else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+            Text("Winland", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+                activeOperationText ?: "Linux Desktop Environment",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (activeOperationText != null) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

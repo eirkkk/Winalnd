@@ -55,7 +55,7 @@ class MainActivity : ComponentActivity() {
             scope = lifecycleScope,
             viewModel = uiViewModel,
             showToast = ::showToastSafe,
-            runtimeLauncher = RuntimeLauncher { requestedDistroId, switchSession ->
+            runtimeLauncher = RuntimeLauncher { requestedDistroId, switchSession, openDesktop ->
                 // Session start is blocked until storage is granted: without a
                 // raw filesystem grant the guest bind shows empty folders.
                 val access = StorageAccessPolicy.current(this)
@@ -77,22 +77,32 @@ class MainActivity : ComponentActivity() {
                     File(filesDir, "active-distro").writeText(distroId)
                 }
                 startWinlandServiceForRun(distroId, switchSession)
-                val anland = CompositorMode.isAnlandRequested(this)
-                if (anland) {
-                    Log.i("WinlandDiag", "Display transport: Portal Rust engine (android_main)")
-                    startActivity(Intent(this, com.winland.server.desktop.WinlandDesktopActivity::class.java).apply {
-                        // Reuse the live WinlandDesktopActivity instead of stacking a new
-                        // instance (a second onCreate kills the process and loses
-                        // the guest session and keyboard state).
-                        addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-                        putExtra("distro_id", distroId)
-                        putExtra("input_mode", uiViewModel.inputMode.value.value)
-                    })
-                } else {
-                    Log.i("WinlandDiag", "Display transport: Smithay (legacy)")
-                    startActivity(Intent(this, DisplayActivity::class.java).apply {
-                        putExtra("distro_id", distroId)
-                    })
+                if (!openDesktop) {
+                    // Background restart: the service/native switch is queued
+                    // above; the desktop activity opens only on Run/Resume.
+                    return@RuntimeLauncher
+                }
+                // Let the dashboard's black launch bubble expand to fill the
+                // screen first, then hand over to the desktop activity.
+                lifecycleScope.launch {
+                    delay(650)
+                    val anland = CompositorMode.isAnlandRequested(this@MainActivity)
+                    if (anland) {
+                        Log.i("WinlandDiag", "Display transport: Portal Rust engine (android_main)")
+                        startActivity(Intent(this@MainActivity, com.winland.server.desktop.WinlandDesktopActivity::class.java).apply {
+                            // Reuse the live WinlandDesktopActivity instead of stacking a new
+                            // instance (a second onCreate kills the process and loses
+                            // the guest session and keyboard state).
+                            addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                            putExtra("distro_id", distroId)
+                            putExtra("input_mode", uiViewModel.inputMode.value.value)
+                        })
+                    } else {
+                        Log.i("WinlandDiag", "Display transport: Smithay (legacy)")
+                        startActivity(Intent(this@MainActivity, DisplayActivity::class.java).apply {
+                            putExtra("distro_id", distroId)
+                        })
+                    }
                 }
             }
         )

@@ -432,22 +432,6 @@ fun WinlandDashboardScreen(
                             .padding(horizontal = 14.dp)
                             .padding(bottom = 84.dp)
                     ) {
-                        activeOperationText?.let { op ->
-                            GlassCard(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 10.dp, bottom = 6.dp),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text(
-                                    text = "Active operation: $op. Buttons are locked until completion.",
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                            }
-                        }
-
                         Spacer(Modifier.height(6.dp))
 
                         // Storage gate: without a raw filesystem grant the guest
@@ -541,6 +525,17 @@ fun WinlandDashboardScreen(
                                 onRequestUsb = actions.onRequestUsb,
                                 onStopChroot = { activeDistroId?.let { actions.onDistroStop(it) } },
                                 onRestartChroot = { activeDistroId?.let { actions.onDistroRestart(it) } },
+                                onDefaultDistroSelected = { distroId ->
+                                    viewModel.setActiveDistro(distroId)
+                                    val activeTab = sessionTabs.firstOrNull { it.id == activeSessionId }
+                                    if (activeTab != null && activeTab.distroId != distroId) {
+                                        sessionTabs = sessionTabs.map { tab ->
+                                            if (tab.id == activeSessionId) tab.copy(distroId = distroId) else tab
+                                        }
+                                        embeddedTerminal.restartSession(activeSessionId, distroId)
+                                    }
+                                    viewModel.setSelectedTab(DashboardTab.Terminal)
+                                },
                                 activeDistroId = activeDistroId,
                                 controlsEnabled = activeUiOperation == null,
                                 modifier = Modifier.fillMaxWidth().weight(1f)
@@ -853,6 +848,7 @@ private fun SettingsPanel(
     onRequestUsb: () -> Unit,
     onStopChroot: () -> Unit,
     onRestartChroot: () -> Unit,
+    onDefaultDistroSelected: (String) -> Unit,
     activeDistroId: String?,
     controlsEnabled: Boolean,
     modifier: Modifier = Modifier
@@ -892,7 +888,7 @@ private fun SettingsPanel(
                     val isActive = distro.id == activeDistroId
                     val canSelect = isInstalled
                     GlassSurface(
-                        onClick = { if (canSelect) viewModel.setActiveDistro(distro.id) },
+                        onClick = { if (canSelect) onDefaultDistroSelected(distro.id) },
                         selected = isActive,
                         enabled = canSelect,
                         modifier = Modifier.fillMaxWidth()
@@ -1510,8 +1506,7 @@ private fun DistroCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(distro.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text(distro.description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(distro.name.removeSuffix(" (Anland)"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     val tone = when {
@@ -1533,17 +1528,7 @@ private fun DistroCard(
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Status: $statusText",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                "Phase: $stageText  |  Last update: $lastStageUpdate",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Spacer(Modifier.height(10.dp))
 
             if (isDownloading) {
                 LinearProgressIndicator(
@@ -1579,14 +1564,6 @@ private fun DistroCard(
                     fontFamily = FontFamily.Monospace
                 )
                 Spacer(Modifier.height(4.dp))
-            }
-
-            if (operationLocked) {
-                Text(
-                    text = "Controls locked: ${lockReason ?: "Operation running"}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.secondary
-                )
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -1653,13 +1630,30 @@ private fun DistroCard(
                         }
 
                         val restartRotation = remember { Animatable(0f) }
-                        val restartScope = rememberCoroutineScope()
+                        val isRestarting = stageText.startsWith("Restarting") &&
+                            activeUiOperation == MainViewModel.UiOperation.RUN
+                        LaunchedEffect(isRestarting) {
+                            if (isRestarting) {
+                                while (true) {
+                                    val from = restartRotation.value % 360f
+                                    restartRotation.snapTo(from)
+                                    restartRotation.animateTo(
+                                        from + 360f,
+                                        tween(900, easing = LinearEasing)
+                                    )
+                                }
+                            } else if (restartRotation.value % 360f > 0.5f) {
+                                val from = restartRotation.value % 360f
+                                restartRotation.snapTo(from)
+                                val settleMs = ((360f - from) / 360f * 900f).toInt().coerceAtLeast(60)
+                                restartRotation.animateTo(360f, tween(settleMs, easing = LinearEasing))
+                                restartRotation.snapTo(0f)
+                            } else {
+                                restartRotation.snapTo(0f)
+                            }
+                        }
                         Button(
                             onClick = {
-                                restartScope.launch {
-                                    restartRotation.snapTo(0f)
-                                    restartRotation.animateTo(360f, tween(550, easing = FastOutSlowInEasing))
-                                }
                                 actions.onDistroRestart(distro.id)
                             },
                             modifier = Modifier.weight(1f),

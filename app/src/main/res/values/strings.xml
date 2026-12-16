@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Winland Server</string>
+    <string name="app_name">Winland</string>
 
     <!-- Navigation & Tabs -->
     <string name="tab_home">Home</string>

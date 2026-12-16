@@ -168,6 +168,7 @@ class EmbeddedTerminal(context: Context) : TerminalSessionClient, TerminalViewCl
 
         val existing = sessions[sessionId]
         if (existing != null && existing.isRunning()) {
+            sessionFinishedHandled = false
             existing.updateTerminalSessionClient(this)
             tv.attachSession(existing)
             tv.requestFocus()
@@ -231,6 +232,7 @@ class EmbeddedTerminal(context: Context) : TerminalSessionClient, TerminalViewCl
             sessions[sessionId] = session
             sessionDistros[sessionId] = distroId
 
+            sessionFinishedHandled = false
             tv.attachSession(session)
             tv.requestFocus()
             onSessionStateChanged?.invoke(true)
@@ -369,14 +371,21 @@ class EmbeddedTerminal(context: Context) : TerminalSessionClient, TerminalViewCl
 
     /** Restart a single session (by id); other tabs/distros are untouched. */
     fun restartSession(sessionId: String, distroId: String) {
-        val tv = terminalView ?: return
+        // Keep sessionFinishedHandled raised until the replacement session
+        // is actually started: finishing the old session fires
+        // onSessionFinished asynchronously, and without the guard its
+        // auto-restart would resurrect the OLD distro's session (at the
+        // stale terminalDistroId) right after the switch.
         sessionFinishedHandled = true
         sessions.remove(sessionId)?.finishIfRunning()
         sessionDistros.remove(sessionId)
         restartCount = 0
-        sessionFinishedHandled = false
         onSessionStateChanged?.invoke(false)
-        tv.post { startSession(sessionId, distroId) }
+        val tv = terminalView ?: return
+        tv.post {
+            sessionFinishedHandled = false
+            startSession(sessionId, distroId)
+        }
     }
 
     fun increaseFontSize() {

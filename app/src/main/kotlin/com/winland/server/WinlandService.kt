@@ -392,14 +392,14 @@ class WinlandService : LifecycleService() {
 
     private fun createNotification(): Notification {
         val channelId = "winland_service"
-        val channel = NotificationChannel(channelId, "Winland Server", NotificationManager.IMPORTANCE_LOW)
+        val channel = NotificationChannel(channelId, "Winland", NotificationManager.IMPORTANCE_LOW)
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.createNotificationChannel(channel)
 
         return NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Winland Server - Active")
+            .setContentTitle("Winland - Active")
             .setContentText("Linux session running. Stop service before uninstalling to protect /sdcard.")
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_stat_winland)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()

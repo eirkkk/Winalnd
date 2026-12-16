@@ -31,12 +31,12 @@ object WinlandBatteryBridge {
         if (receiver != null) return
         val next = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
-                runCatching { update(base, intent) }
+                runCatching { update(base, intent, currentNowUa(ctx)) }
             }
         }
         receiver = next
         val sticky = context.registerReceiver(next, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        if (sticky != null) update(base, sticky)
+        if (sticky != null) update(base, sticky, currentNowUa(context))
     }
 
     @Synchronized
@@ -51,7 +51,7 @@ object WinlandBatteryBridge {
         val base = baseDir ?: File(context.filesDir, "power_supply").also { baseDir = it }
         val sticky = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         ensureLayout(base)
-        if (sticky != null) update(base, sticky)
+        if (sticky != null) update(base, sticky, currentNowUa(context))
     }
 
     private fun ensureLayout(base: File) {
@@ -79,7 +79,7 @@ object WinlandBatteryBridge {
         writeIfMissing(base, "AC/type", "Mains")
         writeIfMissing(base, "AC/scope", "System")
         writeIfMissing(base, "AC/online", "0")
-        if (!File(base, "BAT0/uevent").isFile) writeUevent(base, 50, "Discharging", false, 3800000, "Li-ion", 300)
+        if (!File(base, "BAT0/uevent").isFile) writeUevent(base, 50, "Discharging", false, 3800000, "Li-ion", 300, 0, 0)
         if (!File(base, "AC/uevent").isFile) writeAcUevent(base, false)
         makeReadable(base)
     }
@@ -92,7 +92,14 @@ object WinlandBatteryBridge {
         }
     }
 
-    private fun update(base: File, intent: Intent) {
+    /** Signed instantaneous current in µA (negative while discharging); 0 when unsupported. */
+    private fun currentNowUa(context: Context): Int {
+        val bm = context.getSystemService(BatteryManager::class.java) ?: return 0
+        val value = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+        return if (value == Int.MIN_VALUE) 0 else value
+    }
+
+    private fun update(base: File, intent: Intent, currentUaRaw: Int) {
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
         val percent = if (level >= 0 && scale > 0) (level * 100 / scale).coerceIn(0, 100) else 50
@@ -139,10 +146,13 @@ object WinlandBatteryBridge {
         write(base, "BAT0/energy_full", DESIGN_ENERGY_UWH.toString())
         write(base, "BAT0/energy_full_design", DESIGN_ENERGY_UWH.toString())
         write(base, "BAT0/energy_now", energyNow.toString())
-        write(base, "BAT0/current_now", "0")
-        write(base, "BAT0/power_now", "0")
+        // Portal 3.2.1 (#24): report real charge/discharge power so UPower's
+        // EnergyRate is meaningful. power_now (µW) = |current (µA)| * voltage (µV) / 1e6.
+        val powerNowUw = (kotlin.math.abs(currentUaRaw.toLong()) * voltage / 1_000_000L).toInt()
+        write(base, "BAT0/current_now", currentUaRaw.toString())
+        write(base, "BAT0/power_now", powerNowUw.toString())
         write(base, "AC/online", if (plugged) "1" else "0")
-        writeUevent(base, percent, status, plugged, voltage, technology, temperature)
+        writeUevent(base, percent, status, plugged, voltage, technology, temperature, currentUaRaw, powerNowUw)
         writeAcUevent(base, plugged)
     }
 
@@ -154,6 +164,8 @@ object WinlandBatteryBridge {
         voltage: Int,
         technology: String,
         temperature: Int,
+        currentNow: Int,
+        powerNow: Int,
     ) {
         val chargeNow = DESIGN_CHARGE_UAH * percent / 100
         val energyNow = DESIGN_ENERGY_UWH * percent / 100
@@ -165,6 +177,8 @@ object WinlandBatteryBridge {
             appendLine("POWER_SUPPLY_TECHNOLOGY=$technology")
             appendLine("POWER_SUPPLY_CYCLE_COUNT=0")
             appendLine("POWER_SUPPLY_VOLTAGE_NOW=$voltage")
+            appendLine("POWER_SUPPLY_CURRENT_NOW=$currentNow")
+            appendLine("POWER_SUPPLY_POWER_NOW=$powerNow")
             appendLine("POWER_SUPPLY_CAPACITY=$percent")
             appendLine("POWER_SUPPLY_CHARGE_NOW=$chargeNow")
             appendLine("POWER_SUPPLY_CHARGE_FULL=$DESIGN_CHARGE_UAH")

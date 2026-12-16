@@ -32,19 +32,22 @@
  *       uint32_t path_off;     // offset of guest path within strings
  *       uint32_t argc;
  *       uint32_t envc;
- *       uint32_t argv_off[MAX_ARGS];   // offsets within strings
- *       uint32_t envp_off[MAX_ENV];
+ *       uint32_t vec_off;      // (v13) offset vector, see below
+ *       ...
  *   };
  *
- * Strings follow the header back-to-back, NUL-terminated. argv_off[i]
- * and envp_off[i] are byte offsets from the start of the strings area.
- * path_off is the same. Reader can mmap header + strings as a single
- * region and use the offsets directly to point at NUL-terminated C
- * strings.
+ * Strings follow the header back-to-back, NUL-terminated. Since v13 the
+ * argv and envp string offsets (bytes from the start of the strings
+ * area, argv first) form a uint32 vector at vec_off, 4-aligned after
+ * the strings, so the entry count is not baked into the header.
+ * path_off is a strings offset too. Reader can mmap the whole state as
+ * a single region and use the offsets directly to point at
+ * NUL-terminated C strings.
  *
- * No allocations on the reader side: argv_buf[] / envp_buf[] arrays
- * of (argc + 1) / (envc + 1) `const char *` (with the trailing NULL)
- * are built by indexing strings + argv_off[i].
+ * The reader fills caller-provided argv_buf[] / envp_buf[] arrays of
+ * (argc + 1) / (envc + 1) `const char *` (with the trailing NULL);
+ * tawcroot_exec_state_counts() reports argc/envc so the caller can
+ * size them.
  *
  * Endianness: same-machine fd handoff, so host endianness throughout.
  * No portability concerns — the writer and reader are the same binary
@@ -95,14 +98,35 @@ extern "C" {
 /* v9: pinned executable descriptor survives the internal re-exec. */
 /* v10: transport the complete runtime bind table instead of truncating at 16. */
 /* v12: 256 binds (a Flatpak sandbox mounts ~80 over the session's). */
-#define TAWCROOT_EXEC_STATE_VERSION 12
-/* MAX_ARGS at 4096: shell glob expansions, linker invocations, and
- * pacman hooks routinely pass hundreds-to-thousands of args; the kernel
- * allows ~2 MB of argv strings. MAX_ENV at 1024 covers the busiest bash
- * + profile.d environments. Each entry costs 4 bytes in the (BSS, not
- * stack) header. */
-#define TAWCROOT_EXEC_STATE_MAX_ARGS 4096
-#define TAWCROOT_EXEC_STATE_MAX_ENV  1024
+/* v13: argv/envp offsets move out of fixed header arrays into a vector
+ * after the strings (vec_off), so entry counts are bounded by the
+ * kernel's byte budget instead of 4096 args / 1024 env strings. */
+/* v14: bind_ro[] bytes carry the source kind too (TAWCROOT_BIND_FLAG_*),
+ * so the child re-adds a bind from its parent's canonical source
+ * without re-reading the source's /proc link or retrying a file as a
+ * directory. */
+/* v15: bind_fd_plus_one[] — a bind's reserved anchor descriptor is
+ * exec-inheritable (path.c), so the child adopts it by number instead
+ * of re-opening every bind source on every guest exec (an openat, a
+ * dup into the reserved zone and a close per bind: ~150 syscalls per
+ * exec in a desktop session's ~50 binds). 0 = re-open by path. */
+#define TAWCROOT_EXEC_STATE_VERSION 15
+
+/* bind_ro[] byte layout (exec state and supervisor args). */
+#define TAWCROOT_BIND_FLAG_RO        0x1
+/* The source string is the parent's canonical directory / file path
+ * (the kernel's own resolution, not a borrowed /proc fd). */
+#define TAWCROOT_BIND_FLAG_CANON_DIR  0x2
+#define TAWCROOT_BIND_FLAG_CANON_FILE 0x4
+/* Linux bounds execve by bytes, not entries: strings plus one pointer
+ * each against min(RLIMIT_STACK / 4, 6 MiB). An entry costs at least
+ * 9 bytes (an empty string's NUL + its pointer), so no execve the
+ * kernel accepts has more entries than this. Glob expansions (`cp
+ * *.jpg dst/` over thousands of files), linker and `ar` invocations
+ * and xargs batches sized from ARG_MAX all rely on it. */
+#define TAWCROOT_EXEC_MAX_ENTRIES   ((6 * 1024 * 1024) / 9)
+#define TAWCROOT_EXEC_STATE_MAX_ARGS TAWCROOT_EXEC_MAX_ENTRIES
+#define TAWCROOT_EXEC_STATE_MAX_ENV  TAWCROOT_EXEC_MAX_ENTRIES
 #define TAWCROOT_EXEC_STATE_MAX_BINDS TAWCROOT_MAX_BINDS
 #define TAWCROOT_EXEC_STATE_MAX_SHM   64
 
@@ -113,8 +137,10 @@ typedef struct {
 	uint32_t path_off;
 	uint32_t argc;
 	uint32_t envc;
-	uint32_t argv_off[TAWCROOT_EXEC_STATE_MAX_ARGS];
-	uint32_t envp_off[TAWCROOT_EXEC_STATE_MAX_ENV];
+	/* v13: byte offset from the buffer start of a uint32 vector of
+	 * argc + envc string offsets (argv first), 4-aligned, after the
+	 * strings. */
+	uint32_t vec_off;
 	/* Phase 2g: tawcroot per-process state to re-establish in
 	 * --exec-child. A 0 offset means "absent" (no rootfs view active /
 	 * no guest_exe stash). Bind specs are paired src/dst pointers
@@ -130,6 +156,8 @@ typedef struct {
 	 * root-view RO bit (path.h tawcroot_root_ro). */
 	uint8_t  bind_ro[TAWCROOT_EXEC_STATE_MAX_BINDS];
 	uint32_t root_ro;
+	/* v15: the parent's inherited anchor fd + 1 per bind; 0 = absent. */
+	uint32_t bind_fd_plus_one[TAWCROOT_EXEC_STATE_MAX_BINDS];
 	/* /dev/shm name table. fd numbers are inherited verbatim because
 	 * the internal memfds are non-CLOEXEC and survive execveat. */
 	uint32_t n_shm;
@@ -155,9 +183,29 @@ typedef struct {
 	uint32_t kern_root_fd_plus_one;
 } tawcroot_exec_state_header;
 
-/* Total memfd bytes when both header + strings are written. */
-static inline size_t tawcroot_exec_state_total_bytes(uint32_t string_bytes)
-{ return sizeof(tawcroot_exec_state_header) + string_bytes; }
+/* Where the offset vector starts for a given string-pool size. */
+static inline size_t tawcroot_exec_state_vec_off(size_t string_bytes)
+{ return (sizeof(tawcroot_exec_state_header) + string_bytes + 3u) & ~(size_t)3u; }
+
+/* Total memfd bytes: header + strings + offset vector. */
+static inline size_t tawcroot_exec_state_total_bytes(size_t string_bytes,
+						     size_t n_entries)
+{ return tawcroot_exec_state_vec_off(string_bytes) + n_entries * sizeof(uint32_t); }
+
+/* The validated argv+envp offset vector of a mapped state, or NULL when
+ * `size` cannot hold it. Strings are NOT checked here. */
+static inline const uint32_t *tawcroot_exec_state_vec(
+	const tawcroot_exec_state_header *h, size_t size)
+{
+	size_t n = (size_t)h->argc + (size_t)h->envc;
+	if (h->vec_off & 3u) return (const uint32_t *)0;
+	if ((size_t)h->vec_off < sizeof *h + (size_t)h->string_bytes)
+		return (const uint32_t *)0;
+	if ((size_t)h->vec_off > size ||
+	    n > (size - (size_t)h->vec_off) / sizeof(uint32_t))
+		return (const uint32_t *)0;
+	return (const uint32_t *)((const char *)h + h->vec_off);
+}
 
 /* Result of unpacking. Strings live in an opaque buffer the caller
  * owns (typically the mmap'd memfd region); argv/envp are arrays of
@@ -181,6 +229,7 @@ typedef struct {
 	const char  *bind_src[TAWCROOT_EXEC_STATE_MAX_BINDS];
 	const char  *bind_dst[TAWCROOT_EXEC_STATE_MAX_BINDS];
 	unsigned char bind_ro[TAWCROOT_EXEC_STATE_MAX_BINDS];
+	uint32_t     bind_fd_plus_one[TAWCROOT_EXEC_STATE_MAX_BINDS];
 	uint32_t     root_ro;
 	uint32_t     n_shm;
 	const char  *shm_name[TAWCROOT_EXEC_STATE_MAX_SHM];
@@ -203,6 +252,7 @@ typedef struct {
 	const char *const *bind_src;        /* size n_binds */
 	const char *const *bind_dst;        /* size n_binds */
 	const unsigned char *bind_ro;       /* size n_binds; NULL = all RW */
+	const uint32_t    *bind_fd_plus_one; /* size n_binds; NULL = re-open all */
 	uint32_t           root_ro;
 	uint32_t           n_shm;
 	const char *const *shm_name;        /* size n_shm */
@@ -253,9 +303,14 @@ size_t tawcroot_exec_state_estimate_bytes(const char *path,
  * Returns 0 on success, -EINVAL on bad magic / version / sizes /
  * out-of-range offsets.
  */
+/* Validated argc/envc of a mapped state (magic, version, vector bounds),
+ * for sizing tawcroot_exec_state_read's arrays. 0 or -EINVAL. */
+long tawcroot_exec_state_counts(const void *buf, size_t buf_size,
+                                uint32_t *argc, uint32_t *envc);
+
 long tawcroot_exec_state_read(const void *buf, size_t buf_size,
-                              const char **argv_buf, /* MAX_ARGS+1 */
-                              const char **envp_buf, /* MAX_ENV+1  */
+                              const char **argv_buf, /* argc+1 */
+                              const char **envp_buf, /* envc+1 */
                               tawcroot_exec_state *out);
 
 #ifdef __cplusplus

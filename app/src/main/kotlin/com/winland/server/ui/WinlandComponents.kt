@@ -1,6 +1,15 @@
 package com.winland.server.ui
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -9,6 +18,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
@@ -18,12 +31,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.winland.server.ui.theme.WinlandCardShape
+import com.winland.server.ui.theme.WinlandPillDark
+import com.winland.server.ui.theme.WinlandPillLightBg
+import com.winland.server.ui.theme.WinlandPillLightText
+import com.winland.server.ui.theme.WinlandPillText
+import com.winland.server.ui.theme.WinlandSuccessDot
 
 /**
  * Shared Winland design components (Phase 1 of the redesign).
@@ -76,13 +96,21 @@ fun SectionHeader(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+        Spacer(Modifier.width(10.dp))
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
@@ -98,25 +126,75 @@ enum class BadgeTone { Info, Success, Warning, Error, Neutral }
 fun StatusBadge(
     text: String,
     tone: BadgeTone = BadgeTone.Neutral,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    pulse: Boolean = false
 ) {
-    val (container, content) = when (tone) {
-        BadgeTone.Info -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-        BadgeTone.Success -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
-        BadgeTone.Warning -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
-        BadgeTone.Error -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
-        BadgeTone.Neutral -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+    val (container, content) = if (pulse) {
+        // Live state: the dashboard's rose pill with an emerald radar dot.
+        if (isSystemInDarkTheme()) WinlandPillDark to WinlandPillText
+        else WinlandPillLightBg to WinlandPillLightText
+    } else {
+        when (tone) {
+            BadgeTone.Info -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+            BadgeTone.Success -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+            BadgeTone.Warning -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+            BadgeTone.Error -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+            BadgeTone.Neutral -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+        }
     }
     Surface(
         modifier = modifier,
-        shape = androidx.compose.foundation.shape.CircleShape,
+        shape = CircleShape,
         color = container,
         contentColor = content
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (pulse) {
+                RadarDot()
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+/** Emerald radar dot: expanding ring + solid core, 2s loop. */
+@Composable
+private fun RadarDot() {
+    val transition = rememberInfiniteTransition(label = "radar")
+    val scale by transition.animateFloat(
+        initialValue = 0.95f,
+        targetValue = 1.25f,
+        animationSpec = infiniteRepeatable(tween(2000, easing = LinearEasing), RepeatMode.Reverse),
+        label = "radarScale"
+    )
+    val alpha by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.9f,
+        animationSpec = infiniteRepeatable(tween(2000, easing = LinearEasing), RepeatMode.Reverse),
+        label = "radarAlpha"
+    )
+    Box(modifier = Modifier.size(12.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .size(10.dp)
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .alpha(alpha)
+                .clip(CircleShape)
+                .background(WinlandSuccessDot)
+        )
+        Box(
+            Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(WinlandSuccessDot)
         )
     }
 }

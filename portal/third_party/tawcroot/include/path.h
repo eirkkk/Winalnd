@@ -60,6 +60,8 @@ typedef struct {
 	                  * fidelity consumers (statfs ST_RDONLY, linkat's
 	                  * src EXDEV) — NEVER for enforcement, which
 	                  * already happened inside the translator. */
+	int   sys_owner; /* 1 → resolved guest path lies in a root-owned
+	                  * system tree (`/`, `/usr`, `/etc`, etc.). */
 } tawcroot_path_result;
 
 /* Resolution mode — see notes/tawcroot/path-translation.md §"Translation rules" for the
@@ -132,6 +134,14 @@ tawcroot_path_result tawcroot_path_translate(const char *guest_path,
 					     tawcroot_path_mode mode,
 					     tawcroot_path_intent intent);
 
+/* As tawcroot_path_translate, where guest_path[0..trusted_len) is a
+ * guest-absolute directory the kernel resolved (from
+ * tawcroot_fd_to_guest_abs_canon with *canonical set): the resolver
+ * does not re-probe it for symlinks. */
+tawcroot_path_result tawcroot_path_translate_trusted(const char *guest_path,
+		size_t trusted_len, char *out_suffix, size_t out_cap,
+		tawcroot_path_mode mode, tawcroot_path_intent intent);
+
 /* Configure paths to the host root and to the in-rootfs `/proc` mirror
  * for reverse-translation. Set at init from main.c / rootfs_smoke.c. */
 extern char tawcroot_rootfs_host_path[4096];
@@ -185,6 +195,12 @@ struct tawcroot_bind {
 	 * but retain the peer fd path across exec. Never retain /proc/self/fd:
 	 * a child may legitimately close those before its next exec. */
 	char   exec_src[64];
+	/* 1 → src_fd is this entry's own reserved, exec-inheritable
+	 * (non-CLOEXEC) anchor: --exec-child adopts it by number instead
+	 * of re-opening src (exec_state v15). 0 for the shared pseudo
+	 * root and for a bind retired before an exec (its fd is then
+	 * CLOEXEC, so it never reaches the next image). */
+	int    inherit;
 };
 
 extern struct tawcroot_bind tawcroot_binds[TAWCROOT_MAX_BINDS];
@@ -207,8 +223,24 @@ extern int tawcroot_root_ro;
  * filter is installed; the call opens the src dir via raw `openat`.
  * The new bind is added with `active = 1`. Non-zero `read_only` marks
  * the bind RO (write-intent translations into it are -EROFS). */
+/* As tawcroot_path_add_bind, for a source string that is already the
+ * kernel's canonical path of a directory (kind 1) or a file (kind 2) —
+ * a parent's bind table across exec: skips re-reading the /proc link
+ * and, for a file, opening the file itself. Kind 0 is add_bind. */
+long tawcroot_path_add_bind_known(const char *src_host, const char *dst_guest,
+				  int read_only, int kind);
 long tawcroot_path_add_bind(const char *src_host, const char *dst_guest,
                             int read_only);
+/* As add_bind_known, adopting `fd` — the previous image's inherited
+ * anchor of the same canonical source — instead of opening the source.
+ * Falls back to add_bind_known when `fd` is not an open, inheritable
+ * descriptor in the reserved zone. */
+long tawcroot_path_adopt_bind(const char *src_host, const char *dst_guest,
+			      int read_only, int kind, int fd);
+/* Before an exec: retired (inactive) binds that own an inheritable
+ * anchor no active bind shares get FD_CLOEXEC, so only the binds the
+ * exec state lists cross into the new image. Once per bind. */
+void tawcroot_path_retire_inactive_bind_fds(void);
 
 /* Pseudo-object fd-bind anchor: the reserved, non-CLOEXEC O_PATH fd of
  * the KERNEL root backing /proc/self/fd/N file binds. ensure() opens
@@ -223,7 +255,8 @@ void tawcroot_pseudo_root_adopt(int fd);
 /* mount(2) emulation, process-local: no kernel mount or namespace is
  * created. bind_guest binds a guest source (recursive: its submounts
  * too); bind_host a host path (procfs, tmpfs dirs). A new mount covers
- * the binds at or below its target. bind_set_ro is a bind remount;
+ * the binds at or below its target. bind_set_ro is a bind remount
+ * (recursive: mount_setattr's AT_RECURSIVE, the binds below too);
  * unmount deactivates the bind at `dst` (no leading '/'), detach also
  * those below. bind_unlink_guard moves an unlinked bind source aside
  * (1 = done; the caller skips its unlink). */
@@ -231,7 +264,8 @@ long tawcroot_path_bind_guest(const char *source, const char *target,
 			      int recursive);
 long tawcroot_path_bind_host(const char *src_host, const char *target,
 			     int read_only);
-long tawcroot_path_bind_set_ro(const char *target, int read_only);
+long tawcroot_path_bind_set_ro(const char *target, int read_only,
+			       int recursive);
 void tawcroot_path_unmount(const char *dst, int detach);
 int  tawcroot_path_bind_unlink_guard(int dirfd, const char *name);
 
@@ -292,8 +326,22 @@ long tawcroot_proc_fd_to_host_path(int fd, char *out, size_t out_cap);
  * The fd may point into the rootfs or an active bind source. Output starts
  * with "/" and is NUL-terminated. */
 long tawcroot_fd_to_guest_abs(int fd, char *out, size_t out_cap);
-/* Remember the guest name `fd` was opened by (see path.c). */
-void tawcroot_fd_name_note(int fd, const char *guest_abs);
+/* Same; *canonical is set when the answer is the kernel's own
+ * resolution of the fd (its /proc link), not a remembered name, so
+ * tawcroot_path_translate_trusted may skip re-probing it. */
+long tawcroot_fd_to_guest_abs_canon(int fd, char *out, size_t out_cap,
+				    int *canonical);
+/* Same, for a caller that already read the fd's host path (its
+ * /proc/self/fd link, as tawcroot_proc_fd_to_host_path returns it):
+ * saves the second readlink. */
+long tawcroot_fd_to_guest_abs_host(int fd, const char *host, size_t n,
+				   char *out, size_t out_cap);
+/* Remember the guest name `fd` was opened by (see path.c). `dir_fallback`
+ * marks an O_PATH fd handed out for a read-only open of a directory the
+ * host lets us search but not list (syscalls_fs.c handle_openat). */
+void tawcroot_fd_name_note(int fd, const char *guest_abs, int dir_fallback);
+/* Whether `fd` is still such a stand-in (same inode as when noted). */
+int tawcroot_fd_is_dir_fallback(int fd);
 /* Open a listing of the bind children beneath the unreadable guest
  * directory `guest_abs` (folded, absolute) in place of the directory
  * itself (see path.c). -ENOENT when there is none to show. */

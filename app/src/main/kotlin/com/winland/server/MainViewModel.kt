@@ -208,7 +208,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return ThemeSettings(
             followSystemTheme = prefs.getBoolean("theme_follow_system", true),
             darkModeEnabled = prefs.getBoolean("theme_dark_enabled", true),
-            dynamicColorEnabled = prefs.getBoolean("theme_dynamic_color", true)
+            dynamicColorEnabled = prefs.getBoolean("theme_dynamic_color", false)
         )
     }
 

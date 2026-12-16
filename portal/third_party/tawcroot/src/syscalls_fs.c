@@ -125,6 +125,12 @@ static void proc_exe_substitute(struct tawcroot_path_scratch *scratch,
 	const char *cls = path;
 	if (dirfd != AT_FDCWD && path[0] != '/' &&
 	    tawcroot_could_be_proc_relative(path)) {
+		/* The exe classifier matches a literal final component. Avoid
+		 * resolving dirfd through procfs for ordinary filenames. */
+		const char *leaf = path;
+		for (const char *p = path; *p; p++)
+			if (*p == '/') leaf = p + 1;
+		if (!tawc_streq(leaf, "exe")) return;
 		char *composed = scratch->buf[2];
 		if (tawcroot_compose_fd_relative(dirfd, path, composed,
 						 TAWCROOT_PATH_SCRATCH_SIZE) > 0)
@@ -172,6 +178,7 @@ struct fs_path {
 	                    * linkat src), never enforcement. 0 on the
 	                    * dirfd-passthrough branch (outside-view fds
 	                    * aren't ours to police). */
+	int         sys_owner; /* 1 = system tree, 0 = user tree, -1 = check fd */
 	const char *path;
 };
 
@@ -185,8 +192,11 @@ static long translate_local(struct tawcroot_path_scratch *scratch, int slot,
 			    int dirfd, tawcroot_path_mode mode,
 			    tawcroot_path_intent intent,
 			    struct fs_path *out);
+struct fd_host_memo;
 static void fakeown_stat_decorate(struct stat *st,
-				  const struct fs_path *t);
+				  const struct fs_path *t,
+				  int fd_fallback,
+				  const struct fd_host_memo *memo);
 
 /* Pick the resolution mode for an openat based on the kernel flags.
  * O_NOFOLLOW + O_PATH means "don't follow the leaf even if it's a
@@ -280,7 +290,7 @@ static long open_emulated_leaf(int dirfd, const char *path, int flags,
  * opens a bind's destination without O_NOFOLLOW; a file destination
  * under an rbind of / (/newroot/usr/lib/os-release) otherwise read
  * back as its rootfs alias, and the bind landed outside the sandbox. */
-static void note_fd_name(int fd, int dirfd, const char *gpath)
+static void note_fd_name(int fd, int dirfd, const char *gpath, int dir_fallback)
 {
 	TAWCROOT_PATH_SCRATCH_AUTO(s);
 	const size_t cap = TAWCROOT_PATH_SCRATCH_SIZE;
@@ -300,7 +310,7 @@ static void note_fd_name(int fd, int dirfd, const char *gpath)
 	if (tawc_str_append(abs, cap, &n, rel)) return;
 	name[0] = '/';
 	if (tawcroot_path_fold_absolute(abs, name + 1, cap - 1) < 0) return;
-	tawcroot_fd_name_note(fd, name);
+	tawcroot_fd_name_note(fd, name, dir_fallback);
 }
 
 static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
@@ -320,6 +330,7 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	 * and has to keep resolving the link itself. */
 	if (!(flags & O_NOFOLLOW))
 		proc_exe_substitute(scratch, dirfd, path);
+	int pad_open = !(flags & (O_PATH | O_DIRECTORY)) && tawcroot_gamepad_path(path);
 	flags = tawcroot_gamepad_open_flags(path, flags);
 	/* The "/proc/..." name of a procfs path reached through a /proc
 	 * dirfd or another bind of /proc (bubblewrap's proc_fd and
@@ -420,12 +431,13 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	 * translator returns -ENOENT, matching what a host with no
 	 * /dev/shm dir would do. */
 
-	/* Narrower-mode reopen of our own memfd via /proc/self/fd/<n>:
-	 * SELinux denies it; see the retry below. Parsed before
-	 * translation reuses the scratch. */
+	/* Reopen of our own memfd via /proc/self/fd/<n> (any access mode,
+	 * including through a /proc dirfd or bwrap's /oldroot/proc):
+	 * Android SELinux denies `open` on memfds; see the retry below.
+	 * Parsed before translation reuses the scratch. */
 	int self_fd = -1;
-	if ((flags & O_ACCMODE) != O_RDWR && tawc_starts_with(path, "/proc/"))
-		self_fd = tawcroot_proc_self_fd_num(path);
+	if (!(flags & O_PATH) && tawc_starts_with(pc, "/proc/"))
+		self_fd = tawcroot_proc_self_fd_num(pc);
 
 	struct fs_path t;
 	long e = translate_local(scratch, 0, dirfd, openat_mode(flags),
@@ -463,6 +475,18 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 			return TAWC_EEXIST;
 	}
 	if (e) return e;
+
+	/* The mount table reached by another spelling (/etc/mtab,
+	 * /proc/mounts): answer it like the canonical name above. */
+	if ((flags & O_ACCMODE) == O_RDONLY && !(flags & (O_PATH | O_DIRECTORY)) &&
+	    !t.is_root) {
+		long m = tawcroot_proc_mounts_open_at(t.fd, t.path);
+		if (m != TAWC_ENOSYS) {
+			if (m >= 0 && (flags & O_CLOEXEC) == 0)
+				(void)tawc_fcntl((int)m, F_SETFD, 0);
+			return m;
+		}
+	}
 
 	/* Empty t.path → guest asked for "/" or for a bind dst's root.
 	 * Pass "." so the kernel resolves it to the dir t.fd points at;
@@ -570,9 +594,11 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	/* See the O_CREAT retry above: the leaf turned out not to exist,
 	 * so the create the guest asked for would have been real — EROFS. */
 	if (erofs_creat_retry && fd == TAWC_ENOENT) return TAWC_EROFS;
+	if (fd >= 0 && pad_open)
+		fd = tawcroot_gamepad_reader((int)fd, flags);
 	if (fd >= 0 && ((flags & O_PATH) || path_fallback) &&
 	    t.fd != tawcroot_rootfs_fd)
-		note_fd_name((int)fd, dirfd, gpath);
+		note_fd_name((int)fd, dirfd, gpath, path_fallback);
 	if (path_fallback) {
 		TAWCROOT_PATH_SCRATCH_AUTO(ls);
 		long gl = tawcroot_fd_to_guest_abs((int)fd, ls->buf[0],
@@ -639,16 +665,43 @@ static void stat_fix_nlink_in_store(int fd, const char *path,
  * live elsewhere — skips /system binds, memfds) while a store is open
  * pays one /proc/self/fd readlink; the sidecar read happens on actual
  * store hits only. Returns the count, or 0 for "not an object". */
+/* An fd's /proc/self/fd link, read at most once per stat call: the
+ * hardlink count and the fake-owner check both need it. `n` is 0 until
+ * read, then the length or -errno. */
+struct fd_host_memo {
+	long  n;
+	char *buf;  /* TAWCROOT_PATH_SCRATCH_SIZE bytes, once read */
+	/* Borrowed only when the link is actually read, so a stat that
+	 * never needs it nests no deeper in the scratch pool than before. */
+	struct tawcroot_path_scratch *scratch;
+};
+
+static void fd_host_memo_release(struct fd_host_memo *memo)
+{
+	if (memo->scratch) tawcroot_path_scratch_release(memo->scratch);
+	memo->scratch = 0;
+}
+
+#define FD_HOST_MEMO_AUTO(name) \
+	__attribute__((cleanup(fd_host_memo_release))) \
+	struct fd_host_memo name = { 0, 0, 0 }
+
 static unsigned long fd_object_nlink(int fd, unsigned int mode,
-				     unsigned long nlink, unsigned long dev)
+				     unsigned long nlink, unsigned long dev,
+				     struct fd_host_memo *memo)
 {
 	if (tawcroot_store_link_fd < 0) return 0;
 	if (nlink != 1 || dev != tawcroot_store_dev) return 0;
 	if (!S_ISREG(mode) && !S_ISLNK(mode)) return 0;
-	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
-	char *hostp = scratch->buf[0];
-	long n = tawcroot_proc_fd_to_host_path(fd, hostp,
-					       TAWCROOT_PATH_SCRATCH_SIZE);
+	if (memo->n == 0) {
+		memo->scratch = tawcroot_path_scratch_acquire();
+		memo->buf = memo->scratch->buf[0];
+		memo->n = tawcroot_proc_fd_to_host_path(fd, memo->buf,
+						TAWCROOT_PATH_SCRATCH_SIZE);
+		if (memo->n == 0) memo->n = TAWC_EINVAL;
+	}
+	const char *hostp = memo->buf;
+	long n = memo->n;
 	if (n <= 0) return 0;
 	char tok[TAWCROOT_LINK_TOKEN_MAX];
 	if (!tawcroot_link_host_path_token(hostp, tok, sizeof tok)) return 0;
@@ -659,15 +712,23 @@ static unsigned long fd_object_nlink(int fd, unsigned int mode,
  * The policy lives in fakeown.c; here we just relay kernel values and
  * stamp the caller's override into `struct stat` layout. */
 static void fakeown_stat_decorate(struct stat *st,
-				  const struct fs_path *t)
+				  const struct fs_path *t,
+				  int fd_fallback,
+				  const struct fd_host_memo *memo)
 {
 	struct fakeown_path_ctx ctx;
-	if (t && !t->is_root) {
-		ctx.dirfd = t->fd;
-		ctx.rel   = t->path;
+	ctx.fd_host     = memo && memo->n > 0 ? memo->buf : NULL;
+	ctx.fd_host_len = memo && memo->n > 0 ? memo->n : 0;
+	if (t) {
+		ctx.dirfd     = t->is_root ? -1 : t->fd;
+		ctx.rel       = t->is_root ? NULL : t->path;
+		ctx.sys_owner = (t->sys_owner == 1);
+		ctx.fd_check  = (t->sys_owner < 0) ? t->fd : -1;
 	} else {
-		ctx.dirfd = -1;
-		ctx.rel   = NULL;
+		ctx.dirfd     = -1;
+		ctx.rel       = NULL;
+		ctx.sys_owner = 0;
+		ctx.fd_check  = fd_fallback;
 	}
 	unsigned int nu, ng, nm;
 	tawcroot_fakeown_decorate(&ctx, (unsigned int)st->st_uid,
@@ -686,14 +747,156 @@ static void fakeown_stat_decorate(struct stat *st,
  * decorate the kernel-filled `local` to the fake-owner view and copy
  * it to the guest's out-pointer. `t` is the translated path (record
  * lookup rides it); NULL means fd-relative (fstat-style: records are
- * path-side only). Returns `rv` or the copy's -EFAULT. */
+ * path-side only, `fd_fallback` checks system-tree ownership).
+ * Returns `rv` or the copy's -EFAULT. */
 static long finish_stat(long rv, struct stat *local, struct stat *guest_out,
-			const struct fs_path *t)
+			const struct fs_path *t, int fd_fallback,
+			const struct fd_host_memo *memo)
 {
 	if (rv != 0) return rv;
-	fakeown_stat_decorate(local, t);
+	fakeown_stat_decorate(local, t, fd_fallback, memo);
 	long ce = tawc_copy_to_guest(guest_out, local, sizeof *local);
 	return ce < 0 ? ce : 0;
+}
+
+/* Synthesize stat metadata for the guest rootfs backing filesystem's
+ * block device when Android's SELinux denies getattr on `/dev/block/...`.
+ *
+ * Linux storage monitors (`QStorageInfo` + `Storage::resolveToPhysicalDisks`
+ * in Caelestia, `lsblk`, etc.) stat the device path named in
+ * `/proc/self/mountinfo` for the active volume and check `S_ISBLK(st_mode)`
+ * + `st_rdev` before looking up `/sys/dev/block/<major>:<minor>`. On a
+ * desktop Linux host, non-root users can stat `/dev/nvme0n1p2` (mode 0660)
+ * while open() returns EACCES; on Android, SELinux blocks even stat().
+ *
+ * Only fires AFTER the real stat/translate returned EACCES/ENOENT and ONLY
+ * when `guest_path` starts with `/dev/block/` and matches the mountinfo
+ * source for the rootfs's real `st_dev`. Streams `/proc/self/mountinfo`
+ * through the caller's scratch buffer to handle long Android mount tables
+ * within the SIGSYS stack frame budget. */
+static int match_mountinfo_blkdev_line(const char *line, const char *line_end,
+				       unsigned int target_maj,
+				       unsigned int target_min,
+				       const char *guest_path, size_t gpath_len)
+{
+	/* Fields: id parent maj:min root mountpoint opts ... - fstype source */
+	const char *c = line;
+	const char *maj_min = 0;
+	size_t maj_min_len = 0;
+	for (int nf = 0; nf < 3; nf++) {
+		while (c < line_end && (*c == ' ' || *c == '\t')) c++;
+		if (c >= line_end) return 0;
+		const char *s = c;
+		while (c < line_end && *c != ' ' && *c != '\t') c++;
+		if (nf == 2) {
+			maj_min = s;
+			maj_min_len = (size_t)(c - s);
+		}
+	}
+	const char *m = maj_min;
+	const char *mend = m + maj_min_len;
+	unsigned int maj = 0, min = 0;
+	if (m >= mend || *m < '0' || *m > '9') return 0;
+	while (m < mend && *m >= '0' && *m <= '9') {
+		maj = maj * 10u + (unsigned int)(*m - '0');
+		m++;
+	}
+	if (m >= mend || *m != ':') return 0;
+	m++;
+	if (m >= mend || *m < '0' || *m > '9') return 0;
+	while (m < mend && *m >= '0' && *m <= '9') {
+		min = min * 10u + (unsigned int)(*m - '0');
+		m++;
+	}
+	if (m != mend || maj != target_maj || min != target_min) return 0;
+
+	/* Advance past mountpoint and optional fields to "-" separator. */
+	while (c < line_end) {
+		while (c < line_end && (*c == ' ' || *c == '\t')) c++;
+		const char *s = c;
+		while (c < line_end && *c != ' ' && *c != '\t') c++;
+		if ((size_t)(c - s) == 1 && s[0] == '-') {
+			/* Skip fstype. */
+			while (c < line_end && (*c == ' ' || *c == '\t')) c++;
+			while (c < line_end && *c != ' ' && *c != '\t') c++;
+			/* Read source. */
+			while (c < line_end && (*c == ' ' || *c == '\t')) c++;
+			const char *src = c;
+			while (c < line_end && *c != ' ' && *c != '\t') c++;
+			size_t slen = (size_t)(c - src);
+			return slen == gpath_len && memcmp(src, guest_path, slen) == 0;
+		}
+	}
+	return 0;
+}
+
+static int stat_root_block_dev(const char *guest_path, char *buf,
+			       size_t buf_cap, struct stat *st)
+{
+	if (!guest_path || !tawc_starts_with(guest_path, "/dev/block/") ||
+	    buf_cap < 128 || tawcroot_rootfs_fd < 0)
+		return 0;
+
+	struct stat root_st;
+	if (TAWC_RAW(TAWC_SYS_fstat, tawcroot_rootfs_fd, (long)&root_st,
+		     0, 0, 0, 0) != 0)
+		return 0;
+	unsigned long long d = (unsigned long long)root_st.st_dev;
+	unsigned int target_maj = (unsigned int)(((d >> 8) & 0xfff) | ((d >> 32) & ~0xfffULL));
+	unsigned int target_min = (unsigned int)((d & 0xff) | ((d >> 12) & ~0xffULL));
+
+	long fd = TAWC_RAW(TAWC_SYS_openat, AT_FDCWD,
+			   (long)"/proc/self/mountinfo",
+			   O_RDONLY | O_CLOEXEC, 0, 0, 0);
+	if (fd < 0) return 0;
+
+	size_t gpath_len = tawc_strlen(guest_path);
+	size_t carry = 0;
+	int found = 0;
+	while (!found) {
+		long n = TAWC_RAW(TAWC_SYS_read, fd, (long)(buf + carry),
+				  (long)(buf_cap - 1 - carry), 0, 0, 0);
+		if (n <= 0) {
+			if (carry > 0 &&
+			    match_mountinfo_blkdev_line(buf, buf + carry,
+							target_maj, target_min,
+							guest_path, gpath_len))
+				found = 1;
+			break;
+		}
+		size_t total = carry + (size_t)n;
+		const char *p = buf;
+		const char *end = buf + total;
+		while (p < end) {
+			const char *nl = p;
+			while (nl < end && *nl != '\n') nl++;
+			if (nl == end) break;
+			if (match_mountinfo_blkdev_line(p, nl,
+							target_maj, target_min,
+							guest_path, gpath_len)) {
+				found = 1;
+				break;
+			}
+			p = nl + 1;
+		}
+		if (found) break;
+		carry = (size_t)(end - p);
+		if (carry >= buf_cap - 1) {
+			/* Overlong line: discard partial and keep scanning. */
+			carry = 0;
+		} else if (carry > 0 && p != buf) {
+			memmove(buf, p, carry);
+		}
+	}
+	TAWC_RAW(TAWC_SYS_close, fd, 0, 0, 0, 0, 0);
+	if (!found) return 0;
+
+	memset(st, 0, sizeof *st);
+	st->st_mode = S_IFBLK | 0660;
+	st->st_nlink = 1;
+	st->st_rdev = TAWC_MKDEV(target_maj, target_min);
+	st->st_blksize = 4096;
+	return 1;
 }
 
 static long handle_newfstatat(const tawcroot_syscall_args *args,
@@ -728,14 +931,15 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 			if (tawcroot_fd_is_reserved(dirfd)) return TAWC_EBADF;
 			long rv = TAWC_RAW(TAWC_SYS_fstatat, dirfd, (long)"",
 					   (long)&local, flags, 0, 0);
+			FD_HOST_MEMO_AUTO(memo);
 			if (rv == 0) {
 				unsigned long c = fd_object_nlink(
 					dirfd, local.st_mode, local.st_nlink,
-					(unsigned long)local.st_dev);
+					(unsigned long)local.st_dev, &memo);
 				if (c) local.st_nlink =
 					(__typeof__(local.st_nlink))c;
 			}
-			return finish_stat(rv, &local, out, NULL);
+			return finish_stat(rv, &local, out, NULL, dirfd, &memo);
 		}
 	}
 
@@ -747,8 +951,16 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 	/* lstat must see the magic link itself: libstdc++'s
 	 * filesystem::read_symlink rejects a non-S_IFLNK lstat with EINVAL
 	 * (FEX's compat tool dies on it). readlinkat synthesizes the target. */
-	if (!(flags & AT_SYMLINK_NOFOLLOW))
+	if (!(flags & AT_SYMLINK_NOFOLLOW)) {
 		proc_exe_substitute(scratch, dirfd, scratch->buf[0]);
+		int nk = tawcroot_namespace_kind_at(dirfd, scratch->buf[0],
+						    scratch->buf[3],
+						    TAWCROOT_PATH_SCRATCH_SIZE);
+		if (nk) {
+			tawcroot_namespace_stat(nk, &local);
+			return finish_stat(0, &local, out, NULL, -1, NULL);
+		}
+	}
 
 	{
 		const char *shm_name;
@@ -776,8 +988,18 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 		if (kind != TAWCROOT_PROC_SHADOW_NONE) {
 			long r = tawcroot_proc_shadow_stat(kind, &local);
 			if (r < 0) return r;
-			return finish_stat(0, &local, out, NULL);
+			return finish_stat(0, &local, out, NULL, -1, NULL);
 		}
+	}
+
+	/* Another guest's /proc/<pid>/root, as handle_openat resolves it:
+	 * Flatpak stats /proc/<app>/root/run/.userns before joining. */
+	if (scratch->buf[0][0] == '/' && scratch->buf[0][1] == 'p' &&
+	    tawcroot_proc_peer_root(scratch->buf[0], scratch->buf[3],
+				    TAWCROOT_PATH_SCRATCH_SIZE) > 0) {
+		long rv = TAWC_RAW(TAWC_SYS_fstatat, AT_FDCWD, (long)scratch->buf[3],
+				   (long)&local, flags & AT_SYMLINK_NOFOLLOW, 0, 0);
+		return finish_stat(rv, &local, out, NULL, -1, NULL);
 	}
 
 	tawcroot_path_mode pmode = (flags & AT_SYMLINK_NOFOLLOW)
@@ -789,7 +1011,13 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 	struct fs_path t;
 	long e = translate_local(scratch, 0, dirfd, pmode,
 				 TAWCROOT_PATH_INTENT_READ, &t);
-	if (e) return e;
+	if (e) {
+		if ((e == TAWC_EACCES || e == TAWC_ENOENT) &&
+		    stat_root_block_dev(scratch->buf[0], scratch->buf[2],
+					TAWCROOT_PATH_SCRATCH_SIZE, &local))
+			return finish_stat(0, &local, out, NULL, -1, NULL);
+		return e;
+	}
 
 	const char *resolved = t.path;
 	int         rv_flags = flags;
@@ -800,6 +1028,10 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 
 	long rv = TAWC_RAW(TAWC_SYS_fstatat, t.fd, (long)resolved,
 			   (long)&local, rv_flags, 0, 0);
+	if ((rv == TAWC_EACCES || rv == TAWC_ENOENT) &&
+	    stat_root_block_dev(scratch->buf[0], scratch->buf[2],
+				TAWCROOT_PATH_SCRATCH_SIZE, &local))
+		return finish_stat(0, &local, out, NULL, -1, NULL);
 	/* A namespace the kernel lacks but the emulation provides: lstat
 	 * shows a link like the ones the kernel has (cgroup's, always
 	 * present), so `[ -L /proc/self/ns/user ]` agrees with access(2). */
@@ -813,7 +1045,7 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 		else
 			stat_fix_nlink_in_store(t.fd, t.path, &local);
 	}
-	return finish_stat(rv, &local, out, &t);
+	return finish_stat(rv, &local, out, &t, -1, NULL);
 }
 
 /* Fetch a guest-pointer path string into a stack-local buffer through
@@ -845,6 +1077,44 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
  * the dirfd freely and systemd's path_is_root_at probe (chase.c)
  * misclassifies the rootfs and aborts with
  * `Assertion 'path_is_absolute(p)' failed`. */
+/* A dirfd on the kernel's procfs whose guest name no longer leads to
+ * it: bubblewrap opens proc_fd before its pivot_root, and a sandbox
+ * built without --proc has no /proc in the new root. The kernel still
+ * resolves names under the fd (bwrap's openat(proc_fd, "self") for the
+ * uid map of the nested user namespace that --dev's devpts mount
+ * needs), while the lifted "/proc/self" names nothing, or a directory
+ * of the new root. Those go to the kernel relative to the fd, short of the
+ * magic links that lead out of procfs (root, cwd, exe, fd/N,
+ * map_files), which keep the in-view answer. */
+static int fd_on_procfs(int fd)
+{
+	char host[64];
+	long n = tawcroot_proc_fd_to_host_path(fd, host, sizeof host);
+	return n >= 5 && !memcmp(host, "/proc", 5) && (n == 5 || host[5] == '/');
+}
+
+static int procfs_dirfd_outlives_view(int dirfd, const char *rel)
+{
+	if (!fd_on_procfs(dirfd)) return 0;
+	int after_fd = 0;
+	for (const char *c = rel; *c;) {
+		while (*c == '/') c++;
+		const char *e = c;
+		while (*e && *e != '/') e++;
+		size_t len = (size_t)(e - c);
+		if (len == 0) break;
+		if (after_fd ||
+		    (len == 4 && !memcmp(c, "root", 4)) ||
+		    (len == 3 && (!memcmp(c, "cwd", 3) || !memcmp(c, "exe", 3))) ||
+		    (len == 9 && !memcmp(c, "map_files", 9)) ||
+		    (len == 2 && c[0] == '.' && c[1] == '.'))
+			return 0;
+		after_fd = len == 2 && c[0] == 'f' && c[1] == 'd';
+		c = e;
+	}
+	return 1;
+}
+
 /* Honours the guest's dirfd for fd-relative resolution — see the big
  * comment above for why this matters. Returns `dirfd` itself in
  * `out->fd` and the literal guest-supplied path in `out->path` when
@@ -907,8 +1177,10 @@ static long translate_local(struct tawcroot_path_scratch *scratch, int slot,
 			if (path_buf[0] != 0) {
 				TAWCROOT_PATH_SCRATCH_AUTO(lift);
 				char *abs = lift->buf[0];
-				long al = tawcroot_fd_to_guest_abs(dirfd, abs,
-				                                   TAWCROOT_PATH_SCRATCH_SIZE);
+				int canon = 0;
+				long al = tawcroot_fd_to_guest_abs_canon(
+					dirfd, abs, TAWCROOT_PATH_SCRATCH_SIZE,
+					&canon);
 				if (al >= 0) {
 					size_t pos = (size_t)al;
 					long je = 0;
@@ -922,15 +1194,26 @@ static long translate_local(struct tawcroot_path_scratch *scratch, int slot,
 							TAWCROOT_PATH_SCRATCH_SIZE,
 							&pos, path_buf);
 					if (je) return je;
+					/* The dirfd's own path is the kernel's
+					 * resolution: the walk starts below it. */
 					tawcroot_path_result r =
-						tawcroot_path_translate(
-							abs, suffix,
-							suffix_cap, mode,
-							intent);
+						tawcroot_path_translate_trusted(
+							abs,
+							canon ? (size_t)al : 0,
+							suffix, suffix_cap,
+							mode, intent);
+					if ((r.err == TAWC_ENOENT ||
+					     (!r.err &&
+					      tawc_starts_with(abs, "/proc/"))) &&
+					    procfs_dirfd_outlives_view(dirfd,
+								       path_buf) &&
+					    (r.err || !fd_on_procfs(r.base_fd)))
+						goto kernel_relative;
 					if (r.err) return r.err;
-					out->fd      = r.base_fd;
-					out->is_root = (suffix[0] == 0);
-					out->ro      = r.ro;
+					out->fd        = r.base_fd;
+					out->is_root   = (suffix[0] == 0);
+					out->ro        = r.ro;
+					out->sys_owner = r.sys_owner;
 					{ long gl =
 						  tawcroot_fakeown_guard_leaf(
 							  suffix);
@@ -957,10 +1240,12 @@ static long translate_local(struct tawcroot_path_scratch *scratch, int slot,
 			 * the kernel's own empty-path semantics apply: -ENOENT
 			 * for most syscalls, the O_PATH-symlink magic for
 			 * readlinkat(fd, ""). */
+kernel_relative:;
 			long ce = tawc_str_copy(suffix, suffix_cap, path_buf);
 			if (ce < 0) return ce;
-			out->fd      = dirfd;
-			out->is_root = 0;
+			out->fd        = dirfd;
+			out->is_root   = 0;
+			out->sys_owner = -1;
 			/* The one route the translator never sees, so record
 			 * it for the DAC-override rescue here. */
 			tawcroot_rescue_note(dirfd, suffix);
@@ -976,9 +1261,10 @@ static long translate_local(struct tawcroot_path_scratch *scratch, int slot,
 		tawcroot_path_translate(path_buf, suffix, suffix_cap, mode,
 					intent);
 	if (r.err) return r.err;
-	out->fd      = r.base_fd;
-	out->is_root = (suffix[0] == 0);
-	out->ro      = r.ro;
+	out->fd        = r.base_fd;
+	out->is_root   = (suffix[0] == 0);
+	out->ro        = r.ro;
+	out->sys_owner = r.sys_owner;
 	{ long gl = tawcroot_fakeown_guard_leaf(suffix); if (gl) return gl; }
 	return 0;
 }
@@ -1376,6 +1662,19 @@ static long handle_##name(const tawcroot_syscall_args *args,             \
 			(narg) > 5 ? args->f : 0);                        \
 }
 
+/* Fake root keeps the owner's rwx on the directories it chmods. Real
+ * root ignores a directory's mode, but every guest process is the app
+ * uid on the host, so a mode without owner write locked the guest's
+ * root (and Portal, which owns the rootfs) out of it: Arch systemd's
+ * tmpfiles `z / 555` made the rootfs top directory read-only for
+ * Portal's own setup marker. Files keep their exact mode (their x bits
+ * mean something to every user); directories have no record store
+ * (PRoot parity), so stat shows the owner bits. */
+static unsigned long fake_root_dir_mode(unsigned long mode)
+{
+	return tawcroot_identity_euid() == 0 ? mode | S_IRWXU : mode;
+}
+
 /* mkdirat: like the kernel, an existing name in a read-only part of the
  * view is EEXIST, not EROFS (bubblewrap ensures its mount points exist
  * with mkdir and only accepts EEXIST, e.g. --ro-bind / / --proc /proc). */
@@ -1512,7 +1811,9 @@ static long handle_fchmodat2(const tawcroot_syscall_args *args, ucontext_t *uc)
 		char path[64]; size_t n = 0;
 		result = tawc_str_append(path, sizeof path, &n, "/proc/self/fd/");
 		if (!result) result = tawc_str_append_dec(path, sizeof path, &n, fd);
-		if (!result) result = TAWC_RAW(TAWC_SYS_fchmodat, AT_FDCWD, (long)path, args->c, 0, 0, 0);
+		if (!result) result = TAWC_RAW(TAWC_SYS_fchmodat, AT_FDCWD, (long)path,
+					       S_ISDIR(st.st_mode) ? fake_root_dir_mode(args->c) : args->c,
+					       0, 0, 0);
 	}
 	if (owned) tawc_close(fd);
 	return result;
@@ -1531,7 +1832,12 @@ static long handle_fchmodat(const tawcroot_syscall_args *args, ucontext_t *uc)
 			      TAWCROOT_PATH_INTENT_WRITE, &t);
 	if (e) return e;
 	const char *p = t.is_root ? "." : t.path;
-	long rv = TAWC_RAW(TAWC_SYS_fchmodat, t.fd, (long)p, args->c, 0, 0, 0);
+	unsigned long mode = args->c;
+	struct stat st;
+	if (TAWC_RAW(TAWC_SYS_fstatat, t.fd, (long)p, (long)&st, 0, 0, 0) == 0 &&
+	    S_ISDIR(st.st_mode))
+		mode = fake_root_dir_mode(mode);
+	long rv = TAWC_RAW(TAWC_SYS_fchmodat, t.fd, (long)p, mode, 0, 0, 0);
 	if ((rv == TAWC_EPERM || rv == TAWC_EACCES) &&
 	    tawcroot_identity_euid() == 0)
 		return 0;
@@ -1759,7 +2065,7 @@ static long handle_fchownat(const tawcroot_syscall_args *args, ucontext_t *uc)
 		if (TAWC_RAW(TAWC_SYS_fstatat, t.fd, (long)p, (long)&cur,
 			     sflags, 0, 0) != 0)
 			return rv;
-		fakeown_stat_decorate(&cur, &t);
+		fakeown_stat_decorate(&cur, &t, -1, NULL);
 		unsigned int u = (unsigned int)args->c;
 		unsigned int g = (unsigned int)args->d;
 		if (!unpriv_chown_ok(&cur, u, g)) return rv;
@@ -1806,7 +2112,12 @@ static long handle_fchmod(const tawcroot_syscall_args *args, ucontext_t *uc)
 	 * before the fake-root swallow — root gets EROFS on a real RO fs
 	 * too. */
 	if (fd_in_ro_bind(fd, 1)) return TAWC_EROFS;
-	long rv = TAWC_RAW(TAWC_SYS_fchmod, fd, args->b, 0, 0, 0, 0);
+	unsigned long mode = args->b;
+	struct stat st;
+	if (TAWC_RAW(TAWC_SYS_fstat, fd, (long)&st, 0, 0, 0, 0) == 0 &&
+	    S_ISDIR(st.st_mode))
+		mode = fake_root_dir_mode(mode);
+	long rv = TAWC_RAW(TAWC_SYS_fchmod, fd, mode, 0, 0, 0, 0);
 	if ((rv == TAWC_EPERM || rv == TAWC_EACCES) &&
 	    tawcroot_identity_euid() == 0)
 		return 0;
@@ -1837,7 +2148,7 @@ static long handle_fchown(const tawcroot_syscall_args *args, ucontext_t *uc)
 		struct stat cur;
 		if (TAWC_RAW(TAWC_SYS_fstat, fd, (long)&cur, 0, 0, 0, 0) != 0)
 			return rv;
-		fakeown_stat_decorate(&cur, NULL);
+		fakeown_stat_decorate(&cur, NULL, fd, NULL);
 		unsigned int g = (unsigned int)args->c;
 		if (g != (unsigned int)-1 && g != (unsigned int)cur.st_gid)
 			return rv;
@@ -2077,16 +2388,23 @@ void tawcroot_statx_fill_mnt_id(int dirfd, const char *path,
  * fd-relative (records exist only path-side). */
 static long finish_statx(long rv, struct statx *local,
 			 struct statx *guest_out,
-			 const struct fs_path *t)
+			 const struct fs_path *t, int fd_fallback,
+			 const struct fd_host_memo *memo)
 {
 	if (rv != 0) return rv;
 	struct fakeown_path_ctx ctx;
-	if (t && !t->is_root) {
-		ctx.dirfd = t->fd;
-		ctx.rel   = t->path;
+	ctx.fd_host     = memo && memo->n > 0 ? memo->buf : NULL;
+	ctx.fd_host_len = memo && memo->n > 0 ? memo->n : 0;
+	if (t) {
+		ctx.dirfd     = t->is_root ? -1 : t->fd;
+		ctx.rel       = t->is_root ? NULL : t->path;
+		ctx.sys_owner = (t->sys_owner == 1);
+		ctx.fd_check  = (t->sys_owner < 0) ? t->fd : -1;
 	} else {
-		ctx.dirfd = -1;
-		ctx.rel   = NULL;
+		ctx.dirfd     = -1;
+		ctx.rel       = NULL;
+		ctx.sys_owner = 0;
+		ctx.fd_check  = fd_fallback;
 	}
 	unsigned int nu, ng, nm;
 	tawcroot_fakeown_decorate(&ctx, (unsigned int)local->stx_uid,
@@ -2129,12 +2447,14 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 			if (tawcroot_fd_is_reserved(dirfd)) return TAWC_EBADF;
 			long rv = tawc_statx(dirfd, "", flags,
 					   mask, &local);
+			FD_HOST_MEMO_AUTO(memo);
 			if (rv == 0) {
 				unsigned long c = fd_object_nlink(
 					dirfd, local.stx_mode,
 					local.stx_nlink,
 					TAWC_MKDEV(local.stx_dev_major,
-						   local.stx_dev_minor));
+						   local.stx_dev_minor),
+					&memo);
 				if (c) {
 					local.stx_nlink = (unsigned int)c;
 					local.stx_mask |= STATX_NLINK;
@@ -2142,7 +2462,7 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 				tawcroot_statx_fill_mnt_id(dirfd, NULL,
 							   mask, &local);
 			}
-			return finish_statx(rv, &local, out, NULL);
+			return finish_statx(rv, &local, out, NULL, dirfd, &memo);
 		}
 	}
 
@@ -2151,8 +2471,16 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
 	long fe = fetch_guest_path(scratch, 0, path);
 	if (fe) return fe;
-	if (!(flags & AT_SYMLINK_NOFOLLOW))  /* see handle_newfstatat */
+	if (!(flags & AT_SYMLINK_NOFOLLOW)) {  /* see handle_newfstatat */
 		proc_exe_substitute(scratch, dirfd, scratch->buf[0]);
+		int nk = tawcroot_namespace_kind_at(dirfd, scratch->buf[0],
+						    scratch->buf[3],
+						    TAWCROOT_PATH_SCRATCH_SIZE);
+		if (nk) {
+			tawcroot_namespace_statx(nk, &local);
+			return finish_statx(0, &local, out, NULL, -1, NULL);
+		}
+	}
 
 	{
 		const char *shm_name;
@@ -2180,8 +2508,17 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 			long r = tawcroot_proc_shadow_statx(kind, mask,
 							    &local);
 			if (r < 0) return r;
-			return finish_statx(0, &local, out, NULL);
+			return finish_statx(0, &local, out, NULL, -1, NULL);
 		}
+	}
+
+	/* Another guest's /proc/<pid>/root (see handle_newfstatat). */
+	if (scratch->buf[0][0] == '/' && scratch->buf[0][1] == 'p' &&
+	    tawcroot_proc_peer_root(scratch->buf[0], scratch->buf[3],
+				    TAWCROOT_PATH_SCRATCH_SIZE) > 0) {
+		long rv = TAWC_RAW(TAWC_SYS_statx, AT_FDCWD, (long)scratch->buf[3],
+				   flags & AT_SYMLINK_NOFOLLOW, (long)mask, (long)&local, 0);
+		return finish_statx(rv, &local, out, NULL, -1, NULL);
 	}
 
 	tawcroot_path_mode pmode = (flags & AT_SYMLINK_NOFOLLOW)
@@ -2193,7 +2530,17 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 	struct fs_path t;
 	long e = translate_local(scratch, 0, dirfd, pmode,
 				 TAWCROOT_PATH_INTENT_READ, &t);
-	if (e) return e;
+	if (e) {
+		if (e == TAWC_EACCES || e == TAWC_ENOENT) {
+			struct stat blk_st;
+			if (stat_root_block_dev(scratch->buf[0], scratch->buf[2],
+						TAWCROOT_PATH_SCRATCH_SIZE, &blk_st)) {
+				tawcroot_stat_to_statx(&blk_st, &local);
+				return finish_statx(0, &local, out, NULL, -1, NULL);
+			}
+		}
+		return e;
+	}
 
 	const char *resolved = t.is_root ? "" : t.path;
 	int rv_flags = flags;
@@ -2201,6 +2548,14 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 
 	long rv = tawc_statx(t.fd, resolved,
 			   rv_flags, mask, &local);
+	if (rv == TAWC_EACCES || rv == TAWC_ENOENT) {
+		struct stat blk_st;
+		if (stat_root_block_dev(scratch->buf[0], scratch->buf[2],
+					TAWCROOT_PATH_SCRATCH_SIZE, &blk_st)) {
+			tawcroot_stat_to_statx(&blk_st, &local);
+			return finish_statx(0, &local, out, NULL, -1, NULL);
+		}
+	}
 	if (rv == TAWC_ENOENT && ns_link)  /* see handle_newfstatat */
 		rv = tawc_statx(AT_FDCWD, "/proc/self/ns/cgroup",
 				AT_SYMLINK_NOFOLLOW, mask, &local);
@@ -2244,7 +2599,7 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 	 * hardlink branch above already filled one. */
 	if (rv == 0)
 		tawcroot_statx_fill_mnt_id(t.fd, resolved, mask, &local);
-	return finish_statx(rv, &local, out, &t);
+	return finish_statx(rv, &local, out, &t, -1, NULL);
 }
 
 /* fstat with fake-root decoration. Without this, fstat(fd) reports the
@@ -2260,13 +2615,15 @@ static long handle_fstat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	if (!out) return TAWC_EFAULT;
 	struct stat local;
 	long rv = TAWC_RAW(TAWC_SYS_fstat, fd, (long)&local, 0, 0, 0, 0);
+	FD_HOST_MEMO_AUTO(memo);
 	if (rv == 0) {
 		unsigned long c = fd_object_nlink(fd, local.st_mode,
 						  local.st_nlink,
-						  (unsigned long)local.st_dev);
+						  (unsigned long)local.st_dev,
+						  &memo);
 		if (c) local.st_nlink = (__typeof__(local.st_nlink))c;
 	}
-	return finish_stat(rv, &local, out, NULL);
+	return finish_stat(rv, &local, out, NULL, fd, &memo);
 }
 
 /* inotify_add_watch(fd, path, mask): translate the path, then route the
@@ -3210,8 +3567,9 @@ static long handle_fstatfs(const tawcroot_syscall_args *args, ucontext_t *uc)
  * -EOPNOTSUPP. Programs almost never l*xattr the rootfs/bind root
  * directly, but the code shouldn't silently misroute when they do.
  *
- * `f*xattr` (fd-based) is NOT trapped — fds are opaque to us and the
- * kernel's resolution against an open fd is already correct.
+ * The fd-based readers (fgetxattr/flistxattr) are trapped only to hide
+ * the host's SELinux label (below); the kernel's resolution against an
+ * open fd is already correct.
  *
  * Most calls will return -EOPNOTSUPP / -ENOTSUP from the kernel
  * (Android app-private storage doesn't carry xattrs); the value of
@@ -3266,14 +3624,173 @@ DECLARE_PATH_XATTR(setxattr,     TAWC_SYS_setxattr,     5, TAWCROOT_PATH_FOLLOW,
 		   TAWCROOT_PATH_INTENT_WRITE)
 DECLARE_PATH_XATTR(lsetxattr,    TAWC_SYS_lsetxattr,    5, TAWCROOT_PATH_NOFOLLOW,
 		   TAWCROOT_PATH_INTENT_WRITE)
-DECLARE_PATH_XATTR(getxattr,     TAWC_SYS_getxattr,     4, TAWCROOT_PATH_FOLLOW,
-		   TAWCROOT_PATH_INTENT_READ)
-DECLARE_PATH_XATTR(lgetxattr,    TAWC_SYS_lgetxattr,    4, TAWCROOT_PATH_NOFOLLOW,
-		   TAWCROOT_PATH_INTENT_READ)
-DECLARE_PATH_XATTR(listxattr,    TAWC_SYS_listxattr,    3, TAWCROOT_PATH_FOLLOW,
-		   TAWCROOT_PATH_INTENT_READ)
-DECLARE_PATH_XATTR(llistxattr,   TAWC_SYS_llistxattr,   3, TAWCROOT_PATH_NOFOLLOW,
-		   TAWCROOT_PATH_INTENT_READ)
+
+/* Android's SELinux labels every file with security.selinux. The guest's
+ * distro runs without an LSM, where that attribute does not exist: tar
+ * --xattrs, bsdtar, rsync -X, cp --preserve=xattr, ostree and Python's
+ * shutil.copystat archived or copied the host label (and failed to put
+ * it back), and libselinux's getfilecon reported a context. Every read
+ * of it answers as on a label-free filesystem: absent from lists,
+ * ENODATA by name. Writes stay with the kernel. */
+#define HOST_LABEL_XATTR     "security.selinux"
+#define HOST_LABEL_XATTR_LEN 16
+#define XATTR_LIST_MAX_BYTES 65536
+
+static int xattr_entry_hidden(const char *name, size_t len)
+{
+	if (len != HOST_LABEL_XATTR_LEN) return 0;
+	for (size_t i = 0; i < len; i++)
+		if (name[i] != HOST_LABEL_XATTR[i]) return 0;
+	return 1;
+}
+
+/* Drop hidden names from a NUL-separated list; returns the new length. */
+static size_t xattr_list_filter(char *list, size_t n)
+{
+	size_t in = 0, out = 0;
+	while (in < n) {
+		size_t len = 0;
+		while (in + len < n && list[in + len]) len++;
+		size_t ent = (in + len < n) ? len + 1 : len;
+		if (!xattr_entry_hidden(list + in, len)) {
+			for (size_t k = 0; k < ent; k++)
+				list[out + k] = list[in + k];
+			out += ent;
+		}
+		in += ent;
+	}
+	return out;
+}
+
+/* listxattr family: list into our own buffer, filter, then answer the
+ * guest's size query or copy out (ERANGE when its buffer is short, as
+ * the kernel does). `target` is the host path or the fd. */
+static long xattr_list_filtered(long sysnr, long target, long gbuf,
+				size_t gsize)
+{
+	TAWCROOT_PATH_SCRATCH_AUTO(ls);
+	char  *buf    = ls->buf[0];
+	size_t cap    = TAWCROOT_PATH_SCRATCH_SIZE;
+	long   mapped = 0;
+	long   n = TAWC_RAW(sysnr, target, (long)buf, (long)cap, 0, 0, 0);
+	if (n == TAWC_ERANGE) {
+		mapped = tawc_mmap(0, XATTR_LIST_MAX_BYTES, 0x1 | 0x2,
+				   0x02 | 0x20, -1, 0);
+		if (mapped < 0 && mapped > -4096) return mapped;
+		buf = (char *)(uintptr_t)mapped;
+		cap = XATTR_LIST_MAX_BYTES;
+		n = TAWC_RAW(sysnr, target, (long)buf, (long)cap, 0, 0, 0);
+	}
+	if (n > 0) {
+		n = (long)xattr_list_filter(buf, (size_t)n);
+		if (gsize) {
+			if ((size_t)n > gsize) n = TAWC_ERANGE;
+			else if (n > 0) {
+				long ce = tawc_copy_to_guest(
+					(void *)(uintptr_t)gbuf, buf, (size_t)n);
+				if (ce < 0) n = ce;
+			}
+		}
+	}
+	if (mapped) (void)tawc_munmap((void *)(uintptr_t)mapped,
+				      XATTR_LIST_MAX_BYTES);
+	return n;
+}
+
+/* getxattr family: 1 when the guest asked for a hidden name, 0 when
+ * the call goes to the kernel, <0 for a bad name pointer. A name the
+ * kernel would refuse as too long reaches it unchanged. */
+static long xattr_get_hidden(long gname)
+{
+	char name[HOST_LABEL_XATTR_LEN + 2];
+	long n = tawc_copy_string_from_guest(name, sizeof name,
+					     (const void *)(uintptr_t)gname);
+	if (n == TAWC_ENAMETOOLONG) return 0;
+	if (n < 0) return n;
+	size_t len = 0;
+	while (name[len]) len++;
+	return xattr_entry_hidden(name, len);
+}
+
+/* Shared front half of the path-bearing get/list handlers: translate
+ * and build the /proc/self/fd/<base>/<suffix> host path. */
+static long xattr_route(const tawcroot_syscall_args *args,
+			tawcroot_path_mode pmode,
+			struct tawcroot_path_scratch *scratch, char **host)
+{
+	const char *gpath = (const char *)(uintptr_t)args->a;
+	if (!gpath) return TAWC_EFAULT;
+	struct fs_path t;
+	long e = translate_at(scratch, 0, AT_FDCWD, gpath, pmode,
+			      TAWCROOT_PATH_INTENT_READ, &t);
+	if (e) return e;
+	if (t.is_root && pmode == TAWCROOT_PATH_NOFOLLOW)
+		return TAWC_EOPNOTSUPP; /* see the comment above */
+	*host = scratch->buf[2];
+	long bp = tawc_proc_fd_path(*host, TAWCROOT_PATH_SCRATCH_SIZE,
+				    t.fd, t.path);
+	return bp < 0 ? bp : 0;
+}
+
+#define DECLARE_PATH_XATTR_GET(name, sysnr, pmode)                         \
+static long handle_##name(const tawcroot_syscall_args *args, ucontext_t *uc) \
+{                                                                          \
+	(void)uc;                                                          \
+	TAWCROOT_PATH_SCRATCH_AUTO(scratch);                               \
+	char *host = 0;                                                    \
+	long e = xattr_route(args, pmode, scratch, &host);                 \
+	if (e) return e;                                                   \
+	long hidden = xattr_get_hidden(args->b);                           \
+	if (hidden < 0) return hidden;                                     \
+	if (hidden) return TAWC_ENODATA;                                   \
+	return TAWC_RAW(sysnr, (long)host, args->b, args->c, args->d, 0, 0); \
+}
+
+#define DECLARE_PATH_XATTR_LIST(name, sysnr, pmode)                        \
+static long handle_##name(const tawcroot_syscall_args *args, ucontext_t *uc) \
+{                                                                          \
+	(void)uc;                                                          \
+	TAWCROOT_PATH_SCRATCH_AUTO(scratch);                               \
+	char *host = 0;                                                    \
+	long e = xattr_route(args, pmode, scratch, &host);                 \
+	if (e) return e;                                                   \
+	return xattr_list_filtered(sysnr, (long)host, args->b,             \
+				   (size_t)args->c);                       \
+}
+
+DECLARE_PATH_XATTR_GET(getxattr,    TAWC_SYS_getxattr,  TAWCROOT_PATH_FOLLOW)
+DECLARE_PATH_XATTR_GET(lgetxattr,   TAWC_SYS_lgetxattr, TAWCROOT_PATH_NOFOLLOW)
+DECLARE_PATH_XATTR_LIST(listxattr,  TAWC_SYS_listxattr,  TAWCROOT_PATH_FOLLOW)
+DECLARE_PATH_XATTR_LIST(llistxattr, TAWC_SYS_llistxattr, TAWCROOT_PATH_NOFOLLOW)
+
+static long handle_fgetxattr(const tawcroot_syscall_args *args,
+			     ucontext_t *uc)
+{
+	(void)uc;
+	int fd = (int)args->a;
+	if (tawcroot_fd_is_reserved(fd)) return TAWC_EBADF;
+	long hidden = xattr_get_hidden(args->b);
+	if (hidden < 0) return hidden;
+	if (hidden) {
+		/* Still EBADF for a closed fd, as the kernel checks the fd
+		 * before the name. */
+		long v = TAWC_RAW(TAWC_SYS_fcntl, fd, 1 /* F_GETFD */,
+				  0, 0, 0, 0);
+		return v < 0 ? v : TAWC_ENODATA;
+	}
+	return TAWC_RAW(TAWC_SYS_fgetxattr, args->a, args->b, args->c,
+			args->d, 0, 0);
+}
+
+static long handle_flistxattr(const tawcroot_syscall_args *args,
+			      ucontext_t *uc)
+{
+	(void)uc;
+	int fd = (int)args->a;
+	if (tawcroot_fd_is_reserved(fd)) return TAWC_EBADF;
+	return xattr_list_filtered(TAWC_SYS_flistxattr, fd, args->b,
+				   (size_t)args->c);
+}
 DECLARE_PATH_XATTR(removexattr,  TAWC_SYS_removexattr,  2, TAWCROOT_PATH_FOLLOW,
 		   TAWCROOT_PATH_INTENT_WRITE)
 DECLARE_PATH_XATTR(lremovexattr, TAWC_SYS_lremovexattr, 2, TAWCROOT_PATH_NOFOLLOW,
@@ -3283,8 +3800,9 @@ DECLARE_PATH_XATTR(lremovexattr, TAWC_SYS_lremovexattr, 2, TAWCROOT_PATH_NOFOLLO
  * the kernel's fd resolution is already correct — but an fd opened
  * read-only through an RO bind still accepts metadata writes on the
  * host-RW mount, so trap, RO-check, and pass through raw otherwise.
- * The read-side f*xattr (fgetxattr/flistxattr) stay untrapped. Mostly
- * EOPNOTSUPP on app-data anyway; same-fs RO binds need the refusal. */
+ * The read-side f*xattr are trapped only to hide the host label (see
+ * HOST_LABEL_XATTR). Mostly EOPNOTSUPP on app-data anyway; same-fs RO
+ * binds need the refusal. */
 static long handle_fsetxattr(const tawcroot_syscall_args *args,
 			     ucontext_t *uc)
 {
@@ -3435,7 +3953,9 @@ static long handle_openat2(const tawcroot_syscall_args *args, ucontext_t *uc)
 	o.a = AT_FDCWD;
 	o.b = (long)cur;
 	long fd = handle_openat(&o, uc);
-	if (fd >= 0) tawcroot_fd_name_note((int)fd, cur);
+	if (fd >= 0)
+		tawcroot_fd_name_note((int)fd, cur,
+				      tawcroot_fd_is_dir_fallback((int)fd));
 	return fd;
 }
 
@@ -3481,8 +4001,8 @@ void tawcroot_fs_register(void)
 	tawcroot_dispatch_install(TAWC_SYS_statfs,      handle_statfs);
 	tawcroot_dispatch_install(TAWC_SYS_fstatfs,     handle_fstatfs);
 
-	/* Path-bearing xattr family. f*xattr variants take an fd and stay
-	 * untrapped — the kernel's fd-based resolution is already correct.
+	/* Path-bearing xattr family. The f*xattr readers are installed
+	 * below, only to hide the host label (HOST_LABEL_XATTR).
 	 * Most of these will return -EOPNOTSUPP on Android app-private
 	 * storage; trapping ensures the failure is against the guest-
 	 * visible path rather than a host-relative one. */
@@ -3497,6 +4017,8 @@ void tawcroot_fs_register(void)
 	/* fd-based xattr writers — trapped for the RO-bind stage-2 check
 	 * only; non-RO fds pass through raw. */
 	tawcroot_dispatch_install(TAWC_SYS_fsetxattr,   handle_fsetxattr);
+	tawcroot_dispatch_install(TAWC_SYS_fgetxattr,   handle_fgetxattr);
+	tawcroot_dispatch_install(TAWC_SYS_flistxattr,  handle_flistxattr);
 	tawcroot_dispatch_install(TAWC_SYS_fremovexattr,handle_fremovexattr);
 
 #if defined(__x86_64__)

@@ -19,6 +19,7 @@
 #include "proc_shadow.h"
 #include "raw_sys.h"
 #include "shm.h"
+#include "tawc_string.h"
 #include "tawc_uapi.h"
 
 
@@ -31,6 +32,7 @@ struct prepare_scratch {
 	const char *bind_src[TAWCROOT_EXEC_STATE_MAX_BINDS];
 	const char *bind_dst[TAWCROOT_EXEC_STATE_MAX_BINDS];
 	unsigned char bind_ro[TAWCROOT_EXEC_STATE_MAX_BINDS];
+	uint32_t bind_fd[TAWCROOT_EXEC_STATE_MAX_BINDS];
 	char shm_names[TAWCROOT_EXEC_STATE_MAX_SHM][TAWCROOT_SHM_NAME_MAX + 1];
 	const char *shm_name[TAWCROOT_EXEC_STATE_MAX_SHM];
 	int shm_fd[TAWCROOT_EXEC_STATE_MAX_SHM];
@@ -196,6 +198,7 @@ static long prepare(const char *path, int argc,
 	const char **bind_src_arr = scratch->bind_src;
 	const char **bind_dst_arr = scratch->bind_dst;
 	unsigned char *bind_ro_arr = scratch->bind_ro;
+	uint32_t *bind_fd_arr = scratch->bind_fd;
 	char (*shm_name_buf)[TAWCROOT_SHM_NAME_MAX + 1] = scratch->shm_names;
 	const char **shm_name_arr = scratch->shm_name;
 	int *shm_fd_arr = scratch->shm_fd;
@@ -263,20 +266,50 @@ static long prepare(const char *path, int argc,
 		 * stays reserved in the parent, but their dst was cleared
 		 * to ""; passing them to --exec-child would trip
 		 * tawcroot_path_add_bind's empty-dst -EINVAL. */
+		/* Only the binds listed below may cross the re-exec with
+		 * their anchors; a retired one's fd closes at exec. */
+		tawcroot_path_retire_inactive_bind_fds();
 		uint32_t nb = 0;
 		for (size_t i = 0; i < tawcroot_n_binds; i++) {
 			if (!tawcroot_binds[i].active) continue;
 			bind_src_arr[nb] = tawcroot_binds[i].exec_src[0]
 				? tawcroot_binds[i].exec_src : tawcroot_binds[i].src;
 			bind_dst_arr[nb] = tawcroot_binds[i].dst;
-			bind_ro_arr[nb]  = (unsigned char)
-				tawcroot_binds[i].read_only;
+			/* A canonical source (the kernel's own path, not a
+			 * borrowed or pseudo /proc fd) lets the child skip
+			 * re-resolving it. */
+			const struct tawcroot_bind *bb = &tawcroot_binds[i];
+			unsigned char fl = bb->read_only
+				? TAWCROOT_BIND_FLAG_RO : 0;
+			if (!bb->exec_src[0] && bb->src_len > 0 &&
+			    bb->src[0] == '/' &&
+			    !tawc_starts_with(bb->src, "/proc/"))
+				fl |= bb->leaf[0] ? TAWCROOT_BIND_FLAG_CANON_FILE
+						  : TAWCROOT_BIND_FLAG_CANON_DIR;
+			bind_ro_arr[nb]  = fl;
+			/* The inheritable anchor of a canonical source goes
+			 * by number; the child adopts it (exec_state v15).
+			 * Any other (a borrowed /proc/<pid>/fd source) is
+			 * re-opened by the child, so its anchor must not
+			 * cross the exec: close-on-exec, once. */
+			bind_fd_arr[nb] = 0;
+			if (bb->inherit && bb->src_fd >= 0 &&
+			    (fl & (TAWCROOT_BIND_FLAG_CANON_FILE |
+				   TAWCROOT_BIND_FLAG_CANON_DIR)))
+				bind_fd_arr[nb] = (uint32_t)bb->src_fd + 1;
+			else if (bb->inherit) {
+				tawcroot_binds[i].inherit = 0;
+				if (bb->src_fd >= 0)
+					(void)tawc_fcntl(bb->src_fd, F_SETFD,
+							 FD_CLOEXEC);
+			}
 			nb++;
 		}
 		extras.n_binds  = nb;
 		extras.bind_src = bind_src_arr;
 		extras.bind_dst = bind_dst_arr;
 		extras.bind_ro  = bind_ro_arr;
+		extras.bind_fd_plus_one = bind_fd_arr;
 		extras.root_ro  = (uint32_t)tawcroot_root_ro;
 
 		/* /dev/shm name table. The internal memfds are non-CLOEXEC
@@ -470,7 +503,9 @@ static long commit(int mfd)
 					if (q < end) arg0 = p;
 				}
 				/* Each commit owns its environment pointer array. */
-				if (h->envc <= TAWCROOT_EXEC_STATE_MAX_ENV) {
+				const uint32_t *vec =
+					tawcroot_exec_state_vec(h, (size_t)sz);
+				if (vec && h->envc <= TAWCROOT_EXEC_STATE_MAX_ENV) {
 					size_t need = ((size_t)h->envc + 1) *
 					              sizeof(char *);
 					long ar = tawc_mmap((void *)0, need,
@@ -481,7 +516,7 @@ static long commit(int mfd)
 						char **arr = (char **)(uintptr_t)ar;
 						uint32_t i = 0;
 						for (; i < h->envc; i++) {
-							uint32_t off = h->envp_off[i];
+							uint32_t off = vec[h->argc + i];
 							if (off >= h->string_bytes)
 								break;
 							const char *q = strings + off;

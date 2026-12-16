@@ -114,6 +114,9 @@
 # define TAWC_SYS_setfsgid        152
 # define TAWC_SYS_setgroups       159
 # define TAWC_SYS_clone3          435
+# define TAWC_SYS_landlock_create_ruleset 444
+# define TAWC_SYS_landlock_add_rule       445
+# define TAWC_SYS_landlock_restrict_self  446
 # define TAWC_SYS_clone           220
 # define TAWC_SYS_socket          198
 # define TAWC_SYS_bind            200
@@ -135,6 +138,7 @@
 # define TAWC_SYS_pivot_root       41
 # define TAWC_SYS_mount            40
 # define TAWC_SYS_umount2          39    /* aarch64 has no legacy umount */
+# define TAWC_SYS_mount_setattr   442
 # define TAWC_SYS_unshare          97
 # define TAWC_SYS_setns           268
 /* close_range emulation (handle_close_range): unshare(CLONE_FILES) for
@@ -276,6 +280,9 @@
 # define TAWC_SYS_setfsuid        122
 # define TAWC_SYS_setfsgid        123
 # define TAWC_SYS_clone3          435
+# define TAWC_SYS_landlock_create_ruleset 444
+# define TAWC_SYS_landlock_add_rule       445
+# define TAWC_SYS_landlock_restrict_self  446
 # define TAWC_SYS_socket           41
 # define TAWC_SYS_bind             49
 # define TAWC_SYS_connect          42
@@ -329,6 +336,7 @@
 # define TAWC_SYS_pivot_root      155
 # define TAWC_SYS_mount           165
 # define TAWC_SYS_umount2         166   /* x86_64 has no legacy umount; glibc routes through umount2 */
+# define TAWC_SYS_mount_setattr   442
 # define TAWC_SYS_unshare         272
 # define TAWC_SYS_setns           308
 /* close_range emulation (handle_close_range): unshare(CLONE_FILES) for

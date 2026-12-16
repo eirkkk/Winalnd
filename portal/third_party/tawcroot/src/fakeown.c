@@ -60,6 +60,7 @@
 #include "fakeown.h"
 #include "identity.h"
 #include "io.h"
+#include "path.h"
 #include "path_scratch.h"
 #include "raw_sys.h"
 #include "sysnr.h"
@@ -214,6 +215,16 @@ long tawcroot_fakeown_lookup(int dirfd, const char *rel,
 			      TAWCROOT_PATH_SCRATCH_SIZE))
 		return 0;
 
+	/* Almost every file has no sidecar, and a missing one fails a
+	 * stat in about half the time an open takes (the open allocates
+	 * a file and runs the LSM hooks before its lookup misses). Any
+	 * other answer goes on to the open, which decides as before. */
+	{
+		struct stat probe;
+		if (TAWC_RAW(TAWC_SYS_fstatat, dirfd, (long)meta,
+			     (long)&probe, 0, 0, 0) == TAWC_ENOENT)
+			return 0;
+	}
 	int fd = tawc_openat(dirfd, meta, O_RDONLY | O_CLOEXEC, 0);
 	if (fd < 0) return 0;
 	char buf[96];
@@ -381,8 +392,6 @@ void tawcroot_fakeown_decorate(const struct fakeown_path_ctx *ctx,
 		return;
 	}
 
-	tawc_identity id;
-	tawcroot_identity_get(&id);
 	if (disk_mode & 06000) {
 		/* Setuid/setgid safety rule for dropped callers
 		 * (pre-existing behaviour, preserved verbatim). */
@@ -390,25 +399,49 @@ void tawcroot_fakeown_decorate(const struct fakeown_path_ctx *ctx,
 		*gid_out = 0;
 		return;
 	}
-	if (disk_uid == tawcroot_owner_host_uid()) {
-		/* App-owned: the visitor's identity view. Fake root sees
-		 * root-owned; a dropped identity (runuser'd desktop)
-		 * sees its own ids — an app-owned tree reads as the
-		 * visitor's, matching the prepare-login contract. */
-		if (id.euid == 0) {
-			*uid_out = 0;
-			*gid_out = 0;
-		} else {
-			*uid_out = id.euid;
-			*gid_out = id.egid;
-		}
-		return;
-	}
-	if (id.euid == 0) {
-		/* Vanilla `proot -0` view for a root caller over a
-		 * foreign-owned inode (bind-hosted /dev et al). */
+	uint32_t euid, egid;
+	tawcroot_identity_effective_ids(&euid, &egid);
+	if (euid == 0) {
 		*uid_out = 0;
 		*gid_out = 0;
+		return;
+	}
+	if (disk_uid == tawcroot_owner_host_uid()) {
+		if (ctx) {
+			if (ctx->sys_owner) {
+				*uid_out = 0;
+				*gid_out = 0;
+				return;
+			}
+			if (ctx->fd_check >= 0) {
+				TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+				char *gabs = scratch->buf[0];
+				long gn = ctx->fd_host && ctx->fd_host_len > 0
+					? tawcroot_fd_to_guest_abs_host(
+						ctx->fd_check, ctx->fd_host,
+						(size_t)ctx->fd_host_len, gabs,
+						TAWCROOT_PATH_SCRATCH_SIZE)
+					: tawcroot_fd_to_guest_abs(
+						ctx->fd_check, gabs,
+						TAWCROOT_PATH_SCRATCH_SIZE);
+				if (gn > 0 && gabs[0] == '/') {
+					int sys = (gn == 1 && ctx->rel &&
+						   ctx->rel[0] != '\0')
+						? tawcroot_fakeown_rel_is_system(
+							ctx->rel)
+						: tawcroot_fakeown_rel_is_system(
+							gabs + 1);
+					if (sys) {
+						*uid_out = 0;
+						*gid_out = 0;
+						return;
+					}
+				}
+			}
+		}
+		/* A dropped identity sees its own IDs on user app-owned files. */
+		*uid_out = euid;
+		*gid_out = egid;
 		return;
 	}
 	/* Dropped identity + foreign owner + no record: kernel truth. */

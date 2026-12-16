@@ -33,6 +33,7 @@
 #include "errno_neg.h"
 #include "identity.h"
 #include "loader_exec.h"
+#include "namespace.h"
 #include "raw_sys.h"
 #include "signal_shadow.h"
 #include "syscalls_control.h"
@@ -87,11 +88,6 @@ static long handle_prctl(const tawcroot_syscall_args *args, ucontext_t *uc)
 	int op = (int)args->a;
 	if (op == PR_SET_SECCOMP)
 		return args->b == SECCOMP_MODE_FILTER && args->c ? accept_guest_filter(args->c) : TAWC_EINVAL;
-	/* NNP is set for tawcroot's own seccomp filter and is sticky in the kernel,
-	 * but the guest never set it. Report the guest's value (0) like proot does,
-	 * otherwise guest sudo refuses to gain setuid privileges. */
-	if (op == 39 /* PR_GET_NO_NEW_PRIVS */)
-		return 0;
 	if (op == PR_GET_KEEPCAPS)
 		return tawcroot_identity_keepcaps();
 	long rv = TAWC_RAW(TAWC_SYS_prctl, args->a, args->b, args->c,
@@ -436,9 +432,15 @@ static long handle_mount(const tawcroot_syscall_args *args, ucontext_t *uc)
 	if (!target) return TAWC_EFAULT;
 	if (flags & MS_REMOUNT) {
 		if (flags & MS_BIND)
-			return tawcroot_path_bind_set_ro(target, (flags & MS_RDONLY) != 0);
+			return tawcroot_path_bind_set_ro(target, (flags & MS_RDONLY) != 0, 0);
 		return 0;
 	}
+	/* A namespace file has no host inode to bind: the mount point
+	 * bubblewrap made becomes a bind of itself, so the mount is listed
+	 * (bubblewrap re-reads mountinfo for it) and the file stays the
+	 * handle a later setns joins (namespace.c). */
+	if ((flags & MS_BIND) && tawcroot_namespace_bind_source((const char *)args->a))
+		return tawcroot_path_bind_guest(target, target, 0);
 	if (flags & MS_BIND)
 		return tawcroot_path_bind_guest((const char *)args->a, target,
 						(flags & MS_REC) != 0);
@@ -460,6 +462,73 @@ static long handle_mount(const tawcroot_syscall_args *args, ucontext_t *uc)
 		if (e < 0) return e;
 		return tawcroot_path_bind_host(dir, target, ro);
 	}
+	return 0;
+}
+
+/* mount_setattr(2), the new mount API's remount: bubblewrap 0.13 sets a
+ * bind's attributes this way, on an O_PATH fd of the destination
+ * (dfd, "", AT_EMPTY_PATH | AT_RECURSIVE), and builds that assume
+ * kernel 5.12+ have no mount(MS_REMOUNT) fallback. Like a bind remount
+ * in handle_mount, read-only sets or clears the bind's read-only bit,
+ * below it as well with AT_RECURSIVE; nosuid, nodev, noexec, atime and
+ * propagation succeed without effect. An idmapped mount needs
+ * privileges no app has. */
+#define TAWC_AT_SYMLINK_NOFOLLOW 0x100
+#define TAWC_AT_NO_AUTOMOUNT     0x800
+#define TAWC_AT_EMPTY_PATH       0x1000
+#define TAWC_AT_RECURSIVE        0x8000
+#define TAWC_MOUNT_ATTR_RDONLY   0x00000001ULL
+#define TAWC_MOUNT_ATTR_IDMAP    0x00100000ULL
+
+struct tawc_mount_attr {
+	uint64_t attr_set;
+	uint64_t attr_clr;
+	uint64_t propagation;
+	uint64_t userns_fd;
+};
+
+static long handle_mount_setattr(const tawcroot_syscall_args *args, ucontext_t *uc)
+{
+	(void)uc;
+	const int dfd = (int)args->a;
+	const char *path = (const char *)args->b;
+	const unsigned long flags = (unsigned long)args->c;
+	const size_t size = (size_t)args->e;
+	if (flags & ~(unsigned long)(TAWC_AT_EMPTY_PATH | TAWC_AT_RECURSIVE |
+				     TAWC_AT_SYMLINK_NOFOLLOW | TAWC_AT_NO_AUTOMOUNT))
+		return TAWC_EINVAL;
+	if (!args->d || size < sizeof(struct tawc_mount_attr)) return TAWC_EINVAL;
+	if (size > 4096) return TAWC_E2BIG;
+	struct tawc_mount_attr attr;
+	if (tawc_copy_from_guest(&attr, sizeof attr, (const void *)args->d) < 0)
+		return TAWC_EFAULT;
+	if (attr.attr_set & attr.attr_clr) return TAWC_EINVAL;
+	if ((attr.attr_set | attr.attr_clr) & TAWC_MOUNT_ATTR_IDMAP) return TAWC_EPERM;
+	if (!path) return TAWC_EFAULT;
+
+	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+	char *rel = scratch->buf[0], *target = scratch->buf[1];
+	const size_t cap = TAWCROOT_PATH_SCRATCH_SIZE;
+	long e = tawc_copy_string_from_guest(rel, cap, path);
+	if (e < 0) return e;
+	size_t pos = 0;
+	if (rel[0] == '/' || (dfd == AT_FDCWD && rel[0])) {
+		if (tawc_str_append(target, cap, &pos, rel)) return TAWC_ENAMETOOLONG;
+	} else {
+		if (!rel[0] && !(flags & TAWC_AT_EMPTY_PATH)) return TAWC_ENOENT;
+		if (dfd < 0) return TAWC_EBADF;
+		/* The fd's mount, as bubblewrap 0.12 mounts onto it. */
+		if (tawc_str_append(target, cap, &pos, "/proc/self/fd/") ||
+		    tawc_str_append_dec(target, cap, &pos, dfd) ||
+		    (rel[0] && (tawc_str_append(target, cap, &pos, "/") ||
+				tawc_str_append(target, cap, &pos, rel))))
+			return TAWC_ENAMETOOLONG;
+	}
+	const int recursive = (flags & TAWC_AT_RECURSIVE) != 0;
+	if (attr.attr_set & TAWC_MOUNT_ATTR_RDONLY)
+		return tawcroot_path_bind_set_ro(target, 1, recursive);
+	if (attr.attr_clr & TAWC_MOUNT_ATTR_RDONLY)
+		return tawcroot_path_bind_set_ro(target, 0, recursive);
 	return 0;
 }
 
@@ -590,6 +659,19 @@ void tawcroot_control_register(void)
 	 * going forward, keeping the guest off the risky syscall entirely. */
 	tawcroot_dispatch_install(TAWC_SYS_clone3,          tawcroot_deny_enosys);
 
+	/* Landlock: report it as missing, as on a kernel built without it.
+	 * tawcroot's own emulation runs inside the guest process, so a
+	 * Landlock domain would confine us too: path translation opens host
+	 * paths the guest's rules never name, and on 6.7+ kernels a TCP
+	 * connect rule cuts off fakeroot-tcp's faked (xz 5.6+ sandboxes
+	 * itself, so every makepkg .pkg.tar.xz failed with "libfakeroot:
+	 * connect: Permission denied"). Landlock users treat ENOSYS as
+	 * "unsupported" and run unsandboxed. add_rule and restrict_self are
+	 * denied too, for a ruleset fd inherited from outside tawcroot. */
+	tawcroot_dispatch_install(TAWC_SYS_landlock_create_ruleset, tawcroot_deny_enosys);
+	tawcroot_dispatch_install(TAWC_SYS_landlock_add_rule,       tawcroot_deny_enosys);
+	tawcroot_dispatch_install(TAWC_SYS_landlock_restrict_self,  tawcroot_deny_enosys);
+
 	/* Never trap exit(2): musl unmaps a dying thread's stack before the
 	 * syscall. SIGSYS delivery then has no stack and kills the process. */
 
@@ -606,8 +688,8 @@ void tawcroot_control_register(void)
 	 * the path view (handle_mount, namespace.c); pivot_root and chroot
 	 * swap its root (chroot.c). */
 	tawcroot_dispatch_install(TAWC_SYS_mount,           handle_mount);
-	/* PRoot parity: namespace joins succeed without effect (there are
-	 * no other namespaces to join). */
 	tawcroot_dispatch_install(TAWC_SYS_umount2,         handle_umount2);
-	tawcroot_dispatch_install(TAWC_SYS_setns,           tawcroot_answer_zero);
+	tawcroot_dispatch_install(TAWC_SYS_mount_setattr,   handle_mount_setattr);
+	/* setns: namespace.c (joins succeed; a user-ns join carries the
+	 * nesting limit). */
 }

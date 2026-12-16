@@ -22,6 +22,7 @@
 #include <stddef.h>
 
 #include "errno_neg.h"
+#include "fakeown.h"
 #include "io.h"
 #include "linkstore.h"
 #include "path.h"
@@ -144,10 +145,36 @@ long tawcroot_path_resolve_symlinks(char *suf, size_t cap,
 	return tawcroot_path_resolve_symlinks_tok(suf, cap, mode, oracle, 0);
 }
 
+/* Length of the longest component-boundary prefix `suf` shares with
+ * `trusted` (both in folded form, no leading '/'). */
+static size_t trusted_prefix(const char *suf, size_t suf_len,
+			     const char *trusted, size_t tlen)
+{
+	if (!trusted || tlen == 0) return 0;
+	size_t k = 0;
+	while (k < suf_len && k < tlen && suf[k] == trusted[k]) k++;
+	while (k > 0 &&
+	       !((k == suf_len || suf[k] == '/') &&
+		 (k == tlen || trusted[k] == '/')))
+		k--;
+	return k;
+}
+
 long tawcroot_path_resolve_symlinks_tok(char *suf, size_t cap,
 					tawcroot_path_mode mode,
 					const struct tawcroot_path_oracle *oracle,
 					int *token_hit)
+{
+	return tawcroot_path_resolve_symlinks_trusted(suf, cap, mode, oracle,
+						      token_hit, 0, 0);
+}
+
+long tawcroot_path_resolve_symlinks_trusted(char *suf, size_t cap,
+					tawcroot_path_mode mode,
+					const struct tawcroot_path_oracle *oracle,
+					int *token_hit,
+					const char *trusted,
+					size_t trusted_len)
 {
 	if (!oracle || !oracle->readlink) return TAWC_EINVAL;
 	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
@@ -158,6 +185,10 @@ long tawcroot_path_resolve_symlinks_tok(char *suf, size_t cap,
 
 		size_t i = 0;
 		int    walked_symlink = 0;
+		/* Recomputed per pass: a splice may have replaced the
+		 * prefix, and only what still matches stays trusted. */
+		size_t trusted_end = trusted_prefix(suf, suf_len, trusted,
+						    trusted_len);
 
 		while (i < suf_len) {
 			while (i < suf_len && suf[i] == '/') i++;
@@ -173,6 +204,10 @@ long tawcroot_path_resolve_symlinks_tok(char *suf, size_t cap,
 				 * caller's syscall takes the leaf as-is. */
 				break;
 			}
+
+			/* Inside the kernel-resolved prefix: a real
+			 * directory, nothing to splice. */
+			if (comp_end <= trusted_end) continue;
 
 			/* Probe: readlink suf[0..comp_end). Temporarily
 			 * NUL-terminate at comp_end so we don't allocate. */
@@ -280,9 +315,10 @@ long tawcroot_path_resolve_symlinks_tok(char *suf, size_t cap,
 							TAWCROOT_PATH_SCRATCH_SIZE,
 							&pos, suf + comp_end);
 					if (te) return te;
+					int sys_tok = tawcroot_fakeown_rel_is_system(suf);
 					long ce = tawc_str_copy(suf, cap, tmp);
 					if (ce < 0) return ce;
-					*token_hit = 1;
+					*token_hit = sys_tok ? 2 : 1;
 					return 0;
 				}
 			}

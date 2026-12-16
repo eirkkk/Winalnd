@@ -22,6 +22,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material.icons.Icons
@@ -117,6 +133,11 @@ import com.winland.server.utils.getInstalledDistros
 import com.winland.server.ui.theme.ActionGreen
 import com.winland.server.ui.theme.ActionBlue
 import com.winland.server.ui.theme.ActionRed
+import com.winland.server.ui.theme.WinlandCardShape
+import com.winland.server.ui.theme.WinlandPillDark
+import com.winland.server.ui.theme.WinlandPillLightBg
+import com.winland.server.ui.theme.WinlandPillLightText
+import com.winland.server.ui.theme.WinlandPillText
 
 // Semantic action colors: Run = green, Restart = blue, Stop = red.
 // Single hues readable on both dark and light themes (stepping stone
@@ -242,7 +263,12 @@ fun WinlandDashboardScreen(
     Scaffold(
         topBar = {
             if (selectedTab != DashboardTab.Terminal) {
-                ProfessionalTopBar(activeOperationText = activeOperationText)
+                val topDark = if (themeSettings.followSystemTheme) isSystemInDarkTheme() else themeSettings.darkModeEnabled
+                ProfessionalTopBar(
+                    activeOperationText = activeOperationText,
+                    darkTheme = topDark,
+                    onToggleTheme = { viewModel.updateThemeMode(followSystem = false, darkEnabled = !topDark) }
+                )
             }
         },
         snackbarHost = {
@@ -511,7 +537,7 @@ private fun LogPanel(
 ) {
     GlassCard(
         modifier = modifier,
-        shape = RoundedCornerShape(14.dp)
+        shape = WinlandCardShape
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(10.dp)) {
             Row(
@@ -519,23 +545,86 @@ private fun LogPanel(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Live Logs", fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(8.dp))
+                val livePulseAnim = rememberInfiniteTransition(label = "livePulse")
+                val livePulse by livePulseAnim.animateFloat(
+                    initialValue = 1f,
+                    targetValue = 0.35f,
+                    animationSpec = infiniteRepeatable(tween(700, easing = LinearEasing), RepeatMode.Reverse),
+                    label = "livePulseAlpha"
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = if (logsPaused) Color(0xFFF59E0B).copy(alpha = 0.12f)
+                    else Color(0xFF10B981).copy(alpha = 0.12f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (logsPaused) Color(0xFFF59E0B) else Color(0xFF10B981))
+                                .alpha(if (logsPaused) 1f else livePulse)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            if (logsPaused) "PAUSED" else "LIVE",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (logsPaused) Color(0xFFF59E0B) else Color(0xFF10B981)
+                        )
+                    }
+                }
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = onCopyLogs) {
-                    Icon(Icons.Default.ContentCopy, "Copy logs")
+                var logsCopied by remember { mutableStateOf(false) }
+                LaunchedEffect(logsCopied) {
+                    if (logsCopied) {
+                        delay(1500)
+                        logsCopied = false
+                    }
+                }
+                IconButton(onClick = { onCopyLogs(); logsCopied = true }) {
+                    Icon(
+                        if (logsCopied) Icons.Default.Check else Icons.Default.ContentCopy,
+                        "Copy logs",
+                        tint = if (logsCopied) Color(0xFF10B981) else Color.Unspecified
+                    )
                 }
                 IconButton(onClick = onToggleLogsPaused) {
                     Icon(if (logsPaused) Icons.Default.PlayArrow else Icons.Default.Pause, "Pause logs")
                 }
             }
 
+            var searchFocused by remember { mutableStateOf(false) }
+            val searchRot by animateFloatAsState(
+                targetValue = if (searchFocused) -12f else 0f,
+                animationSpec = tween(300),
+                label = "searchRot"
+            )
             OutlinedTextField(
                 value = logSearchQuery,
                 onValueChange = onSearchChange,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { searchFocused = it.isFocused },
                 singleLine = true,
                 textStyle = LocalTextStyle.current.copy(fontSize = 12.sp),
                 placeholder = { Text("Filter logs...", fontSize = 12.sp) },
-                trailingIcon = { Icon(Icons.Default.Search, "Search logs") }
+                trailingIcon = {
+                    Icon(
+                        Icons.Default.Search,
+                        "Search logs",
+                        modifier = Modifier.graphicsLayer {
+                            rotationZ = searchRot
+                            val s = if (searchFocused) 1.08f else 1f
+                            scaleX = s
+                            scaleY = s
+                        }
+                    )
+                }
             )
 
             val listState = rememberLazyListState()
@@ -543,16 +632,59 @@ private fun LogPanel(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(top = 8.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .background(MaterialTheme.colorScheme.surface)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp))
             ) {
                 if (displayedLogs.isEmpty()) {
-                    EmptyState(
-                        icon = Icons.Default.Terminal,
-                        title = "No logs yet",
-                        body = "Run an operation (Install, Setup, Run) and its output will appear here."
+                    val cursorAnim = rememberInfiniteTransition(label = "cursorBlink")
+                    val cursorAlpha by cursorAnim.animateFloat(
+                        initialValue = 1f,
+                        targetValue = 0f,
+                        animationSpec = infiniteRepeatable(tween(550, easing = LinearEasing), RepeatMode.Reverse),
+                        label = "cursorAlpha"
                     )
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 48.dp, height = 40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Default.Terminal,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Box(
+                                    Modifier
+                                        .size(width = 10.dp, height = 2.dp)
+                                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                                        .alpha(cursorAlpha)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "No logs yet",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Run an operation (Install, Setup, Run) and its output will appear here.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 } else {
                     SelectionContainer {
                         LazyColumn(
@@ -1233,7 +1365,7 @@ private fun DistroCard(
                         statusReady -> "READY"
                         else -> "PENDING"
                     }
-                    StatusBadge(text = label, tone = tone)
+                    StatusBadge(text = label, tone = tone, pulse = isLiveDistro)
                     Spacer(Modifier.height(4.dp))
                     ExecutionModeBadge(mode = executionMode)
                 }
@@ -1337,22 +1469,65 @@ private fun DistroCard(
                         )
                     }
                 } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Button(
                             onClick = { actions.onDistroStop(distro.id) },
+                            modifier = Modifier.weight(1f),
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = StopRed, contentColor = Color.White)
                         ) {
-                            Text("Stop")
+                            Box(
+                                Modifier
+                                    .size(12.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(Color.White)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Stop", maxLines = 1)
                         }
 
+                        val restartRotation = remember { Animatable(0f) }
+                        val restartScope = rememberCoroutineScope()
                         Button(
-                            onClick = { actions.onDistroRestart(distro.id) },
+                            onClick = {
+                                restartScope.launch {
+                                    restartRotation.snapTo(0f)
+                                    restartRotation.animateTo(360f, tween(550, easing = FastOutSlowInEasing))
+                                }
+                                actions.onDistroRestart(distro.id)
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = RestartBlue, contentColor = Color.White)
                         ) {
-                            Text("Restart")
+                            Icon(
+                                Icons.Default.Refresh,
+                                "Restart",
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .graphicsLayer { rotationZ = restartRotation.value }
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Restart", maxLines = 1)
                         }
 
+                        val playNudge = rememberInfiniteTransition(label = "playNudge")
+                        val playNudgeX by playNudge.animateFloat(
+                            initialValue = 0f,
+                            targetValue = 2.5f,
+                            animationSpec = infiniteRepeatable(tween(600, easing = LinearEasing), RepeatMode.Reverse),
+                            label = "playNudgeX"
+                        )
+
                         Button(
+                            modifier = Modifier.weight(1f),
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 // Launch gate (mirrored in PrepareRunUseCase): with
@@ -1375,7 +1550,7 @@ private fun DistroCard(
                             enabled = !operationLocked && !isRunLaunching && !isDownloading && !isSettingUp,
                             colors = ButtonDefaults.buttonColors(containerColor = RunGreen, contentColor = Color.White)
                         ) {
-                            Icon(Icons.Default.PlayArrow, "Run desktop")
+                            Icon(Icons.Default.PlayArrow, "Run desktop", modifier = Modifier.size(16.dp).graphicsLayer { translationX = if (isLiveDistro) playNudgeX else 0f })
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 when {
@@ -1383,7 +1558,8 @@ private fun DistroCard(
                                     isRunLaunching -> "Launching..."
                                     isLiveDistro -> "Resume"
                                     else -> "Run"
-                                }
+                                },
+                                maxLines = 1
                             )
                         }
                     }
@@ -1396,14 +1572,15 @@ private fun DistroCard(
 @Composable
 private fun ExecutionModeBadge(mode: ExecutionMode) {
     val isProot = mode == ExecutionMode.PROOT
+    val dark = isSystemInDarkTheme()
     Surface(
-        color = if (isProot) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.secondaryContainer,
+        color = if (dark) WinlandPillDark else WinlandPillLightBg,
         shape = RoundedCornerShape(50)
     ) {
         Text(
             text = if (isProot) "ROOTLESS" else "ROOT",
             style = MaterialTheme.typography.labelSmall,
-            color = if (isProot) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+            color = if (dark) WinlandPillText else WinlandPillLightText,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
         )
@@ -1441,32 +1618,107 @@ private fun formatDownloadDetail(fraction: Float, bytesRead: Long, totalBytes: L
     return parts.joinToString(" • ").ifEmpty { "Downloading..." }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** Small emerald ping dot used by the header KGSL pill. */
 @Composable
-private fun ProfessionalTopBar(activeOperationText: String?) {
-    CenterAlignedTopAppBar(
-        title = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Winland", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                if (activeOperationText != null) {
+private fun PingDot() {
+    val transition = rememberInfiniteTransition(label = "pingDot")
+    val scale by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 2.2f,
+        animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Restart),
+        label = "pingScale"
+    )
+    val alpha by transition.animateFloat(
+        initialValue = 0.6f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Restart),
+        label = "pingAlpha"
+    )
+    Box(modifier = Modifier.size(8.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .size(8.dp)
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .alpha(alpha)
+                .clip(CircleShape)
+                .background(Color(0xFF10B981))
+        )
+        Box(
+            Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF10B981))
+        )
+    }
+}
+
+@Composable
+private fun ProfessionalTopBar(
+    activeOperationText: String?,
+    darkTheme: Boolean,
+    onToggleTheme: () -> Unit
+) {
+    Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Left: KGSL status pill.
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PingDot()
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        activeOperationText,
+                        "KGSL 26.3",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                } else {
-                    Text(
-                        "Linux Desktop Environment",
-                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
-        },
-        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
-        )
-    )
+
+            // Center: title stack.
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text("Winland", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    activeOperationText ?: "Linux Desktop Environment",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (activeOperationText != null) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            // Right: theme toggle.
+            IconButton(
+                onClick = onToggleTheme,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+            ) {
+                Icon(
+                    imageVector = if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                    contentDescription = "Toggle theme",
+                    tint = if (darkTheme) Color(0xFFFCD34D) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -1476,9 +1728,10 @@ private fun ModernNavigationBar(selectedTab: DashboardTab, onTabSelected: (Dashb
             .padding(horizontal = 24.dp, vertical = 12.dp)
             .height(72.dp)
             .fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
-        shape = CircleShape,
-        shadowElevation = 12.dp
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+        shape = RoundedCornerShape(30.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        shadowElevation = 8.dp
     ) {
         Row(
             modifier = Modifier.fillMaxSize(),
@@ -1496,14 +1749,35 @@ private fun ModernNavigationBar(selectedTab: DashboardTab, onTabSelected: (Dashb
                     targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     label = "tabColor"
                 )
+                val homeBounce by animateFloatAsState(
+                    targetValue = if (isSelected && tab == DashboardTab.Home) 1f else 0f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    ),
+                    label = "homeBounce"
+                )
+                val navAnim = rememberInfiniteTransition(label = "navAnim")
+                val gearRot by navAnim.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 360f,
+                    animationSpec = infiniteRepeatable(tween(4000, easing = LinearEasing), RepeatMode.Restart),
+                    label = "gearRot"
+                )
+                val cursorBlink by navAnim.animateFloat(
+                    initialValue = 1f,
+                    targetValue = 0f,
+                    animationSpec = infiniteRepeatable(tween(550, easing = LinearEasing), RepeatMode.Reverse),
+                    label = "cursorBlink"
+                )
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(20.dp))
                         .then(
                             Modifier
                                 .background(
-                                    if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+                                    if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
                                     else MaterialTheme.colorScheme.surface.copy(alpha = 0f)
                                 )
                                 .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -1513,12 +1787,35 @@ private fun ModernNavigationBar(selectedTab: DashboardTab, onTabSelected: (Dashb
                         onClick = { onTabSelected(tab) },
                         modifier = Modifier.size(28.dp)
                     ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = label,
-                            tint = color,
-                            modifier = Modifier.size(if (isSelected) 24.dp else 22.dp)
-                        )
+                        Box(modifier = Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = label,
+                                tint = color,
+                                modifier = Modifier
+                                    .size(if (isSelected) 24.dp else 22.dp)
+                                    .graphicsLayer {
+                                        if (tab == DashboardTab.Home) {
+                                            val s = 1f + 0.06f * homeBounce
+                                            scaleX = s
+                                            scaleY = s
+                                            translationY = -3f * homeBounce
+                                        }
+                                        if (tab == DashboardTab.Settings && isSelected) {
+                                            rotationZ = gearRot
+                                        }
+                                    }
+                            )
+                            if (tab == DashboardTab.Terminal) {
+                                Box(
+                                    Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(width = 9.dp, height = 2.dp)
+                                        .background(color)
+                                        .alpha(cursorBlink)
+                                )
+                            }
+                        }
                     }
                     Text(
                         text = label,

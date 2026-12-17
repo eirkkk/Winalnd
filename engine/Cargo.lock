@@ -5851,7 +5851,7 @@ dependencies = [
 
 [[package]]
 name = "winland-desktop"
-version = "2.9.1"
+version = "2.9.2"
 dependencies = [
  "android-sdkmanager-rs",
  "android_logger",

@@ -256,12 +256,25 @@ ensure_desktop_user() {
     printf '%s\n' 'winland ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/90-winland
     chmod 0440 /etc/sudoers.d/90-winland
     chmod 4755 /usr/bin/sudo 2>/dev/null || true
+    if [ ! -f /etc/sudo.conf ] && [ -f /etc/sudoers ]; then
+        printf '%s\n' '# Winland: the sudoers audit plugin cannot initialize under' '# proot/chroot (no audit netlink), so load only the policy and' '# I/O plugins.' 'Plugin sudoers_policy sudoers.so' 'Plugin sudoers_io sudoers.so' > /etc/sudo.conf
+        chmod 0644 /etc/sudo.conf 2>/dev/null || true
+    fi
+    chown 0:0 /etc/sudo.conf /etc/sudoers /etc/sudoers.d 2>/dev/null || true
+    chown -R 0:0 /etc/sudoers.d 2>/dev/null || true
+    chmod 0440 /etc/sudoers 2>/dev/null || true
+    chmod 0550 /etc/sudoers.d 2>/dev/null || true
+    sed -i '/sudoers_audit/d' /etc/sudo.conf /etc/sudoers 2>/dev/null || true
     mkdir -p /home/winland
     touch /home/winland/.hushlogin 2>/dev/null || true
     [ -e /home/winland/Storage ] || ln -sfn /external_storage /home/winland/Storage 2>/dev/null || true
     # sudo prints "unable to resolve host" when /etc/hosts has no localhost row.
     if ! grep -q '^127\.0\.0\.1[[:space:]]*localhost' /etc/hosts 2>/dev/null; then
         printf '127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n' >> /etc/hosts
+    fi
+    _hn=$(hostname 2>/dev/null || true)
+    if [ -n "$_hn" ] && ! grep -qw "$_hn" /etc/hosts 2>/dev/null; then
+        printf '127.0.1.1 %s\n' "$_hn" >> /etc/hosts
     fi
 }
 

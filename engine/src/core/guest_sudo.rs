@@ -83,7 +83,248 @@ pub fn sync_sudo_access(fs_root: &Path) -> SudoAccessReport {
     );
     record("setuid", ensure_setuid(&fs_root.join("usr/bin/sudo")));
     record("sudoers", ensure_sudoers_dropin(fs_root));
+    // The main sudoers file, its directory and every drop-in must also
+    // present as root-owned mode 0440 in the guest view. Host-side
+    // extraction leaves them owned by the app uid with no fakeown
+    // metadata, so sudo refuses to open /etc/sudoers at all
+    // ("unable to open /etc/sudoers: Permission denied") - the mode
+    // and the .proot-meta-file sidecars are what the guest sees.
+    record("sudoers-main", ensure_sudoers_main(fs_root));
+    record("sudoers-dropins", ensure_sudoers_dropins(fs_root));
+    record("sudoers-dir", ensure_sudoers_dir(fs_root));
+    record("sudo-meta", ensure_sudo_binary_meta(fs_root));
+    record("sudo-conf", ensure_sudo_conf(fs_root));
+    record(
+        "hosts",
+        create_missing(&fs_root.join("etc/hosts"), 0o644).and_then(|created| {
+            let hostname = host_hostname();
+            let edited = edit_file(&fs_root.join("etc/hosts"), |text| {
+                ensure_hosts_entries(text, &hostname)
+            })?;
+            Ok(created || edited)
+        }),
+    );
     report
+}
+
+/// Write (or correct) the fakeown sidecar for `rel` under `fs_root`:
+/// "<mode octal>\n0\n0\n" next to the file, PRoot/tawcroot format.
+/// Returns whether the sidecar changed.
+/// Prefix of every PRoot/tawcroot fakeown sidecar. A sidecar must never
+/// get a sidecar of its own: the drop-in/metadata sweeps skip these names
+/// (an earlier build wrote `.proot-meta-file.<meta>.meta` layers on every
+/// launch, and the accumulated files are removed when seen again).
+const META_PREFIX: &str = ".proot-meta-file.";
+const BOGUS_META_PREFIX: &str = ".proot-meta-file..proot-meta-file.";
+
+fn write_meta(fs_root: &Path, rel: &str, mode_octal: &str) -> io::Result<bool> {
+    let target = fs_root.join(rel);
+    let Some(name) = target.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+        return Ok(false);
+    };
+    if name.starts_with(META_PREFIX) {
+        return Ok(false);
+    }
+    let Some(parent) = target.parent() else {
+        return Ok(false);
+    };
+    if !parent.is_dir() {
+        return Ok(false);
+    }
+    let meta = parent.join(format!(".proot-meta-file.{name}.meta"));
+    let desired = format!("{mode_octal}\n0\n0\n");
+    if fs::read_to_string(&meta).ok().as_deref() == Some(desired.as_str()) {
+        return Ok(false);
+    }
+    let temporary = sibling_temporary(&meta);
+    fs::write(&temporary, &desired)?;
+    fs::rename(&temporary, &meta).inspect_err(|_| {
+        let _ = fs::remove_file(&temporary);
+    })?;
+    Ok(true)
+}
+
+/// Set `path`'s real mode bits to exactly `mode` (sudoers policy).
+fn ensure_mode(path: &Path, mode: u32) -> io::Result<bool> {
+    let current = fs::metadata(path)?.permissions().mode() & 0o7777;
+    if current == mode {
+        return Ok(false);
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    Ok(true)
+}
+
+fn ensure_sudoers_main(fs_root: &Path) -> io::Result<bool> {
+    let path = fs_root.join("etc/sudoers");
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let mut changed = ensure_mode(&path, 0o440)?;
+    changed |= write_meta(fs_root, "etc/sudoers", "440")?;
+    Ok(changed)
+}
+
+fn ensure_sudoers_dir(fs_root: &Path) -> io::Result<bool> {
+    let path = fs_root.join("etc/sudoers.d");
+    if !path.is_dir() {
+        return Ok(false);
+    }
+    let mut changed = ensure_mode(&path, 0o550)?;
+    changed |= write_meta(fs_root, "etc/sudoers.d", "550")?;
+    Ok(changed)
+}
+
+fn ensure_sudoers_dropins(fs_root: &Path) -> io::Result<bool> {
+    let dir = fs_root.join("etc/sudoers.d");
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    // The final directory mode is 0550 (no owner write), which would
+    // block creating the sidecars below; open it up, write, relock.
+    let dir_mode = fs::metadata(&dir)?.permissions().mode() & 0o7777;
+    let opened = dir_mode & 0o200 == 0;
+    if opened {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(dir_mode | 0o200))?;
+    }
+    let mut changed = false;
+    let mut first_error: Option<io::Error> = None;
+    for entry in entries {
+        let result = (|| -> io::Result<bool> {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(BOGUS_META_PREFIX) {
+                fs::remove_file(entry.path())?;
+                return Ok(true);
+            }
+            if name.starts_with(META_PREFIX) || !entry.file_type()?.is_file() {
+                return Ok(false);
+            }
+            let path = entry.path();
+            let mut file_changed = ensure_mode(&path, 0o440)?;
+            if let Ok(rel) = path.strip_prefix(fs_root) {
+                file_changed |= write_meta(fs_root, &rel.to_string_lossy(), "440")?;
+            }
+            Ok(file_changed)
+        })();
+        match result {
+            Ok(c) => changed |= c,
+            Err(e) => {
+                if first_error.is_none() {
+                    first_error = Some(e);
+                }
+            }
+        }
+    }
+    if opened {
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(dir_mode));
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(changed),
+    }
+}
+
+fn ensure_sudo_binary_meta(fs_root: &Path) -> io::Result<bool> {
+    let sudo = fs_root.join("usr/bin/sudo");
+    if !sudo.exists() {
+        return Ok(false);
+    }
+    let mut changed = false;
+    let mode = fs::metadata(&sudo)?.permissions().mode() & 0o7777;
+    changed |= write_meta(fs_root, "usr/bin/sudo", &format!("{mode:o}"))?;
+    // Ubuntu links /usr/bin/sudo -> /etc/alternatives/sudo -> the real
+    // binary; the guest execs through the symlink, so the target needs
+    // its sidecar too.
+    if let Ok(canon) = fs::canonicalize(&sudo) {
+        let root_canon = fs::canonicalize(fs_root).unwrap_or_else(|_| fs_root.to_path_buf());
+        if let Ok(rel) = canon.strip_prefix(&root_canon) {
+            let target_mode = fs::metadata(&canon)?.permissions().mode() & 0o7777;
+            changed |= write_meta(fs_root, &rel.to_string_lossy(), &format!("{target_mode:o}"))?;
+        }
+    }
+    Ok(changed)
+}
+
+/// Minimal `/etc/sudo.conf` for guests whose image lost the file (both
+/// shipped rootfs lost it during extraction). Naming the policy and I/O
+/// plugins explicitly keeps sudo off the audit plugin, whose netlink
+/// initialization cannot work under proot/chroot.
+const MINIMAL_SUDO_CONF: &str = "# Winland: the sudoers audit plugin cannot initialize under\n\
+# proot/chroot (no audit netlink), so load only the policy and\n\
+# I/O plugins.\n\
+Plugin sudoers_policy sudoers.so\n\
+Plugin sudoers_io sudoers.so\n";
+
+fn ensure_sudo_conf(fs_root: &Path) -> io::Result<bool> {
+    let path = fs_root.join("etc/sudo.conf");
+    let mut changed = false;
+    if !path.is_file() && fs_root.join("etc/sudoers").is_file() {
+        let temporary = sibling_temporary(&path);
+        fs::write(&temporary, MINIMAL_SUDO_CONF)?;
+        set_mode(&temporary, 0o644)?;
+        fs::rename(&temporary, &path).inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+        })?;
+        changed = true;
+    }
+    if !path.is_file() {
+        return Ok(changed);
+    }
+    changed |= write_meta(fs_root, "etc/sudo.conf", "644")?;
+    let edited = edit_file(&path, strip_audit_plugin)?;
+    Ok(changed || edited)
+}
+
+/// `/etc/hosts`: sudo resolves the machine's nodename (inherited from the
+/// Android host under proot) for its host rules and warns "unable to
+/// resolve host" when no row matches. Make sure `localhost` and the
+/// host's own name are present. `None` when nothing needs to change.
+pub fn ensure_hosts_entries(text: &str, hostname: &str) -> Option<String> {
+    let has_token = |needle: &str| {
+        text.lines()
+            .any(|line| line.split_whitespace().any(|token| token == needle))
+    };
+    let mut out = text.to_owned();
+    let mut append = |line: &str| {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(line);
+        out.push('\n');
+    };
+    if !has_token("localhost") {
+        append("127.0.0.1 localhost");
+    }
+    if !hostname.is_empty() && !has_token(hostname) {
+        append(&format!("127.0.1.1 {hostname}"));
+    }
+    (out != text).then_some(out)
+}
+
+/// This host's nodename as the guest inherits it (`/proc/sys/kernel/hostname`
+/// on Android carries the device hostname proot passes through as uname).
+fn host_hostname() -> String {
+    fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|name| name.trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// Remove `sudoers_audit` plugin lines from sudo.conf text: the audit
+/// plugin cannot initialize under proot/tawcroot (no audit netlink),
+/// and its failure noise accompanies every sudo invocation.
+/// `None` when nothing needs to change.
+pub fn strip_audit_plugin(text: &str) -> Option<String> {
+    if !text.contains("sudoers_audit") {
+        return None;
+    }
+    let kept: Vec<String> = text
+        .lines()
+        .filter(|line| !line.contains("sudoers_audit"))
+        .map(str::to_owned)
+        .collect();
+    Some(kept.join("\n") + "\n")
 }
 
 /// Read `path`, and when `edit` yields new text write it back atomically with
@@ -305,4 +546,116 @@ fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
 #[cfg(not(unix))]
 fn set_mode(_: &Path, _: u32) -> io::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_audit_removes_only_audit_lines() {
+        let text = "Plugin sudoers_audit sudoers_audit.so\nPlugin sudoersPam sudoers_pam.so\n";
+        let out = strip_audit_plugin(text).expect("changed");
+        assert!(!out.contains("sudoers_audit") || out.contains("sudoers_pam"));
+        assert!(out.contains("sudoers_pam"));
+        assert_eq!(strip_audit_plugin("Plugin sudoersPam x.so\n"), None);
+    }
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "winland-guest-sudo-test-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("etc/sudoers.d")).expect("mkdir");
+        dir
+    }
+
+    #[test]
+    fn sudoers_main_gets_mode_and_meta() {
+        let root = temp_root("main");
+        let sudoers = root.join("etc/sudoers");
+        fs::write(&sudoers, "%sudo ALL=(ALL:ALL) ALL\n").expect("write");
+        fs::set_permissions(&sudoers, fs::Permissions::from_mode(0o644)).expect("chmod");
+        assert!(ensure_sudoers_main(&root).expect("sync"));
+        assert_eq!(
+            fs::metadata(&sudoers).expect("meta").permissions().mode() & 0o7777,
+            0o440
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("etc/.proot-meta-file.sudoers.meta")).expect("read meta"),
+            "440\n0\n0\n"
+        );
+        // Idempotent second pass.
+        assert!(!ensure_sudoers_main(&root).expect("sync2"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dropins_get_meta_and_mode() {
+        let root = temp_root("dropin");
+        let drop = root.join("etc/sudoers.d/90-winland");
+        fs::write(&drop, "winland ALL=(ALL) NOPASSWD: ALL\n").expect("write");
+        fs::set_permissions(&drop, fs::Permissions::from_mode(0o666)).expect("chmod");
+        assert!(ensure_sudoers_dropins(&root).expect("sync"));
+        assert_eq!(
+            fs::read_to_string(root.join("etc/sudoers.d/.proot-meta-file.90-winland.meta"))
+                .expect("read meta"),
+            "440\n0\n0\n"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dropins_skip_sidecars_and_remove_bogus_double_metas() {
+        let root = temp_root("bogusmeta");
+        let dir = root.join("etc/sudoers.d");
+        fs::write(dir.join("90-winland"), "winland ALL=(ALL) NOPASSWD: ALL\n").expect("write");
+        fs::write(dir.join(".proot-meta-file.90-winland.meta"), "440\n0\n0\n").expect("meta");
+        let bogus = dir.join(".proot-meta-file..proot-meta-file.90-winland.meta.meta");
+        fs::write(&bogus, "440\n0\n0\n").expect("bogus");
+        assert!(ensure_sudoers_dropins(&root).expect("sync"));
+        assert!(!bogus.exists(), "bogus meta-of-meta removed");
+        assert!(
+            !dir.join(".proot-meta-file..proot-meta-file.90-winland.meta.meta").exists(),
+            "no meta-of-meta recreated"
+        );
+        // Second pass is a no-op and still creates nothing bogus.
+        assert!(!ensure_sudoers_dropins(&root).expect("sync2"));
+        assert_eq!(
+            fs::read_to_string(dir.join(".proot-meta-file.90-winland.meta")).expect("read meta"),
+            "440\n0\n0\n"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sudo_conf_created_when_missing() {
+        let root = temp_root("sudoconf");
+        fs::write(root.join("etc/sudoers"), "%sudo ALL=(ALL:ALL) ALL\n").expect("write");
+        assert!(ensure_sudo_conf(&root).expect("sync"));
+        let text = fs::read_to_string(root.join("etc/sudo.conf")).expect("read conf");
+        assert!(text.contains("Plugin sudoers_policy sudoers.so"), "policy plugin: {text}");
+        assert!(text.contains("Plugin sudoers_io sudoers.so"), "io plugin: {text}");
+        assert!(!text.contains("sudoers_audit"), "no audit plugin: {text}");
+        assert_eq!(
+            fs::read_to_string(root.join("etc/.proot-meta-file.sudo.conf.meta")).expect("meta"),
+            "644\n0\n0\n"
+        );
+        assert!(!ensure_sudo_conf(&root).expect("sync2"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hosts_entries_appended_only_when_missing() {
+        let out = ensure_hosts_entries("", "kali").expect("appended");
+        assert!(out.contains("127.0.0.1 localhost"), "localhost row: {out}");
+        assert!(out.contains("127.0.1.1 kali"), "hostname row: {out}");
+        let full = "127.0.0.1 localhost\n127.0.1.1 kali\n";
+        assert_eq!(ensure_hosts_entries(full, "kali"), None);
+        assert_eq!(ensure_hosts_entries(full, ""), None);
+        let partial = ensure_hosts_entries("127.0.0.1 localhost\n", "kali").expect("hostname");
+        assert!(partial.contains("127.0.1.1 kali"), "hostname row: {partial}");
+        assert!(!partial.contains("127.0.0.1 localhost\n127.0.0.1"), "no dup localhost");
+    }
 }

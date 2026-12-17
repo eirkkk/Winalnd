@@ -636,8 +636,22 @@ if [ -x /usr/bin/sudo.ws ]; then
     ln -s /usr/bin/sudo.ws /etc/alternatives/sudo
     chmod 4755 /usr/bin/sudo.ws
 fi
+if [ ! -f /etc/sudo.conf ] && [ -f /etc/sudoers ]; then
+    printf '%s\n' '# Winland: the sudoers audit plugin cannot initialize under' '# proot/chroot (no audit netlink), so load only the policy and' '# I/O plugins.' 'Plugin sudoers_policy sudoers.so' 'Plugin sudoers_io sudoers.so' > /etc/sudo.conf
+    chmod 0644 /etc/sudo.conf 2>/dev/null || true
+fi
 chown 0:0 /etc/sudo.conf /etc/sudoers /etc/sudoers.d 2>/dev/null || true
 chown -R 0:0 /etc/sudoers.d 2>/dev/null || true
+chmod 0440 /etc/sudoers 2>/dev/null || true
+chmod 0550 /etc/sudoers.d 2>/dev/null || true
+sed -i '/sudoers_audit/d' /etc/sudo.conf /etc/sudoers 2>/dev/null || true
+# sudo resolves the host nodename (inherited under proot) and warns
+# "unable to resolve host" when /etc/hosts has no row for it.
+grep -q '^127\.0\.0\.1[[:space:]]*localhost' /etc/hosts 2>/dev/null || printf '127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n' >> /etc/hosts
+_hn=$(hostname 2>/dev/null || true)
+if [ -n "$_hn" ] && ! grep -qw "$_hn" /etc/hosts 2>/dev/null; then
+    printf '127.0.1.1 %s\n' "$_hn" >> /etc/hosts
+fi
 
 # /etc/profile calls run-parts before PATH is set, so a bash login shell
 # (konsole) failed to find ANY guest command ("sudo: command not found",

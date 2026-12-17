@@ -135,6 +135,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.res.painterResource
 import androidx.core.content.FileProvider
 import androidx.compose.ui.window.Popup
@@ -195,43 +196,52 @@ data class WinlandDashboardActions(
 )
 
 /**
- * Latest dashboard snapshot, captured at Run press (before the launch
- * bubble rises) and used as the backdrop revealed by the desktop exit
- * shrink. Recycled on replacement.
- *
- * Also holds the Run/Resume button centres, refreshed on every
- * dashboard layout: the desktop exit shrink reads the centre live at
- * exit time, so scroll/layout changes since launch cannot strand the
- * shrink target where the button used to be.
+ * Live Run/Resume button geometry (SCREEN px centre + size), refreshed
+ * on every dashboard layout. The desktop exit shrink reads it live at
+ * exit time (scroll/layout changes since launch cannot strand the
+ * target) and morphs its final hole into the button's pill shape and
+ * size before handing over to the dashboard.
  */
-object DashboardSnapshotHolder {
-    @Volatile var bitmap: Bitmap? = null
-
-    /** True while the launch bubble covers the dashboard. */
-    @Volatile var launchBubbleVisible: Boolean = false
+object DashboardTransitionHolder {
+    private val buttonCenters = mutableMapOf<String, Pair<Float, Float>>()
+    private val buttonSizes = mutableMapOf<String, Pair<Float, Float>>()
 
     /**
-     * Screen-space top-left of the captured [bitmap]'s window at capture
-     * time. The exit overlay draws the bitmap at natural size offset by
-     * (origin - its own screen origin), so dashboard pixels land exactly
-     * where the real dashboard draws them regardless of window size.
+     * While frozen, layout callbacks must not overwrite the stored
+     * geometry: during the launch/dismiss window resizes the button's
+     * window-relative position and the decor's on-screen location are
+     * updated in different traversals, so a mid-transition read mixes
+     * two frames and poisons the stored centre by the status-bar
+     * height. The dashboard freezes the holder via these flags while
+     * launching and while paused; the last stable value stands.
      */
+    @Volatile var launchFrozen: Boolean = false
+    @Volatile var lifecycleFrozen: Boolean = false
+
+    fun setButtonCenter(distroId: String, cx: Float, cy: Float, w: Float = 0f, h: Float = 0f) {
+        if (launchFrozen || lifecycleFrozen) return
+        buttonCenters[distroId] = cx to cy
+        if (w > 0f && h > 0f) buttonSizes[distroId] = w to h
+    }
+
+    fun buttonCenter(distroId: String): Pair<Float, Float>? = buttonCenters[distroId]
+
+    fun buttonSize(distroId: String): Pair<Float, Float>? = buttonSizes[distroId]
+
+    /**
+     * Latest dashboard frame (exit backdrop under the clipped desktop
+     * surface), with its window's screen origin at capture time so it
+     * can be drawn pixel-aligned over any window frame.
+     */
+    @Volatile var bitmap: Bitmap? = null
     @Volatile var bitmapOriginX: Float = 0f
     @Volatile var bitmapOriginY: Float = 0f
-
-    private val buttonCenters = mutableMapOf<String, Pair<Float, Float>>()
 
     fun set(b: Bitmap) {
         val old = bitmap
         bitmap = b
         if (old != null && old !== b) old.recycle()
     }
-
-    fun setButtonCenter(distroId: String, cx: Float, cy: Float) {
-        buttonCenters[distroId] = cx to cy
-    }
-
-    fun buttonCenter(distroId: String): Pair<Float, Float>? = buttonCenters[distroId]
 
     /** Capture the activity's current dashboard frame as the exit backdrop. */
     fun captureFrom(activity: android.app.Activity) {
@@ -296,7 +306,7 @@ fun WinlandDashboardScreen(
         distros.firstOrNull { it.id == id }?.name
     }
     val launchingCenter = launchingDistroId?.let { viewModel.runButtonCenters[it] }
-    SideEffect { DashboardSnapshotHolder.launchBubbleVisible = launchingDistroName != null }
+    SideEffect { DashboardTransitionHolder.launchFrozen = launchingDistroName != null }
     LaunchedEffect(distros) {
         viewModel.ensureDistroStates(distros.map { it.id })
     }
@@ -1985,7 +1995,10 @@ private fun DistroCard(
                                     runBtnCenter = Pair(cx, cy)
                                     // Keep the exit-shrink target fresh for as
                                     // long as the dashboard is laid out.
-                                    DashboardSnapshotHolder.setButtonCenter(distro.id, cx, cy)
+                                    DashboardTransitionHolder.setButtonCenter(
+                                        distro.id, cx, cy,
+                                        coords.size.width.toFloat(), coords.size.height.toFloat()
+                                    )
                                 },
                             shape = CircleShape,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
@@ -2007,9 +2020,9 @@ private fun DistroCard(
                                     return@Button
                                 }
                                 // Capture the dashboard exactly as it looks now
-                                // (before the bubble rises) for the exit reveal.
+                                // (before the bubble rises) as the exit backdrop.
                                 (appContext as? android.app.Activity)?.let { act ->
-                                    DashboardSnapshotHolder.captureFrom(act)
+                                    DashboardTransitionHolder.captureFrom(act)
                                 }
                                 // Pin the pre-launch centre now: starting the run
                                 // inserts the operation card and shifts the whole
@@ -2160,72 +2173,71 @@ private fun WinlandSnackbar(message: String, isError: Boolean) {
 
 /**
  * Full-screen black bubble shown while a distro launches: a black circle
- * expands from the centre while a full-screen black layer fades in behind
- * it, so the corners are always covered by the end of the expansion. The
- * distro logo (Ubuntu/Kali brand mark) bounces and pulses in the middle
- * with expanding rings and a travelling loading bar.
+ * expands from the pressed button while a full-screen black layer fades
+ * in behind it, so the corners are always covered by the end of the
+ * expansion. The plain distro logo then appears inside the finished
+ * bubble (boot-animation style: fade in, hold fully while the guest
+ * loads, fade out), and the desktop activity's black fade reveals
+ * the stationary desktop — one bubble, one logo appearance.
  */
 @Composable
 private fun LaunchBubbleOverlay(visible: Boolean, distroName: String, distroId: String, centerXpx: Float? = null, centerYpx: Float? = null) {
-    val isKali = distroId.contains("kali", ignoreCase = true)
+    // Last launching distro: when launching ends distroId clears to "",
+    // which would flip the logo to Ubuntu during the fade-out (orange
+    // flash on Kali launches) — remember the shown distro instead.
+    var shownDistroId by remember { mutableStateOf(distroId) }
+    LaunchedEffect(distroId) {
+        if (distroId.isNotEmpty()) shownDistroId = distroId
+    }
+    val isKali = shownDistroId.contains("kali", ignoreCase = true)
     val brand = if (isKali) Color(0xFF8FB4D9) else Color(0xFFE95420)
     val logoRes = if (isKali) R.drawable.ic_distro_kali else R.drawable.ic_distro_ubuntu
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(tween(120)),
-        exit = fadeOut(tween(200))
-    ) {
+    // Boot-logo lifecycle (Kali-style): fade in once the bubble has
+    // opened, hold FULLY while the guest loads (however long that
+    // takes), then fade out smoothly when launching ends — all inside
+    // this one bubble. The black field itself persists until the
+    // dashboard pauses (desktop activity fronted), so no dashboard
+    // flash shows between bubble and desktop.
+    val logoAnim = remember { Animatable(0f) }
+    LaunchedEffect(visible) {
+        if (!visible) logoAnim.animateTo(0f, tween(500, easing = FastOutSlowInEasing))
+    }
+    var showBubble by remember { mutableStateOf(false) }
+    LaunchedEffect(visible) {
+        if (visible) showBubble = true
+    }
+    val bubbleLifecycleOwner = LocalContext.current as? androidx.activity.ComponentActivity
+    DisposableEffect(bubbleLifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+                // Delay the hide until the desktop window's fade-in has
+                // mostly covered this window, so the dashboard never
+                // flashes through during the hand-off.
+                bubbleLifecycleOwner?.window?.decorView?.postDelayed({ showBubble = false }, 800)
+            }
+        }
+        bubbleLifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose { bubbleLifecycleOwner?.lifecycle?.removeObserver(observer) }
+    }
+    if (showBubble) {
         val progress = remember { Animatable(0f) }
         LaunchedEffect(Unit) {
             progress.snapTo(0f)
             progress.animateTo(1f, tween(750, easing = FastOutSlowInEasing))
         }
-        val anim = rememberInfiniteTransition(label = "launchBubble")
-        val bounceY by anim.animateFloat(
-            initialValue = 0f,
-            targetValue = -34f,
-            animationSpec = infiniteRepeatable(tween(600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "bubbleBounce"
-        )
-        val sway by anim.animateFloat(
-            initialValue = -5f,
-            targetValue = 5f,
-            animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "bubbleSway"
-        )
-        val tileScale by anim.animateFloat(
-            initialValue = 1f,
-            targetValue = 1.13f,
-            animationSpec = infiniteRepeatable(tween(650, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "bubblePulse"
-        )
-        val ringScale by anim.animateFloat(
-            initialValue = 0.9f,
-            targetValue = 2.0f,
-            animationSpec = infiniteRepeatable(tween(1300, easing = LinearEasing), RepeatMode.Restart),
-            label = "bubbleRingScale"
-        )
-        val ringAlpha by anim.animateFloat(
-            initialValue = 0.5f,
-            targetValue = 0f,
-            animationSpec = infiniteRepeatable(tween(1300, easing = LinearEasing), RepeatMode.Restart),
-            label = "bubbleRingAlpha"
-        )
-        val ring2Scale by anim.animateFloat(
-            initialValue = 1.4f,
-            targetValue = 2.5f,
-            animationSpec = infiniteRepeatable(tween(1300, easing = LinearEasing), RepeatMode.Restart),
-            label = "bubbleRing2Scale"
-        )
-        val dotX by anim.animateFloat(
-            initialValue = -64f,
-            targetValue = 64f,
-            animationSpec = infiniteRepeatable(tween(850, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "bubbleLoadingDot"
-        )
         val density = LocalDensity.current
         var originX by remember { mutableStateOf(0f) }
         var originY by remember { mutableStateOf(0f) }
+        var originReady by remember { mutableStateOf(false) }
+        // Logo fade-in starts only once the bubble is actually shown
+        // and laid out — never from dashboard composition time (that
+        // pre-armed it, showing the logo over the dashboard at press).
+        LaunchedEffect(originReady) {
+            if (originReady) {
+                delay(550)
+                logoAnim.animateTo(1f, tween(400, easing = FastOutSlowInEasing))
+            }
+        }
         val overlayContext = LocalContext.current
         val decorLoc = remember {
             IntArray(2).also { loc ->
@@ -2239,6 +2251,7 @@ private fun LaunchBubbleOverlay(visible: Boolean, distroName: String, distroId: 
                     val pos = it.positionInWindow()
                     originX = pos.x
                     originY = pos.y
+                    if (!originReady) originReady = true
                 }
         ) {
             val bubbleSize = maxOf(maxWidth, maxHeight) * 1.45f * progress.value
@@ -2250,15 +2263,10 @@ private fun LaunchBubbleOverlay(visible: Boolean, distroName: String, distroId: 
             } else {
                 0.dp to 0.dp
             }
-            // Caption centre clamped on-screen (the button sits near the
-            // right edge), relative to the button centre.
-            val captionHalf = 150.dp
-            val captionCenterX = (maxWidth / 2 + bubbleOffset.first)
-                .coerceIn(captionHalf + 16.dp, maxWidth - captionHalf - 16.dp)
-            val captionRelX = captionCenterX - (maxWidth / 2 + bubbleOffset.first)
             // Full-screen black underlay fading in as the bubble expands:
             // the corners are guaranteed covered once expansion ends.
             val blackAlpha = (progress.value * 1.5f - 0.35f).coerceIn(0f, 1f)
+            val logoAlpha = logoAnim.value
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = blackAlpha)))
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 // The expanding black bubble, centred on the pressed Run
@@ -2270,100 +2278,35 @@ private fun LaunchBubbleOverlay(visible: Boolean, distroName: String, distroId: 
                         .clip(CircleShape)
                         .background(Color.Black)
                 )
-                // The logo ensemble rides the same centre as the expanding
-                // circle (the pressed Run button) and fades out as the
-                // circle completes, so icon and bubble never desync. The
-                // tile box is centred as a unit: wrapping it in the
-                // caption Column would shift it above the button by half
-                // the caption height.
-                val ensembleAlpha = (1f - ((progress.value - 0.7f) / 0.3f).coerceIn(0f, 1f))
-                Box(
+            }
+            // The plain distro logo inside the finished bubble at the
+            // true screen centre (no frame/tile/text): fades in after
+            // the bubble opens, holds fully while the guest loads, then
+            // fades out smoothly before the desktop activity fronts
+            // (its black fade then reveals the stationary desktop — no
+            // second bubble, no hole). Placed at the BoxWithConstraints
+            // level (top-start) so the offset lands centre-screen.
+            if (logoAlpha > 0.01f) {
+                // Centre of this full-window box = centre of the screen
+                // while the dashboard is foreground (displayMetrics on
+                // this device report window height, not full display).
+                val logoPx = with(density) { 110.dp.toPx() }
+                val boxCxPx = with(density) { maxWidth.toPx() }
+                val boxCyPx = with(density) { maxHeight.toPx() }
+                Icon(
+                    painter = painterResource(logoRes),
+                    contentDescription = null,
+                    tint = brand,
                     modifier = Modifier
-                        .offset(x = bubbleOffset.first, y = bubbleOffset.second)
-                        .alpha(ensembleAlpha)
-                        .size(150.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                        // Expanding echo rings behind the logo tile.
-                        Box(
-                            Modifier
-                                .size(108.dp)
-                                .graphicsLayer { scaleX = ringScale; scaleY = ringScale }
-                                .alpha(ringAlpha)
-                                .clip(CircleShape)
-                                .border(2.dp, brand.copy(alpha = 0.8f), CircleShape)
-                        )
-                        Box(
-                            Modifier
-                                .size(108.dp)
-                                .graphicsLayer { scaleX = ring2Scale; scaleY = ring2Scale }
-                                .alpha(ringAlpha * 0.6f)
-                                .clip(CircleShape)
-                                .border(2.dp, Color.White.copy(alpha = 0.5f), CircleShape)
-                        )
-                        // Bouncing, swaying distro logo tile.
-                        Box(
-                            Modifier
-                                .size(108.dp)
-                                .graphicsLayer {
-                                    translationY = bounceY
-                                    rotationZ = sway
-                                    scaleX = tileScale
-                                    scaleY = tileScale
-                                }
-                                .clip(RoundedCornerShape(30.dp))
-                                .background(Color(0xFF1C1F26))
-                                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(30.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                painter = painterResource(logoRes),
-                                contentDescription = null,
-                                tint = brand,
-                                modifier = Modifier.size(58.dp)
+                        .offset {
+                            IntOffset(
+                                ((boxCxPx - logoPx) / 2f).toInt(),
+                                ((boxCyPx - logoPx) / 2f).toInt()
                             )
                         }
-                    }
-                // Caption rides below the tile. It is centred in the
-                // ensemble box (whose centre is the button), so offsets
-                // here are relative to the button.
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .offset(x = captionRelX, y = 140.dp)
-                        .alpha(ensembleAlpha)
-                ) {
-                    Text(
-                        distroName,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Launching desktop…",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.65f)
-                    )
-                    Spacer(Modifier.height(20.dp))
-                    // Travelling loading bar dot.
-                    Box(
-                        Modifier
-                            .width(180.dp)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color.White.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        Box(
-                            Modifier
-                                .size(width = 44.dp, height = 4.dp)
-                                .graphicsLayer { translationX = dotX + 68f }
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(brand)
-                        )
-                    }
-                }
+                        .alpha(logoAlpha)
+                        .size(110.dp)
+                )
             }
         }
     }

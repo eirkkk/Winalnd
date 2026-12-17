@@ -210,10 +210,11 @@ class MainActionCoordinator(
                 }
             } finally {
                 if (forceRebuild) viewModel.setRestartingDistro(null)
-                // Keep the launch bubble up until MainActivity's delayed
-                // desktop start fires, so the black bubble fully expands
-                // before the desktop activity takes over the screen.
-                if (openDesktop) delay(1000)
+                // Keep the launch bubble up while its boot logo fades out
+                // (500ms), finishing just as MainActivity's delayed desktop
+                // start fronts the desktop activity (2000ms), so the logo
+                // disappearance happens fully on the black bubble.
+                if (openDesktop) delay(1500)
                 withContext(Dispatchers.Main) {
                     viewModel.setDistroRunLaunching(distroId, false)
                 }

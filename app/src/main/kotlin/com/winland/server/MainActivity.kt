@@ -28,7 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
-import com.winland.server.ui.DashboardSnapshotHolder
+import com.winland.server.ui.DashboardTransitionHolder
 import com.winland.server.ui.ExecutionModeDialog
 import com.winland.server.ui.RootAccessRequiredDialog
 import com.winland.server.ui.WinlandDashboardActions
@@ -83,10 +83,13 @@ class MainActivity : ComponentActivity() {
                     // above; the desktop activity opens only on Run/Resume.
                     return@RuntimeLauncher
                 }
-                // Let the dashboard's black launch bubble expand to fill the
-                // screen first, then hand over to the desktop activity.
+                // Let the dashboard's black launch bubble expand, play its
+                // boot-logo lifecycle (fade in, hold fully, fade out —
+                // coordinator clears launching at +1500ms, logo gone by
+                // +2000ms), then hand over to the desktop activity,
+                // whose black fade reveals the stationary desktop.
                 lifecycleScope.launch {
-                    delay(950)
+                    delay(2000)
                     val anland = CompositorMode.isAnlandRequested(this@MainActivity)
                     if (anland) {
                         Log.i("WinlandDiag", "Display transport: Portal Rust engine (android_main)")
@@ -103,11 +106,18 @@ class MainActivity : ComponentActivity() {
                                 Log.i("WinlandDiag", "bubble extras distro=$distroId cx=$cx cy=$cy")
                             }
                         })
-                        // No system window slide: the launch bubble owns the transition.
+                        // Bubble dissolved into the desktop via one window
+                        // crossfade (black dashboard window held underneath
+                        // while the desktop fades in over it): no second
+                        // bubble, no hole, no rectangular pop.
                         if (Build.VERSION.SDK_INT >= 34) {
                             // OVERRIDE_TRANSIT_OPEN=0, OVERRIDE_TRANSIT_CLOSE=1 (Activity API 34 literals;
                             // the named constants are not in this compileSdk).
-                            overrideActivityTransition(0, 0, 0)
+                            overrideActivityTransition(
+                                0,
+                                R.anim.winland_window_fade_in,
+                                R.anim.winland_window_fade_out
+                            )
                             overrideActivityTransition(1, 0, 0)
                         }
                     } else {
@@ -290,16 +300,21 @@ class MainActivity : ComponentActivity() {
         // The all-files grant (API 30+) is given on the Settings screen, which
         // returns no result: re-check here and unlock the session when granted.
         refreshStorageAndBootstrap()
-        // Refresh the exit-shrink backdrop from the dashboard as it now
-        // looks (returning from the desktop: RUNNING/Resume state), so the
-        // next exit reveals this frame instead of the stale press-time one.
-        // Skipped while a launch bubble covers the dashboard.
+        // Unfreeze button geometry only after the first frame: layouts
+        // during the resume window resize mix coordinate frames (see
+        // DashboardTransitionHolder).
         window.decorView.postOnAnimation {
+            // Refresh the exit backdrop from the dashboard as it now
+            // looks (returning from the desktop: RUNNING/Resume state).
             val launching = uiViewModel.distroUiStates.value.values.any { it.isRunLaunching }
-            if (!launching && !DashboardSnapshotHolder.launchBubbleVisible) {
-                DashboardSnapshotHolder.captureFrom(this)
-            }
+            if (!launching) DashboardTransitionHolder.captureFrom(this)
+            DashboardTransitionHolder.lifecycleFrozen = false
         }
+    }
+
+    override fun onPause() {
+        DashboardTransitionHolder.lifecycleFrozen = true
+        super.onPause()
     }
 
     private fun refreshStorageAndBootstrap() {

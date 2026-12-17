@@ -28,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import com.winland.server.ui.DashboardSnapshotHolder
 import com.winland.server.ui.ExecutionModeDialog
 import com.winland.server.ui.RootAccessRequiredDialog
 import com.winland.server.ui.WinlandDashboardActions
@@ -289,6 +290,16 @@ class MainActivity : ComponentActivity() {
         // The all-files grant (API 30+) is given on the Settings screen, which
         // returns no result: re-check here and unlock the session when granted.
         refreshStorageAndBootstrap()
+        // Refresh the exit-shrink backdrop from the dashboard as it now
+        // looks (returning from the desktop: RUNNING/Resume state), so the
+        // next exit reveals this frame instead of the stale press-time one.
+        // Skipped while a launch bubble covers the dashboard.
+        window.decorView.postOnAnimation {
+            val launching = uiViewModel.distroUiStates.value.values.any { it.isRunLaunching }
+            if (!launching && !DashboardSnapshotHolder.launchBubbleVisible) {
+                DashboardSnapshotHolder.captureFrom(this)
+            }
+        }
     }
 
     private fun refreshStorageAndBootstrap() {

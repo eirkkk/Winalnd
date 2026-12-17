@@ -17,11 +17,10 @@ import com.google.androidgamesdk.GameActivity
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.positionInWindow
-import com.winland.server.ui.DashboardSnapshotHolder
+import com.winland.server.ui.DashboardTransitionHolder
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,13 +37,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Icon
 import com.winland.server.R
@@ -96,12 +107,10 @@ open class WinlandDesktopActivity : GameActivity() {
         exitCxPx = intent?.getFloatExtra("bubble_cx", -1f) ?: -1f
         exitCyPx = intent?.getFloatExtra("bubble_cy", -1f) ?: -1f
         exitDistroId = intent?.getStringExtra("distro_id") ?: "ubuntu"
-        // Fresh launch from the dashboard bubble: reveal the surface
-        // through an expanding circle from the pressed button instead
-        // of popping a rectangular window over the completed bubble.
+        // Fresh launch from the dashboard bubble: start on the same
+        // full black field and fade the whole surface out smoothly,
+        // revealing the stationary desktop (no second bubble/hole).
         if (exitCxPx >= 0f && exitCyPx >= 0f) {
-            enterCxPx = exitCxPx
-            enterCyPx = exitCyPx
             enterRevealActive.value = true
         }
         super.onCreate(savedInstanceState)
@@ -146,11 +155,10 @@ open class WinlandDesktopActivity : GameActivity() {
         intent.getFloatExtra("bubble_cy", -1f).takeIf { it >= 0f }?.let { exitCyPx = it }
         intent.getStringExtra("distro_id")?.let { exitDistroId = it }
         // A fresh Run/Resume against the reused activity replays the
-        // circular enter reveal from the newly pressed button.
+        // smooth black fade into the stationary desktop.
         if (intent.hasExtra("bubble_cx")) {
-            enterCxPx = exitCxPx
-            enterCyPx = exitCyPx
             enterRevealActive.value = true
+            Log.i("WinlandDiag", "onNewIntent enter fade armed")
         }
     }
 
@@ -189,8 +197,8 @@ open class WinlandDesktopActivity : GameActivity() {
     private var exitOverlayView: android.view.View? = null
     private var exitCxPx = -1f
     private var exitCyPx = -1f
-    private var enterCxPx = -1f
-    private var enterCyPx = -1f
+    private var exitBtnWPx = 0f
+    private var exitBtnHPx = 0f
     private var exitDistroId = "ubuntu"
     private var overlayView: android.view.View? = null
     private var pointerX = 540f
@@ -406,10 +414,14 @@ open class WinlandDesktopActivity : GameActivity() {
         // Prefer the button centre the dashboard measured last (live
         // layout); the intent extras only freeze the launch-time spot.
         var source = "intent"
-        DashboardSnapshotHolder.buttonCenter(exitDistroId)?.let { (cx, cy) ->
+        DashboardTransitionHolder.buttonCenter(exitDistroId)?.let { (cx, cy) ->
             exitCxPx = cx
             exitCyPx = cy
             source = "live-holder"
+        }
+        DashboardTransitionHolder.buttonSize(exitDistroId)?.let { (w, h) ->
+            exitBtnWPx = w
+            exitBtnHPx = h
         }
         if (exitCxPx < 0f || exitCyPx < 0f) {
             val dm = resources.displayMetrics
@@ -417,7 +429,7 @@ open class WinlandDesktopActivity : GameActivity() {
             exitCyPx = dm.heightPixels * 0.85f
             source = "fallback"
         }
-        Log.i("WinlandDiag", "exit shrink start cx=$exitCxPx cy=$exitCyPx source=$source distro=$exitDistroId")
+        Log.i("WinlandDiag", "exit shrink start cx=$exitCxPx cy=$exitCyPx btn=${exitBtnWPx}x$exitBtnHPx source=$source distro=$exitDistroId")
         exitShrinkActive.value = true
     }
 
@@ -430,23 +442,25 @@ open class WinlandDesktopActivity : GameActivity() {
                         ExitShrinkOverlay(
                             cxPx = exitCxPx,
                             cyPx = exitCyPx,
+                            btnWPx = exitBtnWPx,
+                            btnHPx = exitBtnHPx,
                             distroId = exitDistroId,
-                            snapshot = DashboardSnapshotHolder.bitmap,
-                            snapOriginXPx = DashboardSnapshotHolder.bitmapOriginX,
-                            snapOriginYPx = DashboardSnapshotHolder.bitmapOriginY,
+                            snapshot = DashboardTransitionHolder.bitmap,
+                            snapOriginXPx = DashboardTransitionHolder.bitmapOriginX,
+                            snapOriginYPx = DashboardTransitionHolder.bitmapOriginY,
                             onFinished = { goToDashboard() }
                         )
-                    } else if (enterRevealActive.value) {
-                        EnterRevealOverlay(
-                            cxPx = enterCxPx,
-                            cyPx = enterCyPx,
-                            distroId = exitDistroId,
-                            onFinished = { enterRevealActive.value = false }
-                        )
                     }
+                    // Entry fade is the window crossfade from MainActivity
+                    // (winland_window_fade_in over the held black bubble);
+                    // no overlay here, so nothing can pop in late.
                 }
             }
         }
+        // Content-frame placement (as before): the overlay must sit in
+        // the same hierarchy as the desktop SurfaceView for the holes
+        // punched with BlendMode.Clear to reveal it; parenting to the
+        // decor view broke the reveal (hole rendered black).
         val params = android.widget.FrameLayout.LayoutParams(
             android.view.ViewGroup.LayoutParams.MATCH_PARENT,
             android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -716,21 +730,23 @@ open class WinlandDesktopActivity : GameActivity() {
 }
 
 /**
- * Exit mirror of the dashboard launch bubble, in two smooth phases over
- * the latest dashboard snapshot (captured at Run press, refreshed on
- * every dashboard resume so it matches the returning dashboard):
- *  1. the desktop shows through a transparent circle that shrinks into
- *     the pressed Run button over a black field;
- *  2. the black field itself becomes a disk centred on the button and
- *     shrinks into it, revealing the dashboard snapshot around it.
- * The distro logo fades in at the button point during phase 2. At the
- * end the real dashboard (identical to the snapshot) takes over with
- * no transition, so the collapse lands exactly on the Run button.
+ * Exit: the desktop ITSELF is the bubble — no layers over it. The
+ * dashboard backdrop (snapshot, pixel-aligned) is clipped to
+ * everything OUTSIDE a hole that shrinks continuously from
+ * full-screen into the pressed Run button (circle morphing into the
+ * button pill, then closing to a point inside it), so the desktop
+ * surface behind this overlay window shows through the hole while
+ * the dashboard is already visible around it. No logo, no graphics:
+ * one shrinking desktop circle into the button, then the real
+ * dashboard (identical layout) takes over with no pop.
+ * Centres/sizes are SCREEN px, converted into this box's coordinates.
  */
 @Composable
 private fun ExitShrinkOverlay(
     cxPx: Float,
     cyPx: Float,
+    btnWPx: Float,
+    btnHPx: Float,
     distroId: String,
     snapshot: Bitmap?,
     snapOriginXPx: Float,
@@ -771,9 +787,9 @@ private fun ExitShrinkOverlay(
                     originReady = true
                     Log.i(
                         "WinlandDiag",
-                        "exit overlay ready snapshot=${snapshot?.width}x${snapshot?.height} " +
-                            "boxPx=${it.size.width}x${it.size.height} origin=$originX,$originY " +
-                            "winLoc=${winLoc[0]},${winLoc[1]} center=${cxPx - originX - winLoc[0]},${cyPx - originY - winLoc[1]}"
+                        "exit overlay ready boxPx=${it.size.width}x${it.size.height} " +
+                            "origin=$originX,$originY winLoc=${winLoc[0]},${winLoc[1]} " +
+                            "center=${cxPx - originX - winLoc[0]},${cyPx - originY - winLoc[1]} btn=${btnWPx}x$btnHPx"
                     )
                 }
             }
@@ -783,183 +799,82 @@ private fun ExitShrinkOverlay(
         val screenOx = originX + winLoc[0].toFloat()
         val screenOy = originY + winLoc[1].toFloat()
         val center = Offset(cxPx - screenOx, cyPx - screenOy)
+        val maxRadiusDp = (sqrt(maxWidth.value * maxWidth.value + maxHeight.value * maxHeight.value) / 2f * 1.1f).dp
+        // Hole geometry (px): circle shrinking from full-screen, morphing
+        // to the button pill, then closing to a point inside the button.
+        val maxR = with(density) { maxRadiusDp.toPx() }
+        val btnW = btnWPx.takeIf { it > 0f } ?: with(density) { 300.dp.toPx() }
+        val btnH = btnHPx.takeIf { it > 0f } ?: with(density) { 130.dp.toPx() }
+        val r = maxR * (1f - p) + btnH / 2f * p
+        val mRaw = ((p - 0.7f) / 0.3f).coerceIn(0f, 1f)
+        val m = mRaw * mRaw * (3f - 2f * mRaw)
+        var halfW = r + (btnW / 2f - r) * m
+        var halfH = r + (btnH / 2f - r) * m
+        var corner = r + (btnH / 2f - r) * m
+        if (p > 0.85f) {
+            val sRaw = ((p - 0.85f) / 0.15f).coerceIn(0f, 1f)
+            val s = 1f - sRaw * sRaw * (3f - 2f * sRaw)
+            halfW *= s
+            halfH *= s
+            corner *= s
+        }
         if (snapshot != null) {
-            // Draw the backdrop at natural pixel size, offset so its
-            // captured screen position lands on the same screen pixels
-            // here (no stretch/crop shift); fade it in across the phase
-            // switch so the desktop->snapshot swap is not a visible pop.
-            val snapAlpha = ((p - 0.40f) / 0.18f).coerceIn(0f, 1f)
-            val dxDp = with(density) { (snapOriginXPx - screenOx).toDp() }
-            val dyDp = with(density) { (snapOriginYPx - screenOy).toDp() }
+            // Dashboard backdrop at natural pixel size, clipped to
+            // everything outside the hole: the desktop surface behind
+            // this overlay window shows through the hole itself, so the
+            // desktop is the bubble over the dashboard — no black layer,
+            // no logo, no graphics in the exit bubble.
+            val dxPx = snapOriginXPx - screenOx
+            val dyPx = snapOriginYPx - screenOy
             Image(
                 bitmap = snapshot.asImageBitmap(),
                 contentDescription = null,
                 modifier = Modifier
-                    .offset(x = dxDp, y = dyDp)
+                    .offset(x = with(density) { dxPx.toDp() }, y = with(density) { dyPx.toDp() })
                     .size(
                         with(density) { snapshot.width.toDp() },
                         with(density) { snapshot.height.toDp() }
                     )
-                    .alpha(snapAlpha),
+                    .clip(HoleShape(center.x - dxPx, center.y - dyPx, halfW, halfH, corner)),
                 contentScale = ContentScale.FillBounds
             )
-        }
-        val maxRadiusDp = (sqrt(maxWidth.value * maxWidth.value + maxHeight.value * maxHeight.value) / 2f * 1.1f).dp
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val maxR = with(density) { maxRadiusDp.toPx() }
-            val endR = with(density) { 10.dp.toPx() }
-            if (snapshot == null) {
-                // No backdrop to reveal: shrink the desktop hole all
-                // the way into the button, then hand over.
-                drawRect(Color.Black)
-                val holeR = maxR * (1f - p) + endR * p
-                if (holeR > 1f) {
-                    drawCircle(
-                        color = Color.Transparent,
-                        radius = holeR,
-                        center = center,
-                        blendMode = BlendMode.Clear
-                    )
-                }
-            } else if (p < 0.5f) {
-                drawRect(Color.Black)
-                val holeR = maxR * (1f - (p / 0.5f).coerceIn(0f, 1f))
-                if (holeR > 1f) {
-                    drawCircle(
-                        color = Color.Transparent,
-                        radius = holeR,
-                        center = center,
-                        blendMode = BlendMode.Clear
-                    )
-                }
-            } else {
-                val q = ((p - 0.5f) / 0.5f).coerceIn(0f, 1f)
-                val diskR = maxR * (1f - q) + with(density) { 10.dp.toPx() } * q
-                drawCircle(Color.Black, diskR.coerceAtLeast(1f), center)
-            }
-        }
-        if (p > 0.5f) {
-            val q = ((p - 0.5f) / 0.5f).coerceIn(0f, 1f)
-            val diskRadiusDp = maxRadiusDp * (1f - q) + 10.dp * q
-            val logoDp = minOf(44.dp, diskRadiusDp * 0.85f)
-            val logoPx = with(density) { logoDp.toPx() }
-            Box(
-                Modifier
-                    .offset {
-                        IntOffset(
-                            (center.x - logoPx / 2f).toInt(),
-                            (center.y - logoPx / 2f).toInt()
-                        )
-                    }
-                    .size(logoDp)
-                    .alpha(q),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    painter = painterResource(logoRes),
-                    contentDescription = null,
-                    tint = brand,
-                    modifier = Modifier.size(logoDp * 0.62f)
-                )
-            }
         }
     }
 }
 
 /**
- * Enter mirror of [ExitShrinkOverlay]: opens as a circle expanding from
- * the pressed Run button. The dashboard launch bubble ends on a full
- * black field; this overlay starts on the same black field with a
- * transparent hole at the button point that grows until the whole
- * desktop surface is revealed, so the hand-off is one continuous
- * circular opening instead of a rectangular window pop. The distro
- * logo sits at the same centre and fades out as the hole opens.
+ * Clip shape covering everything EXCEPT a centred rounded-rect hole
+ * (even-odd fill). Applied to the dashboard backdrop in the exit
+ * shrink so the desktop surface behind the overlay window shows
+ * through the hole itself — the desktop is the bubble, with no
+ * black layer over it. Coordinates are in the clipped layout's px.
  */
-@Composable
-private fun EnterRevealOverlay(
-    cxPx: Float,
-    cyPx: Float,
-    distroId: String,
-    onFinished: () -> Unit
-) {
-    val progress = remember { Animatable(0f) }
-    var originX by remember { mutableStateOf(0f) }
-    var originY by remember { mutableStateOf(0f) }
-    var originReady by remember { mutableStateOf(false) }
-    val density = LocalDensity.current
-    val decorContext = LocalContext.current
-    val winLoc = remember {
-        IntArray(2).also { loc ->
-            (decorContext as? android.app.Activity)?.window?.decorView?.getLocationOnScreen(loc)
-        }
-    }
-    val isKali = distroId.contains("kali", ignoreCase = true)
-    val brand = if (isKali) Color(0xFF8FB4D9) else Color(0xFFE95420)
-    val logoRes = if (isKali) R.drawable.ic_distro_kali else R.drawable.ic_distro_ubuntu
-    LaunchedEffect(originReady) {
-        if (originReady) {
-            progress.animateTo(1f, tween(650, easing = FastOutSlowInEasing))
-            onFinished()
-        }
-    }
-    val p = progress.value
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .onGloballyPositioned {
-                val pos = it.positionInWindow()
-                originX = pos.x
-                originY = pos.y
-                if (!originReady) {
-                    originReady = true
-                    Log.i(
-                        "WinlandDiag",
-                        "enter reveal ready boxPx=${it.size.width}x${it.size.height} " +
-                            "origin=$originX,$originY winLoc=${winLoc[0]},${winLoc[1]} " +
-                            "center=${cxPx - originX - winLoc[0]},${cyPx - originY - winLoc[1]}"
-                    )
-                }
-            }
-    ) {
-        val screenOx = originX + winLoc[0].toFloat()
-        val screenOy = originY + winLoc[1].toFloat()
-        val center = Offset(cxPx - screenOx, cyPx - screenOy)
-        val maxRadiusDp = (sqrt(maxWidth.value * maxWidth.value + maxHeight.value * maxHeight.value) / 2f * 1.1f).dp
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val maxR = with(density) { maxRadiusDp.toPx() }
-            drawRect(Color.Black)
-            val holeR = maxR * p
-            if (holeR > 1f) {
-                drawCircle(
-                    color = Color.Transparent,
-                    radius = holeR,
-                    center = center,
-                    blendMode = BlendMode.Clear
+private class HoleShape(
+    private val holeCx: Float,
+    private val holeCy: Float,
+    private val halfW: Float,
+    private val halfH: Float,
+    private val corner: Float
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density
+    ): Outline {
+        val path = Path().apply {
+            fillType = PathFillType.EvenOdd
+            addRect(Rect(Offset(0f, 0f), size))
+            addRoundRect(
+                RoundRect(
+                    Rect(
+                        Offset(holeCx - halfW, holeCy - halfH),
+                        Size(halfW * 2f, halfH * 2f)
+                    ),
+                    corner, corner
                 )
-            }
+            )
         }
-        if (p < 0.85f) {
-            val logoDp = 44.dp
-            val logoPx = with(density) { logoDp.toPx() }
-            Box(
-                Modifier
-                    .offset {
-                        IntOffset(
-                            (center.x - logoPx / 2f).toInt(),
-                            (center.y - logoPx / 2f).toInt()
-                        )
-                    }
-                    .size(logoDp)
-                    .alpha(1f - (p / 0.85f).coerceIn(0f, 1f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    painter = painterResource(logoRes),
-                    contentDescription = null,
-                    tint = brand,
-                    modifier = Modifier.size(logoDp * 0.62f)
-                )
-            }
-        }
+        return Outline.Generic(path)
     }
 }
+

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Outgoing dashboard window holds its black bubble field unchanged
+     underneath the incoming desktop fade-in, so the hand-off is a
+     continuous black-to-desktop dissolve with no dashboard flash. -->
+<alpha xmlns:android="http://schemas.android.com/apk/res/android"
+    android:fromAlpha="1.0"
+    android:toAlpha="1.0"
+    android:duration="700" />

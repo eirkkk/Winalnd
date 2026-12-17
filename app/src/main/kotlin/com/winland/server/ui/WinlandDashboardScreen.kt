@@ -125,6 +125,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -197,13 +198,55 @@ data class WinlandDashboardActions(
  * Latest dashboard snapshot, captured at Run press (before the launch
  * bubble rises) and used as the backdrop revealed by the desktop exit
  * shrink. Recycled on replacement.
+ *
+ * Also holds the Run/Resume button centres, refreshed on every
+ * dashboard layout: the desktop exit shrink reads the centre live at
+ * exit time, so scroll/layout changes since launch cannot strand the
+ * shrink target where the button used to be.
  */
 object DashboardSnapshotHolder {
     @Volatile var bitmap: Bitmap? = null
+
+    /** True while the launch bubble covers the dashboard. */
+    @Volatile var launchBubbleVisible: Boolean = false
+
+    /**
+     * Screen-space top-left of the captured [bitmap]'s window at capture
+     * time. The exit overlay draws the bitmap at natural size offset by
+     * (origin - its own screen origin), so dashboard pixels land exactly
+     * where the real dashboard draws them regardless of window size.
+     */
+    @Volatile var bitmapOriginX: Float = 0f
+    @Volatile var bitmapOriginY: Float = 0f
+
+    private val buttonCenters = mutableMapOf<String, Pair<Float, Float>>()
+
     fun set(b: Bitmap) {
         val old = bitmap
         bitmap = b
         if (old != null && old !== b) old.recycle()
+    }
+
+    fun setButtonCenter(distroId: String, cx: Float, cy: Float) {
+        buttonCenters[distroId] = cx to cy
+    }
+
+    fun buttonCenter(distroId: String): Pair<Float, Float>? = buttonCenters[distroId]
+
+    /** Capture the activity's current dashboard frame as the exit backdrop. */
+    fun captureFrom(activity: android.app.Activity) {
+        runCatching {
+            val decor = activity.window.decorView
+            if (decor.width > 0 && decor.height > 0) {
+                val loc = IntArray(2)
+                decor.getLocationOnScreen(loc)
+                val bmp = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
+                decor.draw(Canvas(bmp))
+                set(bmp)
+                bitmapOriginX = loc[0].toFloat()
+                bitmapOriginY = loc[1].toFloat()
+            }
+        }
     }
 }
 
@@ -253,6 +296,7 @@ fun WinlandDashboardScreen(
         distros.firstOrNull { it.id == id }?.name
     }
     val launchingCenter = launchingDistroId?.let { viewModel.runButtonCenters[it] }
+    SideEffect { DashboardSnapshotHolder.launchBubbleVisible = launchingDistroName != null }
     LaunchedEffect(distros) {
         viewModel.ensureDistroStates(distros.map { it.id })
     }
@@ -1930,10 +1974,18 @@ private fun DistroCard(
                                 .weight(1f)
                                 .onGloballyPositioned { coords ->
                                     val topLeft = coords.positionInWindow()
-                                    runBtnCenter = Pair(
-                                        topLeft.x + coords.size.width / 2f,
-                                        topLeft.y + coords.size.height / 2f
-                                    )
+                                    // Store SCREEN coordinates: positionInWindow is
+                                    // relative to this window, whose frame changes
+                                    // size/offset when the desktop activity covers
+                                    // it (2277px content area below the status bar).
+                                    val loc = IntArray(2)
+                                    (appContext as? android.app.Activity)?.window?.decorView?.getLocationOnScreen(loc)
+                                    val cx = topLeft.x + coords.size.width / 2f + loc[0]
+                                    val cy = topLeft.y + coords.size.height / 2f + loc[1]
+                                    runBtnCenter = Pair(cx, cy)
+                                    // Keep the exit-shrink target fresh for as
+                                    // long as the dashboard is laid out.
+                                    DashboardSnapshotHolder.setButtonCenter(distro.id, cx, cy)
                                 },
                             shape = CircleShape,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
@@ -1957,16 +2009,7 @@ private fun DistroCard(
                                 // Capture the dashboard exactly as it looks now
                                 // (before the bubble rises) for the exit reveal.
                                 (appContext as? android.app.Activity)?.let { act ->
-                                    runCatching {
-                                        val decor = act.window.decorView
-                                        if (decor.width > 0 && decor.height > 0) {
-                                            val bmp = Bitmap.createBitmap(
-                                                decor.width, decor.height, Bitmap.Config.ARGB_8888
-                                            )
-                                            decor.draw(Canvas(bmp))
-                                            DashboardSnapshotHolder.set(bmp)
-                                        }
-                                    }
+                                    DashboardSnapshotHolder.captureFrom(act)
                                 }
                                 // Pin the pre-launch centre now: starting the run
                                 // inserts the operation card and shifts the whole
@@ -2181,13 +2224,38 @@ private fun LaunchBubbleOverlay(visible: Boolean, distroName: String, distroId: 
             label = "bubbleLoadingDot"
         )
         val density = LocalDensity.current
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        var originX by remember { mutableStateOf(0f) }
+        var originY by remember { mutableStateOf(0f) }
+        val overlayContext = LocalContext.current
+        val decorLoc = remember {
+            IntArray(2).also { loc ->
+                (overlayContext as? android.app.Activity)?.window?.decorView?.getLocationOnScreen(loc)
+            }
+        }
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned {
+                    val pos = it.positionInWindow()
+                    originX = pos.x
+                    originY = pos.y
+                }
+        ) {
             val bubbleSize = maxOf(maxWidth, maxHeight) * 1.45f * progress.value
+            // centreX/Y are SCREEN px; convert into this box's coordinates
+            // (box origin within the window + the window's screen offset).
             val bubbleOffset = if (centerXpx != null && centerYpx != null) {
-                with(density) { centerXpx.toDp() } - maxWidth / 2 to with(density) { centerYpx.toDp() } - maxHeight / 2
+                with(density) { (centerXpx - originX - decorLoc[0].toFloat()).toDp() } - maxWidth / 2 to
+                    with(density) { (centerYpx - originY - decorLoc[1].toFloat()).toDp() } - maxHeight / 2
             } else {
                 0.dp to 0.dp
             }
+            // Caption centre clamped on-screen (the button sits near the
+            // right edge), relative to the button centre.
+            val captionHalf = 150.dp
+            val captionCenterX = (maxWidth / 2 + bubbleOffset.first)
+                .coerceIn(captionHalf + 16.dp, maxWidth - captionHalf - 16.dp)
+            val captionRelX = captionCenterX - (maxWidth / 2 + bubbleOffset.first)
             // Full-screen black underlay fading in as the bubble expands:
             // the corners are guaranteed covered once expansion ends.
             val blackAlpha = (progress.value * 1.5f - 0.35f).coerceIn(0f, 1f)
@@ -2202,8 +2270,20 @@ private fun LaunchBubbleOverlay(visible: Boolean, distroName: String, distroId: 
                         .clip(CircleShape)
                         .background(Color.Black)
                 )
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(modifier = Modifier.size(150.dp), contentAlignment = Alignment.Center) {
+                // The logo ensemble rides the same centre as the expanding
+                // circle (the pressed Run button) and fades out as the
+                // circle completes, so icon and bubble never desync. The
+                // tile box is centred as a unit: wrapping it in the
+                // caption Column would shift it above the button by half
+                // the caption height.
+                val ensembleAlpha = (1f - ((progress.value - 0.7f) / 0.3f).coerceIn(0f, 1f))
+                Box(
+                    modifier = Modifier
+                        .offset(x = bubbleOffset.first, y = bubbleOffset.second)
+                        .alpha(ensembleAlpha)
+                        .size(150.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                         // Expanding echo rings behind the logo tile.
                         Box(
                             Modifier
@@ -2244,7 +2324,15 @@ private fun LaunchBubbleOverlay(visible: Boolean, distroName: String, distroId: 
                             )
                         }
                     }
-                    Spacer(Modifier.height(22.dp))
+                // Caption rides below the tile. It is centred in the
+                // ensemble box (whose centre is the button), so offsets
+                // here are relative to the button.
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .offset(x = captionRelX, y = 140.dp)
+                        .alpha(ensembleAlpha)
+                ) {
                     Text(
                         distroName,
                         style = MaterialTheme.typography.titleLarge,

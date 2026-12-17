@@ -164,6 +164,7 @@ import org.json.JSONObject
 import com.winland.server.NativeBridge
 import com.winland.server.engine.ChrootInstaller
 import com.winland.server.engine.ProotManager
+import com.winland.server.utils.RootUtils
 import com.winland.server.utils.getInstalledDistros
 import com.winland.server.ui.theme.ActionGreen
 import com.winland.server.ui.theme.ActionBlue
@@ -951,28 +952,36 @@ private fun SettingsPanel(
                 HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
                 val currentMode by viewModel.executionMode.collectAsState()
+                var rootAvailable by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) {
+                    rootAvailable = withContext(Dispatchers.IO) { RootUtils.isRootAvailable() }
+                }
                 var showRestartDialog by remember { mutableStateOf(false) }
                 var pendingMode by remember { mutableStateOf<ExecutionMode?>(null) }
 
                 ExecutionMode.entries.forEach { mode ->
                     val isSelected = currentMode == mode
+                    val modeEnabled = mode != ExecutionMode.ROOT || rootAvailable
                     GlassSurface(
                         onClick = {
+                            if (!modeEnabled) return@GlassSurface
                             if (!isSelected) {
                                 pendingMode = mode
                                 showRestartDialog = true
                             }
                         },
                         selected = isSelected,
+                        enabled = modeEnabled,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .alpha(if (modeEnabled) 1f else 0.45f)
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            RadioButton(selected = isSelected, onClick = {})
+                            RadioButton(selected = isSelected, onClick = {}, enabled = modeEnabled)
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(

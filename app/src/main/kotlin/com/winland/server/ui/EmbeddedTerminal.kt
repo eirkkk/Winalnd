@@ -3,6 +3,7 @@ package com.winland.server.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.system.Os
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -162,6 +163,122 @@ class EmbeddedTerminal(context: Context) : TerminalSessionClient, TerminalViewCl
 
     private fun getSession(sessionId: String): TerminalSession? = sessions[sessionId]
 
+    /**
+     * Make sudo's own files present correctly inside the guest: real
+     * modes plus PRoot/tawcroot fakeown sidecars (.proot-meta-file.* =
+     * "<mode>\n0\n0\n"). Host-side mirror of the engine's
+     * guest_sudo sync (which runs on desktop launches); idempotent.
+     * Also strips any sudoers_audit plugin line from sudo.conf, whose
+     * audit initialization cannot work under proot/tawcroot.
+     */
+    private fun healSudoMeta(rootfsDir: String) {
+        val root = java.io.File(rootfsDir)
+        fun step(block: () -> Unit) {
+            runCatching(block)
+        }
+        fun metaFor(rel: String, modeOctal: String) {
+            val target = java.io.File(root, rel)
+            // A sidecar must never get a sidecar of its own (meta-of-meta
+            // layers accumulated one per launch; see guest_sudo.rs).
+            if (target.name.startsWith(".proot-meta-file.")) return
+            val parent = target.parentFile ?: return
+            if (!parent.isDirectory) return
+            val meta = java.io.File(parent, ".proot-meta-file.${target.name}.meta")
+            val desired = "$modeOctal\n0\n0\n"
+            if (!meta.isFile || meta.readText() != desired) {
+                meta.writeText(desired)
+            }
+        }
+        fun chmod(path: java.io.File, mode: Int) {
+            runCatching { Os.chmod(path.absolutePath, mode) }
+        }
+        step {
+            java.io.File(root, "etc/sudoers").takeIf { it.isFile }?.let {
+                chmod(it, 288) // 0440
+                metaFor("etc/sudoers", "440")
+            }
+        }
+        step {
+            val sudoersD = java.io.File(root, "etc/sudoers.d")
+            if (sudoersD.isDirectory) {
+                // 0550 has no owner-write: open the dir to write sidecars, relock after.
+                chmod(sudoersD, 493) // 0755
+                try {
+                    metaFor("etc/sudoers.d", "550")
+                    sudoersD.listFiles()?.forEach { f ->
+                        step {
+                            when {
+                                f.name.startsWith(".proot-meta-file..proot-meta-file.") -> f.delete()
+                                f.name.startsWith(".proot-meta-file.") -> Unit
+                                f.isFile && !java.nio.file.Files.isSymbolicLink(f.toPath()) -> {
+                                    chmod(f, 288) // 0440
+                                    metaFor("etc/sudoers.d/${f.name}", "440")
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    chmod(sudoersD, 360) // 0550
+                }
+            }
+        }
+        step {
+            val sudoBin = java.io.File(root, "usr/bin/sudo")
+            if (sudoBin.exists()) {
+                chmod(sudoBin, 2541) // 04755 (follows the alternatives symlink)
+                metaFor("usr/bin/sudo", "4755")
+                val canon = sudoBin.canonicalFile
+                val rootCanon = root.canonicalFile
+                if (canon.path.startsWith(rootCanon.path + "/")) {
+                    metaFor(canon.path.removePrefix(rootCanon.path + "/"), "4755")
+                }
+            }
+        }
+        step {
+            val conf = java.io.File(root, "etc/sudo.conf")
+            // Guests whose image lost sudo.conf during extraction get a
+            // minimal one naming only the policy/I/O plugins (mirrors
+            // MINIMAL_SUDO_CONF in guest_sudo.rs).
+            if (!conf.isFile && java.io.File(root, "etc/sudoers").isFile) {
+                conf.writeText(
+                    "# Winland: the sudoers audit plugin cannot initialize under\n" +
+                        "# proot/chroot (no audit netlink), so load only the policy and\n" +
+                        "# I/O plugins.\n" +
+                        "Plugin sudoers_policy sudoers.so\n" +
+                        "Plugin sudoers_io sudoers.so\n"
+                )
+                chmod(conf, 420) // 0644
+            }
+            if (conf.isFile) {
+                metaFor("etc/sudo.conf", "644")
+                val txt = conf.readText()
+                if (txt.contains("sudoers_audit")) {
+                    conf.writeText(
+                        txt.lines().filter { !it.contains("sudoers_audit") }.joinToString("\n") + "\n"
+                    )
+                }
+            }
+        }
+        step {
+            // sudo resolves the host nodename (inherited under proot) and
+            // warns when /etc/hosts has no row for it (Ubuntu image ships
+            // an empty hosts file).
+            val hosts = java.io.File(root, "etc/hosts")
+            if (!hosts.isFile) hosts.writeText("127.0.0.1 localhost\n")
+            val hostname = runCatching { Os.uname().nodename }.getOrDefault("")
+            val txt = hosts.readText()
+            val tokens = txt.split(Regex("\\s+")).toHashSet()
+            var out = txt
+            fun appendLine(line: String) {
+                if (out.isNotEmpty() && !out.endsWith("\n")) out += "\n"
+                out += line + "\n"
+            }
+            if ("localhost" !in tokens) appendLine("127.0.0.1 localhost")
+            if (hostname.isNotBlank() && hostname !in tokens) appendLine("127.0.1.1 $hostname")
+            if (out != txt) hosts.writeText(out)
+        }
+    }
+
     fun startSession(sessionId: String, distroId: String) {
         terminalDistroId = distroId
         val tv = terminalView ?: return
@@ -181,6 +298,7 @@ class EmbeddedTerminal(context: Context) : TerminalSessionClient, TerminalViewCl
         val physicalFilesDir = context.filesDir.absolutePath
         val unifiedFilesDir = context.getUnifiedFilesDir()
         val rootfsDir = context.getUnifiedRootfsDir(distroId)
+        healSudoMeta(rootfsDir)
         val status = ChrootInstaller.getChrootStatus(context, distroId)
         val prootMode = ExecutionModeManager.isProot(context)
         val prootReady = prootMode && status.ready && ProotManager.isAvailable(context)
@@ -222,7 +340,9 @@ class EmbeddedTerminal(context: Context) : TerminalSessionClient, TerminalViewCl
 
         val env = arrayOf(
             "TERM=xterm-256color",
-            "HOME=/root",
+            "HOME=/home/winland",
+            "USER=winland",
+            "LOGNAME=winland",
             "COLORTERM=truecolor",
             "LANG=$currentLang"
         )
@@ -513,11 +633,6 @@ class EmbeddedTerminal(context: Context) : TerminalSessionClient, TerminalViewCl
 
     private fun buildProotCommand(rootfsDir: String, filesDir: String, distroId: String, nativeLibDir: String, noSeccomp: Boolean = true): String {
         val tmpDir = "$filesDir/tmp"
-        val ps1 = if (distroId == "kali") {
-            "'\\[\\e[31m\\]root@winland_kali:\\w# \\[\\e[0m\\]'"
-        } else {
-            "'\\[\\e[32m\\]root@winland_ubuntu:\\w# \\[\\e[0m\\]'"
-        }
         return """#!/system/bin/sh
 ROOTFS_DIR="$rootfsDir"
 TMP_DIR="$tmpDir"
@@ -543,18 +658,17 @@ mkdir -p "${'$'}TMP_DIR" "${'$'}ROOTFS_DIR${'$'}FILES_DIR/tmp" 2>/dev/null || tr
 mkdir -p "${'$'}TMP_DIR/dev/shm" 2>/dev/null || true
 chmod 1777 "${'$'}TMP_DIR/dev/shm" 2>/dev/null || true
 
-export HOME=/root
-export USER=root
-export LOGNAME=root
+export HOME=/home/winland
+export USER=winland
+export LOGNAME=winland
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export TERM=xterm-256color
 export COLORTERM=truecolor
 export LANG=$currentLang
-export PS1=$ps1
 export XDG_RUNTIME_DIR=${'$'}FILES_DIR/tmp
 export WAYLAND_DISPLAY=wayland-0
 export PULSE_SERVER=unix:/tmp/pulse-runtime/native
-exec "${'$'}PROOT_BIN" -0 -r "${'$'}ROOTFS_DIR" -w /root --link2symlink \
+exec "${'$'}PROOT_BIN" -0 -r "${'$'}ROOTFS_DIR" -w /home/winland --link2symlink \
     -b /proc -b /sys -b /dev -b /dev/pts \
     -b "${'$'}TMP_DIR/dev/shm:/dev/shm" \
     -b "${'$'}ROOTFS_DIR/sys/.empty:/sys/fs/selinux" \
@@ -562,7 +676,7 @@ exec "${'$'}PROOT_BIN" -0 -r "${'$'}ROOTFS_DIR" -w /root --link2symlink \
     -b /dev/null:/dev/null -b /dev/zero:/dev/zero -b /dev/urandom:/dev/random -b /dev/urandom:/dev/urandom \
     -b "${'$'}TMP_DIR:/tmp" \
     -b "${'$'}EXT_STORAGE:/external_storage" \
-    /bin/bash --login
+    /bin/sh -c 'if command -v runuser >/dev/null 2>&1; then exec runuser -u winland -- /bin/bash --login; elif [ -x /bin/su ]; then exec su - winland; else exec /bin/bash --login; fi'
 """
     }
 
@@ -616,20 +730,19 @@ else
   echo "[fix] Socket not found: ${'$'}SOCK" >> "${'$'}LOGF"
 fi
 
-export HOME=/root
-export USER=root
-export LOGNAME=root
+export HOME=/home/winland
+export USER=winland
+export LOGNAME=winland
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export TERM=xterm-256color
 export COLORTERM=truecolor
 export LANG=$currentLang
-export PS1='\[\e[32m\]root@winland_ubuntu:\w# \[\e[0m\]'
 export XDG_RUNTIME_DIR=${'$'}FILES_DIR/tmp
 export WAYLAND_DISPLAY=wayland-0
 if [ -f "${'$'}ROOTFS_DIR/bin/bash" ]; then
-    exec chroot "${'$'}ROOTFS_DIR" /bin/bash --login
+    exec chroot "${'$'}ROOTFS_DIR" /bin/sh -c 'if command -v runuser >/dev/null 2>&1; then exec runuser -u winland -- /bin/bash --login; elif [ -x /bin/su ]; then exec su - winland; else exec /bin/bash --login; fi'
 elif [ -f "${'$'}ROOTFS_DIR/bin/sh" ]; then
-    exec chroot "${'$'}ROOTFS_DIR" /bin/sh -l
+    exec chroot "${'$'}ROOTFS_DIR" /bin/sh -c 'if command -v runuser >/dev/null 2>&1; then exec runuser -u winland -- /bin/sh -l; elif [ -x /bin/su ]; then exec su - winland; else exec /bin/sh -l; fi'
 else
     echo "[!] Chroot failed: no shell found in ${'$'}ROOTFS_DIR"
     echo "[!] Falling back to Android root shell"
@@ -688,20 +801,19 @@ else
   echo "[fix] Socket not found: ${'$'}SOCK" >> "${'$'}LOGF"
 fi
 
-export HOME=/root
-export USER=root
-export LOGNAME=root
+export HOME=/home/winland
+export USER=winland
+export LOGNAME=winland
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export TERM=xterm-256color
 export COLORTERM=truecolor
 export LANG=$currentLang
-export PS1='\[\e[31m\]root@winland_kali:\w# \[\e[0m\]'
 export XDG_RUNTIME_DIR=${'$'}FILES_DIR/tmp
 export WAYLAND_DISPLAY=wayland-0
 if [ -f "${'$'}ROOTFS_DIR/bin/bash" ]; then
-    exec chroot "${'$'}ROOTFS_DIR" /bin/bash --login
+    exec chroot "${'$'}ROOTFS_DIR" /bin/sh -c 'if command -v runuser >/dev/null 2>&1; then exec runuser -u winland -- /bin/bash --login; elif [ -x /bin/su ]; then exec su - winland; else exec /bin/bash --login; fi'
 elif [ -f "${'$'}ROOTFS_DIR/bin/sh" ]; then
-    exec chroot "${'$'}ROOTFS_DIR" /bin/sh -l
+    exec chroot "${'$'}ROOTFS_DIR" /bin/sh -c 'if command -v runuser >/dev/null 2>&1; then exec runuser -u winland -- /bin/sh -l; elif [ -x /bin/su ]; then exec su - winland; else exec /bin/sh -l; fi'
 else
     echo "[!] Chroot failed: no shell found in ${'$'}ROOTFS_DIR"
     echo "[!] Falling back to Android root shell"

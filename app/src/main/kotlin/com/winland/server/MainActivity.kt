@@ -322,7 +322,11 @@ class MainActivity : ComponentActivity() {
         surfaceHideJob?.cancel()
         surfaceHideJob = lifecycleScope.launch {
             while (isActive) {
-                WinlandDesktopActivity.liveActivity?.hideSurfaceForDashboard()
+                // Detach-only: the first pass runs at onResume, before
+                // this window's first frame - hiding the exit overlay
+                // here would reopen the black hand-off gap. The
+                // desktop activity hides it in onStop once covered.
+                WinlandDesktopActivity.liveActivity?.hideSurfaceForDashboard(hideExitOverlay = false)
                 delay(2000)
             }
         }

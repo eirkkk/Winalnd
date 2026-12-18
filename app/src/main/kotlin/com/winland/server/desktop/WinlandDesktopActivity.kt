@@ -126,7 +126,11 @@ open class WinlandDesktopActivity : GameActivity() {
         })
         // Winland's original Compose control bar lives INSIDE WinlandDesktopActivity so
         // no second window/ghost layer is created during gesture navigation.
-        window.decorView.post { installInActivityOverlay(); installExitOverlay() }
+        window.decorView.post {
+            installInActivityOverlay()
+            installExitOverlay()
+            installHierarchyGuard(window.decorView)
+        }
     }
 
     // The native capture helper asks the Activity for RECORD_AUDIO/CAMERA the
@@ -164,6 +168,8 @@ open class WinlandDesktopActivity : GameActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Restore the desktop surface hidden by goToDashboard().
+        showSurface()
         exitShrinkActive.value = false
         WinlandBatteryBridge.refresh(this)
         // Already-granted mic/camera must reach the native side every resume;
@@ -183,6 +189,7 @@ open class WinlandDesktopActivity : GameActivity() {
         // Arm the resume resync only after the desktop has actually been
         // backgrounded. The initial launch must not read Android's clipboard.
         clipboardResyncArmed = true
+        hideSurfaceForDashboard()
         super.onPause()
     }
 
@@ -470,8 +477,164 @@ open class WinlandDesktopActivity : GameActivity() {
         exitOverlayView = overlay
     }
 
+    private class DetachedSurface(
+        val view: android.view.SurfaceView,
+        val parent: android.view.ViewGroup,
+        val index: Int,
+        val params: android.view.ViewGroup.LayoutParams
+    )
+
+    private val detachedSurfaces = mutableListOf<DetachedSurface>()
+    private val holderGuardedViews = mutableSetOf<android.view.SurfaceView>()
+    private val hierarchyGuardedGroups = mutableSetOf<android.view.ViewGroup>()
+
+    private fun collectAttachedSurfaceViews(root: android.view.View): List<android.view.SurfaceView> {
+        val out = mutableListOf<android.view.SurfaceView>()
+        fun walk(v: android.view.View) {
+            if (v is android.view.SurfaceView && v.parent != null) out.add(v)
+            if (v is android.view.ViewGroup) {
+                for (i in 0 until v.childCount) walk(v.getChildAt(i))
+            }
+        }
+        walk(root)
+        return out
+    }
+
+    private fun shortStackTrace(): String {
+        val full = Throwable().stackTraceToString()
+        return full.lineSequence()
+            .filter {
+                it.contains("winland") || it.contains("gamesdk") ||
+                    it.contains("GameActivity") || it.contains("SurfaceView")
+            }
+            .take(14)
+            .joinToString("\n")
+            .ifBlank { full.lineSequence().take(14).joinToString("\n") }
+    }
+
+    private fun attachHolderGuard(sv: android.view.SurfaceView) {
+        if (!holderGuardedViews.add(sv)) return
+        val cb = object : android.view.SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+                if (surfaceHiddenForDashboard) {
+                    Log.i(
+                        "WinlandDiag",
+                        "surface recreated while hidden view=${sv.javaClass.name} trace:\n${shortStackTrace()}"
+                    )
+                    sv.post {
+                        if (surfaceHiddenForDashboard) detachSurface(sv, "holder-recreated")
+                    }
+                }
+            }
+            override fun surfaceChanged(
+                holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int
+            ) {
+            }
+            override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {}
+        }
+        sv.holder.addCallback(cb)
+    }
+
+    private fun detachSurface(sv: android.view.SurfaceView, reason: String) {
+        val parent = sv.parent as? android.view.ViewGroup ?: return
+        if (detachedSurfaces.any { it.view === sv }) return
+        val index = parent.indexOfChild(sv)
+        val params = sv.layoutParams
+        Log.i(
+            "WinlandDiag",
+            "surface detached reason=$reason view=${sv.javaClass.name} " +
+                "parent=${parent.javaClass.simpleName} idx=$index bounds=${sv.width}x${sv.height}"
+        )
+        detachedSurfaces.add(DetachedSurface(sv, parent, index, params))
+        parent.removeView(sv)
+    }
+
+    // Hierarchy guard: detach any SurfaceView added while hidden, at
+    // the moment of addition (GameActivity may re-add/recreate its
+    // surface minutes after an exit while this activity sits behind
+    // the dashboard). The stack trace captures WHO re-adds it; the
+    // actual removal is posted, never done inside the hierarchy
+    // dispatch. Verified beforehand: no OnHierarchyChangeListener
+    // exists in this codebase or in games-activity-4.4.0 classes.
+    private val hierarchyListener = object : android.view.ViewGroup.OnHierarchyChangeListener {
+        override fun onChildViewAdded(parent: android.view.View, child: android.view.View) {
+            installHierarchyGuard(child)
+            if (!surfaceHiddenForDashboard) return
+            val candidates = collectAttachedSurfaceViews(child)
+            if (candidates.isEmpty()) return
+            val trace = shortStackTrace()
+            Log.i(
+                "WinlandDiag",
+                "surface re-added while hidden views=${candidates.map { it.javaClass.name }} trace:\n$trace"
+            )
+            parent.post {
+                if (!surfaceHiddenForDashboard) return@post
+                candidates.forEach { sv ->
+                    attachHolderGuard(sv)
+                    detachSurface(sv, "hierarchy-add")
+                }
+            }
+        }
+
+        override fun onChildViewRemoved(parent: android.view.View, child: android.view.View) {}
+    }
+
+    private fun installHierarchyGuard(root: android.view.View) {
+        fun guard(v: android.view.View) {
+            if (v is android.view.ViewGroup) {
+                // Never replace a ComposeView's own hierarchy listener.
+                if (!v.javaClass.name.contains("ComposeView") && hierarchyGuardedGroups.add(v)) {
+                    v.setOnHierarchyChangeListener(hierarchyListener)
+                }
+                for (i in 0 until v.childCount) guard(v.getChildAt(i))
+            }
+        }
+        guard(root)
+    }
+
+    /**
+     * Detach EVERY desktop SurfaceView currently in the hierarchy
+     * (and hide the overlay layers) while the dashboard is in front.
+     * No cached/first-found view is trusted: GameActivity can
+     * recreate or replace its surface minutes after an exit, and a
+     * detached view cannot present anything however it is reshown.
+     */
+    fun hideSurfaceForDashboard() {
+        surfaceHiddenForDashboard = true
+        collectAttachedSurfaceViews(window.decorView).forEach { sv ->
+            attachHolderGuard(sv)
+            detachSurface(sv, "pass-hide")
+        }
+        overlayView?.visibility = android.view.View.GONE
+        exitOverlayView?.visibility = android.view.View.GONE
+    }
+
+    private fun showSurface() {
+        // Clear the hidden flag FIRST: the hierarchy guard must not
+        // intercept our own re-attach as a surface added while hidden.
+        surfaceHiddenForDashboard = false
+        val pending = detachedSurfaces.toList()
+        detachedSurfaces.clear()
+        for (d in pending) {
+            val sv = d.view
+            if (sv.parent == null) {
+                val idx = d.index.coerceAtLeast(0).coerceAtMost(d.parent.childCount)
+                d.parent.addView(sv, idx, d.params)
+                Log.i("WinlandDiag", "surface reattached view=${sv.javaClass.name}")
+            }
+            sv.visibility = android.view.View.VISIBLE
+        }
+        overlayView?.visibility = android.view.View.VISIBLE
+        exitOverlayView?.visibility = android.view.View.VISIBLE
+    }
+
     /** Go back to the dashboard without ending the guest session. */
     private fun goToDashboard() {
+        // Hide the desktop surface while the dashboard is in front:
+        // this activity stays alive behind it (finishing would kill
+        // the process), and its presenting panel otherwise shows
+        // through the dashboard window's transparent nav-bar zone.
+        hideSurfaceForDashboard()
         // No system window slide: the shrink animation already landed on
         // the Run button; the dashboard simply takes over there.
         if (Build.VERSION.SDK_INT >= 34) {
@@ -697,6 +860,10 @@ open class WinlandDesktopActivity : GameActivity() {
         /** Remembered across dashboard round-trips without killing the session. */
         @Volatile var keyboardWasVisible: Boolean = false
         @Volatile var liveActivity: WinlandDesktopActivity? = null
+
+        /** True while the dashboard is in front: recreated desktop
+         *  surfaces must stay hidden (see hideSurfaceForDashboard). */
+        @Volatile var surfaceHiddenForDashboard: Boolean = false
 
         /** Restart only the guest session (not the app) on a distro switch. */
         @JvmStatic external fun nativeSwitchGuestSession()

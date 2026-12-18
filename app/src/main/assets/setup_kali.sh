@@ -265,6 +265,8 @@ ensure_desktop_user() {
     chmod 0440 /etc/sudoers 2>/dev/null || true
     chmod 0550 /etc/sudoers.d 2>/dev/null || true
     sed -i '/sudoers_audit/d' /etc/sudo.conf /etc/sudoers 2>/dev/null || true
+    chmod 0644 /etc/profile /etc/bash.bashrc 2>/dev/null || true
+    rm -f /etc/profile.d/im-config_wayland.sh 2>/dev/null || true
     mkdir -p /home/winland
     touch /home/winland/.hushlogin 2>/dev/null || true
     [ -e /home/winland/Storage ] || ln -sfn /external_storage /home/winland/Storage 2>/dev/null || true

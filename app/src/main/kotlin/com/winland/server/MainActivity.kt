@@ -28,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import com.winland.server.desktop.WinlandDesktopActivity
 import com.winland.server.ui.DashboardTransitionHolder
 import com.winland.server.ui.ExecutionModeDialog
 import com.winland.server.ui.RootAccessRequiredDialog
@@ -41,6 +42,8 @@ import com.winland.server.utils.getUnifiedFilesDir
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -49,6 +52,7 @@ class MainActivity : ComponentActivity() {
     private val TAG = "MainActivity"
 
     private var serviceStarted = false
+    private var surfaceHideJob: Job? = null
     private val uiViewModel: MainViewModel by viewModels()
     private val actionCoordinator by lazy {
         MainActionCoordinator(
@@ -310,9 +314,22 @@ class MainActivity : ComponentActivity() {
             if (!launching) DashboardTransitionHolder.captureFrom(this)
             DashboardTransitionHolder.lifecycleFrozen = false
         }
+        // Keep the paused desktop surface hidden behind the dashboard
+        // for as long as it is in front: relayouts can recreate the
+        // surface VISIBLE minutes after an exit hand-off, leaking the
+        // desktop panel into the nav-bar zone. Re-hide periodically
+        // (each pass re-finds the current surface view).
+        surfaceHideJob?.cancel()
+        surfaceHideJob = lifecycleScope.launch {
+            while (isActive) {
+                WinlandDesktopActivity.liveActivity?.hideSurfaceForDashboard()
+                delay(2000)
+            }
+        }
     }
 
     override fun onPause() {
+        surfaceHideJob?.cancel()
         DashboardTransitionHolder.lifecycleFrozen = true
         super.onPause()
     }

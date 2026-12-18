@@ -424,9 +424,9 @@ chmod +x /etc/profile.d/winland.sh
 # `sudo -iu winland` from the embedded terminal.
 cat > /etc/profile.d/99-winland-prompt.sh <<'EOF_PROMPT'
 if [ "$(id -u)" = "0" ]; then
-    PS1='\u@localhost:\w# '
+    PS1='\u@\h:\w# '
 else
-    PS1='\u@localhost:\w\$ '
+    PS1='\u@\h:\w\$ '
 fi
 EOF_PROMPT
 chmod 0644 /etc/profile.d/99-winland-prompt.sh
@@ -661,6 +661,12 @@ if [ -f /etc/profile ] && ! head -1 /etc/profile | grep -q '^export PATH='; then
     sed -i '1i export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' /etc/profile
 fi
 sed -i 's#\$(run-parts --list#\$(/usr/bin/run-parts --list#' /etc/profile 2>/dev/null || true
+# sed -i recreates the file 0600 under proot; login shells as winland
+# then cannot read it ("Permission denied", no profile.d, no prompt).
+chmod 0644 /etc/profile /etc/bash.bashrc 2>/dev/null || true
+# im-config's initializer logs via systemd-cat (fails in proot with
+# "Failed to create stream fd" at every login) for debug lines only.
+rm -f /etc/profile.d/im-config_wayland.sh 2>/dev/null || true
 
 # A broken /etc/bash.bashrc aborts every interactive shell and leaves it without
 # PATH, so Konsole reported "sudo: command not found". Replace it with a minimal

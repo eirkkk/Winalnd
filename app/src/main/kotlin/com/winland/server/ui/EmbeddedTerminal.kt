@@ -260,6 +260,47 @@ class EmbeddedTerminal(context: Context) : TerminalSessionClient, TerminalViewCl
             }
         }
         step {
+            // Login shells source /etc/profile as the terminal user; a
+            // 0600 sidecar (sed leftovers) makes it unreadable
+            // ("bash: /etc/profile: Permission denied", default prompt,
+            // profile.d never runs). Force world-readable + sidecar.
+            listOf("etc/profile", "etc/bash.bashrc").forEach { rel ->
+                val f = java.io.File(root, rel)
+                if (f.isFile) {
+                    chmod(f, 420) // 0644
+                    metaFor(rel, "644")
+                }
+            }
+            // Home dotfiles get the real mode only (their fakeown owner
+            // is the guest user, not root).
+            listOf("home/winland/.bashrc", "home/desktop/.bashrc").forEach { rel ->
+                val f = java.io.File(root, rel)
+                if (f.isFile) chmod(f, 420) // 0644
+            }
+            // Prompt hostname: a literal "localhost" reads unfinished;
+            // use \h (the real hostname) wherever a file hardcodes it.
+            listOf(
+                "etc/profile.d/99-winland-prompt.sh",
+                "home/winland/.bashrc",
+                "home/desktop/.bashrc"
+            ).forEach { rel ->
+                val f = java.io.File(root, rel)
+                if (f.isFile) {
+                    val txt = f.readText()
+                    if (txt.contains("@localhost:")) {
+                        f.writeText(txt.replace("@localhost:", "@\\h:"))
+                    }
+                }
+            }
+            // im-config's initializer logs via systemd-cat, which fails
+            // in proot ("Failed to create stream fd" x3 at every login)
+            // for debug lines only — remove the profile.d entry.
+            runCatching {
+                java.io.File(root, "etc/profile.d/im-config_wayland.sh").delete()
+                java.io.File(root, "etc/profile.d/.proot-meta-file.im-config_wayland.sh.meta").delete()
+            }
+        }
+        step {
             // sudo resolves the host nodename (inherited under proot) and
             // warns when /etc/hosts has no row for it (Ubuntu image ships
             // an empty hosts file).

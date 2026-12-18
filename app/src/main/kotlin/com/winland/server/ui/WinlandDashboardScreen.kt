@@ -367,6 +367,18 @@ fun WinlandDashboardScreen(
         keyboardController?.hide()
     }
 
+    // Fixed top inset (never animated): system-bar insets change when
+    // the immersive desktop activity fronts/backs, which visibly
+    // shifted this dashboard up/down (and exposed the desktop behind
+    // it at the bottom edge). Pinning the inset keeps every element
+    // pixel-stationary across transitions.
+    val statusBarHeightPx = remember {
+        appContext.resources.getIdentifier("status_bar_height", "dimen", "android")
+            .takeIf { it > 0 }
+            ?.let { appContext.resources.getDimensionPixelSize(it) }
+            ?: 0
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         topBar = {
@@ -380,7 +392,7 @@ fun WinlandDashboardScreen(
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 96.dp)
             ) { data -> WinlandSnackbar(data.visuals.message, snackbarIsError) }
         },
-        contentWindowInsets = WindowInsets.systemBars.only(WindowInsetsSides.Top),
+        contentWindowInsets = WindowInsets(0, statusBarHeightPx, 0, 0),
     ) { innerPadding ->
         BoxWithConstraints(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
             val isWide = maxWidth >= 1000.dp
@@ -2314,11 +2326,19 @@ private fun LaunchBubbleOverlay(visible: Boolean, distroName: String, distroId: 
 
 @Composable
 private fun ProfessionalTopBar(activeOperationText: String?) {
+    // Fixed status-bar inset (see WinlandDashboardScreen): never let
+    // animated system-bar insets move the dashboard content.
+    val ctx = LocalContext.current
+    val fixedStatusTop = with(LocalDensity.current) {
+        (ctx.resources.getIdentifier("status_bar_height", "dimen", "android")
+            .takeIf { it > 0 }
+            ?.let { ctx.resources.getDimensionPixelSize(it) } ?: 0).toDp()
+    }
     Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
+                .padding(top = fixedStatusTop)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {

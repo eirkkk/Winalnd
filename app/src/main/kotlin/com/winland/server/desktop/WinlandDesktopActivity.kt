@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.animation.core.Animatable
@@ -189,8 +190,22 @@ open class WinlandDesktopActivity : GameActivity() {
         // Arm the resume resync only after the desktop has actually been
         // backgrounded. The initial launch must not read Android's clipboard.
         clipboardResyncArmed = true
-        hideSurfaceForDashboard()
+        // Detach the surface now, but keep the exit overlay (full
+        // dashboard snapshot) visible through the hand-off gap: it
+        // is hidden in onStop, after MainActivity's window covers
+        // this one, so no black frame shows between them.
+        hideSurfaceForDashboard(hideExitOverlay = false)
         super.onPause()
+    }
+
+    override fun onStop() {
+        // The dashboard window now covers this activity (or it is
+        // fully backgrounded): hand-off is done, hide the exit
+        // overlay so it cannot linger into a later resume.
+        // showSurface() in onResume re-shows it (empty) on return.
+        exitOverlayView?.visibility = android.view.View.GONE
+        Log.i("WinlandDiag", "exit overlay hidden at onStop")
+        super.onStop()
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
@@ -599,14 +614,16 @@ open class WinlandDesktopActivity : GameActivity() {
      * recreate or replace its surface minutes after an exit, and a
      * detached view cannot present anything however it is reshown.
      */
-    fun hideSurfaceForDashboard() {
+    fun hideSurfaceForDashboard(hideExitOverlay: Boolean = true) {
         surfaceHiddenForDashboard = true
         collectAttachedSurfaceViews(window.decorView).forEach { sv ->
             attachHolderGuard(sv)
             detachSurface(sv, "pass-hide")
         }
         overlayView?.visibility = android.view.View.GONE
-        exitOverlayView?.visibility = android.view.View.GONE
+        if (hideExitOverlay) {
+            exitOverlayView?.visibility = android.view.View.GONE
+        }
     }
 
     private fun showSurface() {
@@ -634,7 +651,10 @@ open class WinlandDesktopActivity : GameActivity() {
         // this activity stays alive behind it (finishing would kill
         // the process), and its presenting panel otherwise shows
         // through the dashboard window's transparent nav-bar zone.
-        hideSurfaceForDashboard()
+        // Detach only: keep the exit overlay up until onStop (after
+        // MainActivity covers this window) - hiding it here left
+        // this window black until MainActivity's first frame.
+        hideSurfaceForDashboard(hideExitOverlay = false)
         // No system window slide: the shrink animation already landed on
         // the Run button; the dashboard simply takes over there.
         if (Build.VERSION.SDK_INT >= 34) {
@@ -993,10 +1013,42 @@ private fun ExitShrinkOverlay(
             // no logo, no graphics in the exit bubble.
             val dxPx = snapOriginXPx - screenOx
             val dyPx = snapOriginYPx - screenOy
+            // Dashboard background behind the snapshot, full overlay
+            // height, same hole clip: the snapshot's bottom rows are
+            // transparent (it ends above the window bottom), which
+            // let the desktop surface show through there for the
+            // whole shrink. Outside the hole only this colour shows;
+            // through the hole the desktop still shows. The colour is
+            // sampled from the snapshot itself (left edge, mid height:
+            // bare background in both themes) so a light-theme
+            // dashboard matches too. Clip-space note: the Box clip
+            // centre is in box coords (center); the Image clip centre
+            // below is in image coords (center - offset), i.e. the
+            // same physical hole after accounting for dxPx/dyPx.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(HoleShape(center.x, center.y, halfW, halfH, corner))
+                    .background(Color(snapshot.getPixel(2, snapshot.height / 2)))
+            )
             Image(
                 bitmap = snapshot.asImageBitmap(),
                 contentDescription = null,
                 modifier = Modifier
+                    // Unbounded wrap first: the snapshot (2400px tall)
+                    // exceeds the overlay box (2277px). Plain size()
+                    // is coerced to 2277 and FillBounds squeezes it;
+                    // requiredSize instead centres the overflow by
+                    // half the excess (~62px), shifting the backdrop
+                    // vs the real dashboard. wrapContentSize with
+                    // unbounded=true lifts the constraint before
+                    // size(), so the image keeps its natural size
+                    // pinned at the offset origin - pixel-aligned
+                    // with the capture, no squeeze, no centring.
+                    // Clip centre stays in image coords
+                    // (center - offset), the same physical hole as
+                    // the Box clip above (center in box coords).
+                    .wrapContentSize(Alignment.TopStart, unbounded = true)
                     .offset(x = with(density) { dxPx.toDp() }, y = with(density) { dyPx.toDp() })
                     .size(
                         with(density) { snapshot.width.toDp() },

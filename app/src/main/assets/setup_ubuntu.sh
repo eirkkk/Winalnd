@@ -244,7 +244,14 @@ PYEX
             fi || echo "WARN: mesa tarball extract failed"
             rm -f "$GPU_TAR"
             ldconfig || true
-            apt-get -yq install libxcb-keysyms1 || true
+            # Pinned KGSL gallium links libLLVM.so.19.1 + libsensors.so.5
+            # (Debian trixie sonames the layer binds rely on); Ubuntu
+            # 26.04 otherwise ships only libLLVM 22 / libxml2.so.16, so
+            # KWin fails with "failed to open dri: libLLVM.so.19.1".
+            # libllvm19 exists in resolute/universe.
+            apt-get -yq install libllvm19 libsensors5 libzstd1 libexpat1 libdrm2 \
+                libxcb1 libxcb-randr0 libxcb-dri3-0 libxcb-present0 libxcb-xfixes0 \
+                libgbm1 libegl1 libgl1 libglx-mesa0 libvulkan1 libxcb-keysyms1 || true
             if [ -s /usr/lib/aarch64-linux-gnu/libgallium-26.3.0-devel.so ] && \
                [ -s /usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0 ]; then
                 echo "INFO: GPU drivers installed and configured."

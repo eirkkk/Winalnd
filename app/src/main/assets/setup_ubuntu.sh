@@ -215,8 +215,22 @@ else
         if ! echo "$GPU_SHA  $GPU_TAR" | sha256sum -c - >/dev/null 2>&1; then
             echo "WARN: Mesa tarball SHA-256 mismatch; refusing to overlay"
             rm -f "$GPU_TAR"
-        elif gzip -t "$GPU_TAR" >/dev/null 2>&1; then
-            tar -xzf "$GPU_TAR" -C / || echo "WARN: mesa tarball extract failed"
+        else
+            if command -v python3 >/dev/null 2>&1; then
+                python3 - "$GPU_TAR" / <<'PYEX'
+import sys, tarfile
+tar, dest = sys.argv[1], sys.argv[2]
+with tarfile.open(tar) as t:
+    try:
+        t.extractall(dest, filter='fully_trusted')
+    except TypeError:
+        t.extractall(dest)
+PYEX
+            elif gzip -t "$GPU_TAR" >/dev/null 2>&1; then
+                tar -xzf "$GPU_TAR" -C /
+            else
+                tar -xf "$GPU_TAR" -C /
+            fi || echo "WARN: mesa tarball extract failed"
             rm -f "$GPU_TAR"
             ldconfig || true
             apt-get -yq install libxcb-keysyms1 || true
@@ -226,11 +240,6 @@ else
             else
                 echo "WARN: Mesa extract incomplete (missing/empty libs)."
             fi
-        else
-            tar -xf "$GPU_TAR" -C / || echo "WARN: mesa tarball extract failed"
-            rm -f "$GPU_TAR"
-            ldconfig || true
-            apt-get -yq install libxcb-keysyms1 || true
         fi
     else
         echo "WARN: GPU tarball download failed. Will use software rendering."

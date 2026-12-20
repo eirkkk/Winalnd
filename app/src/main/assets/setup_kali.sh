@@ -133,7 +133,19 @@ install_mesa_263() {
         rm -f "$MESA_TAR"
         return 0
     fi
-    tar -xzf "$MESA_TAR" -C / || { echo "WARN: Mesa extract failed"; return 0; }
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$MESA_TAR" / <<'PYEX' || { echo "WARN: Mesa extract failed"; return 0; }
+import sys, tarfile
+tar, dest = sys.argv[1], sys.argv[2]
+with tarfile.open(tar) as t:
+    try:
+        t.extractall(dest, filter='fully_trusted')
+    except TypeError:
+        t.extractall(dest)
+PYEX
+    else
+        tar -xzf "$MESA_TAR" -C / || { echo "WARN: Mesa extract failed"; return 0; }
+    fi
     rm -f "$MESA_TAR"
     ldconfig || true
     echo "INFO: Mesa 26.3 KGSL installed"

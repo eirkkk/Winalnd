@@ -75,6 +75,11 @@ export WAYLAND_DEBUG=${WAYLAND_DEBUG:-0}
 # selects its Anland backend (see the kwin_wayland wrapper) and must NOT use
 # Smithay's wayland-0: it serves its own clients on wayland-1, exactly like
 # the nested QPainter KWin does today.
+# Guard: if the anland socket is not present, do not enter anland mode (avoids
+# broken fallback when host is in legacy/qpainter mode).
+if [ -n "${ANLAND_SOCKET:-}" ] && [ ! -S "${ANLAND_SOCKET}" ]; then
+    unset ANLAND_SOCKET
+fi
 if [ -n "${ANLAND_SOCKET:-}" ]; then
     export WAYLAND_DISPLAY=wayland-0
     # Qt 5.15/6 select Wayland from XDG_SESSION_TYPE/WAYLAND_DISPLAY and

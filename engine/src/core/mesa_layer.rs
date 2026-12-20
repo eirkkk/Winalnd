@@ -262,6 +262,10 @@ fn require_file_or_in_layer_symlink(layer: &Path, rel: &str) -> anyhow::Result<(
     let meta = fs::symlink_metadata(&path)
         .map_err(|_| anyhow::anyhow!("mesa layer missing required file {rel}"))?;
     if meta.file_type().is_file() {
+        anyhow::ensure!(
+            meta.len() > 0,
+            "mesa layer required file is empty (0 bytes): {rel}"
+        );
         return Ok(());
     }
     if meta.file_type().is_symlink() {
@@ -281,9 +285,11 @@ fn require_file_or_in_layer_symlink(layer: &Path, rel: &str) -> anyhow::Result<(
             "mesa layer link {rel} escapes layer: {}",
             target.display()
         );
+        let resolved_meta = fs::metadata(&resolved)
+            .map_err(|_| anyhow::anyhow!("mesa layer link {rel} target is not a file"))?;
         anyhow::ensure!(
-            resolved.is_file(),
-            "mesa layer link {rel} target is not a file"
+            resolved_meta.is_file() && resolved_meta.len() > 0,
+            "mesa layer link {rel} target is missing or empty"
         );
         return Ok(());
     }

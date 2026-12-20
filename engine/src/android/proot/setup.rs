@@ -4105,21 +4105,26 @@ fn validate_required_session_files(fs_root: &Path) -> anyhow::Result<()> {
         );
     }
 
-    let kwin_dir = fs_root.join("usr/local/lib/portal");
-    anyhow::ensure!(
-        fs::metadata(kwin_dir.join("libkwin.so.6.3.6"))
-            .map(|metadata| metadata.len() == KWIN_LIBRARY.len)
-            .unwrap_or(false),
-        "Required Portal KWin overlay is incomplete"
-    );
-    for (link, target) in [
-        ("libkwin.so.6", "libkwin.so.6.3.6"),
-        ("libkwin.so", "libkwin.so.6"),
-    ] {
+    // The QPainter overlay libkwin is intentionally absent on Ubuntu
+    // (see sync_kwin_overlay): the distro libkwin is ABI-matched to
+    // the distro kwin_wayland binary there.
+    if !ubuntu_guest {
+        let kwin_dir = fs_root.join("usr/local/lib/portal");
         anyhow::ensure!(
-            fs::read_link(kwin_dir.join(link)).ok().as_deref() == Some(Path::new(target)),
-            "Required Portal KWin symlink is incomplete: {link}"
+            fs::metadata(kwin_dir.join("libkwin.so.6.3.6"))
+                .map(|metadata| metadata.len() == KWIN_LIBRARY.len)
+                .unwrap_or(false),
+            "Required Portal KWin overlay is incomplete"
         );
+        for (link, target) in [
+            ("libkwin.so.6", "libkwin.so.6.3.6"),
+            ("libkwin.so", "libkwin.so.6"),
+        ] {
+            anyhow::ensure!(
+                fs::read_link(kwin_dir.join(link)).ok().as_deref() == Some(Path::new(target)),
+                "Required Portal KWin symlink is incomplete: {link}"
+            );
+        }
     }
 
     if crate::android::anland::is_anland_requested() && !ubuntu_guest {
@@ -4231,6 +4236,27 @@ fn payload_stamp_path(target: &Path) -> PathBuf {
 fn sync_kwin_overlay(fs_root: &Path) {
     let kwin_dir = fs_root.join("usr/local/lib/portal");
     let _ = fs::create_dir_all(&kwin_dir);
+    // Ubuntu guests use the distro/lfdevs libkwin (ABI-matched to the
+    // distro kwin_wayland binary): the Debian-built QPainter overlay
+    // (6.3.6) lacks symbols the current distro binary needs
+    // (InputEventFilter::touchDown) and shadows the matching distro
+    // libkwin.so.6 through the wrapper's LD_LIBRARY_PATH, killing
+    // Plasma at startup. Drop any staged copy there; the rest of
+    // this sync (stub/shim/turnip/damage + sub-syncs) still runs.
+    let ubuntu_guest = fs::read_to_string(fs_root.join("usr/lib/os-release"))
+        .map(|os| os.lines().any(|line| line == "ID=ubuntu"))
+        .unwrap_or(false);
+    if ubuntu_guest {
+        for stale in [
+            "libkwin.so.6.3.6",
+            "libkwin.so.6",
+            "libkwin.so",
+            ".libkwin.so.6.3.6.portal-stamp",
+        ] {
+            let _ = fs::remove_file(kwin_dir.join(stale));
+        }
+        log::info!("Ubuntu guest: using distro libkwin, skipping Debian KWin overlay");
+    } else {
     let kwin_library = kwin_dir.join("libkwin.so.6.3.6");
     if !payload_is_current(&kwin_library, &KWIN_LIBRARY) {
         let kwin_temporary = kwin_library.with_extension("6.3.6.tmp");
@@ -4264,6 +4290,7 @@ fn sync_kwin_overlay(fs_root: &Path) {
             let _ = fs::remove_file(&path);
         }
     }
+    } // else !ubuntu_guest: QPainter libkwin overlay staging above
     // Project Anland load-time stub for QPainter sessions (see ANLAND_STUB_BINARY).
     let stub_path = kwin_dir.join("libanland-stub.so");
     if !payload_is_current(&stub_path, ANLAND_STUB_BINARY) {

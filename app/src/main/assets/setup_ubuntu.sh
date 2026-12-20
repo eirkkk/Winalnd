@@ -14,22 +14,33 @@ mkdir -p /tmp /var/tmp /run
 chmod 1777 /tmp /var/tmp || true
 
 # proot has no real udev daemon: "udevadm trigger" walks the whole host
-# /sys through ptrace (~1-2 min per call), and some postinsts (e.g.
+# /sys through ptrace (~10s per call), and some postinsts (e.g.
 # libfprint-2-2, ~400 trigger calls) effectively hang Setup forever.
-# Install a stub that silently succeeds for "trigger", delegating the rest.
-if [ -x /usr/bin/udevadm ] && [ ! -x /usr/bin/udevadm.real-winland ]; then
-    mv /usr/bin/udevadm /usr/bin/udevadm.real-winland 2>/dev/null || true
-fi
-if [ -x /usr/bin/udevadm.real-winland ]; then
-    cat > /usr/bin/udevadm <<'UDEVSTUB'
+# Stub "udevadm trigger" to a no-op (other subcommands delegate to
+# the real binary). dpkg maintainer scripts run with a PATH that
+# excludes /usr/local/bin, so the stub must also live at
+# /usr/bin/udevadm itself - and be (re)applied AFTER the udev
+# package is installed, or apt's unpack would overwrite it with
+# the real binary again. install_udev_stub is idempotent.
+install_udev_stub() {
+    mkdir -p /usr/local/bin
+    if [ -x /usr/bin/udevadm ] && [ ! -x /usr/bin/udevadm.real-winland ]; then
+        if [ "$(head -c 4 /usr/bin/udevadm 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]; then
+            mv /usr/bin/udevadm /usr/bin/udevadm.real-winland 2>/dev/null || true
+        fi
+    fi
+    cat > /usr/local/bin/udevadm <<'UDEVSTUB'
 #!/bin/sh
 if [ "$1" = "trigger" ]; then exit 0; fi
-exec /usr/bin/udevadm.real-winland "$@"
+if [ -x /usr/bin/udevadm.real-winland ]; then exec /usr/bin/udevadm.real-winland "$@"; fi
+if [ -x /usr/bin/udevadm ] && [ "$0" != "/usr/bin/udevadm" ]; then exec /usr/bin/udevadm "$@"; fi
+exit 0
 UDEVSTUB
-    chmod 755 /usr/bin/udevadm
-    cp /usr/bin/udevadm /usr/local/bin/udevadm 2>/dev/null || true
-    chmod 755 /usr/local/bin/udevadm 2>/dev/null || true
-fi
+    chmod 755 /usr/local/bin/udevadm
+    cp /usr/local/bin/udevadm /usr/bin/udevadm 2>/dev/null || true
+    chmod 755 /usr/bin/udevadm 2>/dev/null || true
+}
+install_udev_stub
 
 # Ubuntu ships /etc/resolv.conf as a symlink into systemd-resolved, which does
 # not exist inside the container. Any later write through that link fails with
@@ -148,6 +159,14 @@ install_kde_plasma_anland() {
     DESKTOP_READY=1
 }
 
+# Install udev explicitly first, then re-apply the stub over
+# /usr/bin/udevadm: unpacking udev during the big batches below
+# would otherwise restore the real binary and libfprint's ~400
+# trigger calls would crawl through ptrace again. Once udev is
+# installed at this version, later apt runs will not overwrite it.
+apt-get -yq install udev || true
+install_udev_stub
+
 if ! install_desktop_packages; then
     echo "WARN: apt install failed, attempting recovery..."
     dpkg --configure -a || true
@@ -172,11 +191,17 @@ echo "INFO: Installing GPU drivers (Anland Mesa for Ubuntu resolute)..."
 # Portal's 20261126 release ships the matching Debian trixie arm64 tree and
 # is the same build the app binds for the session.
 GPU_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-layer-26.3.0-winland1/mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz"
+GPU_SHA="72d92dc4030ce19900b4bbc1114ba1b7466743361d3722288e57acbdc34e33a7"
 GPU_TAR="/tmp/anland-mesa.tar.gz"
 # Do not trust DESKTOP_READY here: a previous run could have marked the
 # desktop ready while the Anland Mesa tarball was never applied. KWin then
 # fails with "eglInitialize failed" and the session shows a black screen.
-if [ -f /usr/lib/aarch64-linux-gnu/libgallium-26.3.0-devel.so ] &&    [ -f /usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so ]; then
+# Require non-empty core libs (a 0-byte file means a broken/partial extract).
+if [ -s /usr/lib/aarch64-linux-gnu/libgallium-26.3.0-devel.so ] && \
+   [ -s /usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so ] && \
+   [ -s /usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0 ] && \
+   [ -s /usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0 ] && \
+   [ -s /usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so ]; then
     echo "INFO: GPU drivers already provisioned"
 else
     if [ -s "$GPU_TAR" ]; then
@@ -187,15 +212,26 @@ else
         wget -q "$GPU_URL" -O "$GPU_TAR" || echo "WARN: wget failed"
     fi
     if [ -f "$GPU_TAR" ] && [ -s "$GPU_TAR" ]; then
-        if gzip -t "$GPU_TAR" >/dev/null 2>&1; then
-        tar -xzf "$GPU_TAR" -C / || echo "WARN: mesa tarball extract failed"
-    else
-        tar -xf "$GPU_TAR" -C / || echo "WARN: mesa tarball extract failed"
-    fi
-        rm -f "$GPU_TAR"
-        ldconfig || true
-        apt-get -yq install libxcb-keysyms1 || true
-        echo "INFO: GPU drivers installed and configured."
+        if ! echo "$GPU_SHA  $GPU_TAR" | sha256sum -c - >/dev/null 2>&1; then
+            echo "WARN: Mesa tarball SHA-256 mismatch; refusing to overlay"
+            rm -f "$GPU_TAR"
+        elif gzip -t "$GPU_TAR" >/dev/null 2>&1; then
+            tar -xzf "$GPU_TAR" -C / || echo "WARN: mesa tarball extract failed"
+            rm -f "$GPU_TAR"
+            ldconfig || true
+            apt-get -yq install libxcb-keysyms1 || true
+            if [ -s /usr/lib/aarch64-linux-gnu/libgallium-26.3.0-devel.so ] && \
+               [ -s /usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0 ]; then
+                echo "INFO: GPU drivers installed and configured."
+            else
+                echo "WARN: Mesa extract incomplete (missing/empty libs)."
+            fi
+        else
+            tar -xf "$GPU_TAR" -C / || echo "WARN: mesa tarball extract failed"
+            rm -f "$GPU_TAR"
+            ldconfig || true
+            apt-get -yq install libxcb-keysyms1 || true
+        fi
     else
         echo "WARN: GPU tarball download failed. Will use software rendering."
     fi

@@ -13,22 +13,33 @@ mkdir -p /tmp /var/tmp /run
 chmod 1777 /tmp /var/tmp || true
 
 # proot has no real udev daemon: "udevadm trigger" walks the whole host
-# /sys through ptrace (~1-2 min per call), and some postinsts (e.g.
+# /sys through ptrace (~10s per call), and some postinsts (e.g.
 # libfprint-2-2, ~400 trigger calls) effectively hang Setup forever.
-# Install a stub that silently succeeds for "trigger", delegating the rest.
-if [ -x /usr/bin/udevadm ] && [ ! -x /usr/bin/udevadm.real-winland ]; then
-    mv /usr/bin/udevadm /usr/bin/udevadm.real-winland 2>/dev/null || true
-fi
-if [ -x /usr/bin/udevadm.real-winland ]; then
-    cat > /usr/bin/udevadm <<'UDEVSTUB'
+# Stub "udevadm trigger" to a no-op (other subcommands delegate to
+# the real binary). dpkg maintainer scripts run with a PATH that
+# excludes /usr/local/bin, so the stub must also live at
+# /usr/bin/udevadm itself - and be (re)applied AFTER the udev
+# package is installed, or apt's unpack would overwrite it with
+# the real binary again. install_udev_stub is idempotent.
+install_udev_stub() {
+    mkdir -p /usr/local/bin
+    if [ -x /usr/bin/udevadm ] && [ ! -x /usr/bin/udevadm.real-winland ]; then
+        if [ "$(head -c 4 /usr/bin/udevadm 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]; then
+            mv /usr/bin/udevadm /usr/bin/udevadm.real-winland 2>/dev/null || true
+        fi
+    fi
+    cat > /usr/local/bin/udevadm <<'UDEVSTUB'
 #!/bin/sh
 if [ "$1" = "trigger" ]; then exit 0; fi
-exec /usr/bin/udevadm.real-winland "$@"
+if [ -x /usr/bin/udevadm.real-winland ]; then exec /usr/bin/udevadm.real-winland "$@"; fi
+if [ -x /usr/bin/udevadm ] && [ "$0" != "/usr/bin/udevadm" ]; then exec /usr/bin/udevadm "$@"; fi
+exit 0
 UDEVSTUB
-    chmod 755 /usr/bin/udevadm
-    cp /usr/bin/udevadm /usr/local/bin/udevadm 2>/dev/null || true
-    chmod 755 /usr/local/bin/udevadm 2>/dev/null || true
-fi
+    chmod 755 /usr/local/bin/udevadm
+    cp /usr/local/bin/udevadm /usr/bin/udevadm 2>/dev/null || true
+    chmod 755 /usr/bin/udevadm 2>/dev/null || true
+}
+install_udev_stub
 
 if ! command -v apt-get >/dev/null 2>&1; then
     echo "ERROR: apt-get not found in rootfs. Extraction appears incomplete/corrupted."
@@ -61,6 +72,14 @@ mkdir -p /etc/apt/sources.list.d /etc/apt/preferences.d
 
 apt-get -yq update
 
+# Install udev explicitly first, then re-apply the stub over
+# /usr/bin/udevadm: unpacking udev during the big batches below
+# would otherwise restore the real binary and libfprint's ~400
+# trigger calls would crawl through ptrace again. Once udev is
+# installed at this version, later apt runs will not overwrite it.
+apt-get -yq install udev || true
+install_udev_stub
+
 install_with_retry \
     sudo wget libwayland-client0 xwayland dbus-x11 \
     pulseaudio pulseaudio-utils wlr-randr \
@@ -89,8 +108,12 @@ install_mesa_deps() {
 
 install_mesa_263() {
     echo "INFO: Installing Mesa 26.3 KGSL (Portal pinned build)"
-    if [ -f /usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so ] && \
-       [ -f /usr/lib/aarch64-linux-gnu/libgallium-26.3.0-devel.so ]; then
+    # Require non-empty core libs (a 0-byte file means a broken/partial extract).
+    if [ -s /usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so ] && \
+       [ -s /usr/lib/aarch64-linux-gnu/libgallium-26.3.0-devel.so ] && \
+       [ -s /usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0 ] && \
+       [ -s /usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0 ] && \
+       [ -s /usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so ]; then
         echo "INFO: Mesa 26.3 already present"
         return 0
     fi

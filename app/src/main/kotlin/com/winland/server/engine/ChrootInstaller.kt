@@ -372,7 +372,12 @@ object ChrootInstaller {
             // network.
             try {
                 var copied = false
-                for (assetName in listOf("mesa/anland-mesa.tar.gz", "mesa/anland-mesa.tar")) {
+                // .bin first: it is the pinned Mesa tarball (SHA-256
+                // matches LAYER_SHA256 / setup scripts). The legacy
+                // .tar.gz asset is an older build whose SHA never
+                // matches the pin, so setup discarded it and skipped
+                // the GPU overlay entirely.
+                for (assetName in listOf("mesa/anland-mesa.bin", "mesa/anland-mesa.tar.gz", "mesa/anland-mesa.tar")) {
                     try {
                         context.assets.open(assetName).use { input ->
                             File(tmpDir, "anland-mesa.tar.gz").outputStream().use { output ->

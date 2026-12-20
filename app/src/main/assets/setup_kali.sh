@@ -117,6 +117,12 @@ install_mesa_263() {
         echo "INFO: Mesa 26.3 already present"
         return 0
     fi
+    if [ -s "$MESA_TAR" ] && ! echo "$MESA_SHA  $MESA_TAR" | sha256sum -c - >/dev/null 2>&1; then
+        # Staged tarball is not the pinned build: discard it and let
+        # the download below fetch the pinned one instead of giving up.
+        echo "WARN: bundled Mesa tarball SHA-256 mismatch; discarding it and downloading the pinned build"
+        rm -f "$MESA_TAR"
+    fi
     if [ ! -s "$MESA_TAR" ]; then
         if command -v curl >/dev/null 2>&1; then
             curl -fsSL "$MESA_URL" -o "$MESA_TAR" || echo "WARN: Mesa download failed"

@@ -205,11 +205,22 @@ if [ -s /usr/lib/aarch64-linux-gnu/libgallium-26.3.0-devel.so ] && \
     echo "INFO: GPU drivers already provisioned"
 else
     if [ -s "$GPU_TAR" ]; then
-        echo "INFO: using bundled Anland Mesa runtime (/tmp/anland-mesa.tar.gz)"
-    elif command -v curl >/dev/null 2>&1; then
-        curl -fsSL "$GPU_URL" -o "$GPU_TAR" || echo "WARN: curl failed"
-    elif command -v wget >/dev/null 2>&1; then
-        wget -q "$GPU_URL" -O "$GPU_TAR" || echo "WARN: wget failed"
+        if echo "$GPU_SHA  $GPU_TAR" | sha256sum -c - >/dev/null 2>&1; then
+            echo "INFO: using bundled Anland Mesa runtime (/tmp/anland-mesa.tar.gz)"
+        else
+            # Staged tarball is not the pinned build (stale asset or a
+            # truncated copy): discard it and fall through to the
+            # pinned download below instead of skipping the overlay.
+            echo "WARN: bundled Mesa tarball SHA-256 mismatch; discarding it and downloading the pinned build"
+            rm -f "$GPU_TAR"
+        fi
+    fi
+    if [ ! -s "$GPU_TAR" ]; then
+        if command -v curl >/dev/null 2>&1; then
+            curl -fsSL "$GPU_URL" -o "$GPU_TAR" || echo "WARN: curl failed"
+        elif command -v wget >/dev/null 2>&1; then
+            wget -q "$GPU_URL" -O "$GPU_TAR" || echo "WARN: wget failed"
+        fi
     fi
     if [ -f "$GPU_TAR" ] && [ -s "$GPU_TAR" ]; then
         if ! echo "$GPU_SHA  $GPU_TAR" | sha256sum -c - >/dev/null 2>&1; then
@@ -376,8 +387,8 @@ install_anland_daemon() {
     mkdir -p "$src/common"
     # Prefer the sources deployed by the app (assets/anland); download only as
     # a fallback, since the container's CA store is often broken.
-    if [ ! -f "$src/anland.c" ] || [ ! -f "$src/common/socket_utils.c" ]; then
-        for f in anland.c common/protocol.h common/socket_utils.c common/socket_utils.h; do
+    if [ ! -f "$src/anland.c" ] || [ ! -f "$src/bridge.h" ] || [ ! -f "$src/bridge.c" ] || [ ! -f "$src/common/socket_utils.c" ]; then
+        for f in anland.c bridge.h bridge.c common/protocol.h common/socket_utils.c common/socket_utils.h; do
             if ! anland_download \
                 "https://raw.githubusercontent.com/lfdevs/anland-termux/main/termux/anland/$f" \
                 "$src/$f"; then
@@ -388,7 +399,7 @@ install_anland_daemon() {
     fi
     apt-get -yq install --no-install-recommends build-essential || true
     if cc -O2 -std=c11 -Wall -o /usr/local/bin/anland \
-        "$src/anland.c" "$src/common/socket_utils.c" -I"$src"; then
+        "$src/anland.c" "$src/bridge.c" "$src/common/socket_utils.c" -I"$src"; then
         chmod 0755 /usr/local/bin/anland
         echo "INFO: Anland daemon built at /usr/local/bin/anland"
     else
@@ -478,8 +489,15 @@ chmod 0644 /etc/profile.d/99-winland-prompt.sh
 
 echo "INFO: Adding Chromium (xtradeb/apps PPA)..."
 command -v add-apt-repository >/dev/null 2>&1 || apt-get -yq install software-properties-common || true
-add-apt-repository -y ppa:xtradeb/apps
-apt-get update
+# Optional browser repo: a transient DNS failure resolving
+# api.launchpad.net must not abort the whole setup (set -e), so retry
+# once and continue without Chromium if the PPA stays unreachable.
+if ! add-apt-repository -y ppa:xtradeb/apps; then
+    echo "WARN: add-apt-repository failed; retrying once..."
+    sleep 5
+    add-apt-repository -y ppa:xtradeb/apps || echo "WARN: Chromium PPA unavailable; continuing setup without it"
+fi
+apt-get update || echo "WARN: apt-get update failed after Chromium PPA step; continuing"
 apt-get -yq install chromium || apt-get -yq install chromium-browser || true
 
 # --- Browser launch mechanics (ported from Portal) -------------------------

@@ -227,8 +227,19 @@ else
             echo "WARN: Mesa tarball SHA-256 mismatch; refusing to overlay"
             rm -f "$GPU_TAR"
         else
-            if command -v python3 >/dev/null 2>&1; then
-                python3 - "$GPU_TAR" / <<'PYEX'
+            # GNU tar first: proven under tawcroot (openat2 is
+            # translated there), while python tarfile left the 28MB
+            # gallium core as a 0-byte file in setup context. Python
+            # tarfile remains the fallback for plain chroot contexts
+            # where GNU tar hits ENOSYS on kernel 4.14.
+            extracted=0
+            if gzip -t "$GPU_TAR" >/dev/null 2>&1; then
+                tar -xzf "$GPU_TAR" -C / && extracted=1
+            else
+                tar -xf "$GPU_TAR" -C / && extracted=1
+            fi
+            if [ "$extracted" != 1 ] && command -v python3 >/dev/null 2>&1; then
+                python3 - "$GPU_TAR" / <<'PYEX' && extracted=1
 import sys, tarfile
 tar, dest = sys.argv[1], sys.argv[2]
 with tarfile.open(tar) as t:
@@ -237,11 +248,8 @@ with tarfile.open(tar) as t:
     except TypeError:
         t.extractall(dest)
 PYEX
-            elif gzip -t "$GPU_TAR" >/dev/null 2>&1; then
-                tar -xzf "$GPU_TAR" -C /
-            else
-                tar -xf "$GPU_TAR" -C /
-            fi || echo "WARN: mesa tarball extract failed"
+            fi
+            [ "$extracted" = 1 ] || echo "WARN: mesa tarball extract failed"
             rm -f "$GPU_TAR"
             ldconfig || true
             # Pinned KGSL gallium links libLLVM.so.19.1 + libsensors.so.5

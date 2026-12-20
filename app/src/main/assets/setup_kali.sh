@@ -139,8 +139,13 @@ install_mesa_263() {
         rm -f "$MESA_TAR"
         return 0
     fi
-    if command -v python3 >/dev/null 2>&1; then
-        python3 - "$MESA_TAR" / <<'PYEX' || { echo "WARN: Mesa extract failed"; return 0; }
+    # GNU tar first (proven under tawcroot; python tarfile left the
+    # 28MB gallium core as a 0-byte file in setup context), python3
+    # tarfile as fallback for plain chroot (kernel 4.14 ENOSYS).
+    extracted=0
+    tar -xzf "$MESA_TAR" -C / && extracted=1
+    if [ "$extracted" != 1 ] && command -v python3 >/dev/null 2>&1; then
+        python3 - "$MESA_TAR" / <<'PYEX' && extracted=1
 import sys, tarfile
 tar, dest = sys.argv[1], sys.argv[2]
 with tarfile.open(tar) as t:
@@ -149,8 +154,10 @@ with tarfile.open(tar) as t:
     except TypeError:
         t.extractall(dest)
 PYEX
-    else
-        tar -xzf "$MESA_TAR" -C / || { echo "WARN: Mesa extract failed"; return 0; }
+    fi
+    if [ "$extracted" != 1 ]; then
+        echo "WARN: Mesa extract failed"
+        return 0
     fi
     rm -f "$MESA_TAR"
     ldconfig || true

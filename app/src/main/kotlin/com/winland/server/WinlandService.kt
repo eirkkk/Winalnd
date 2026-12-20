@@ -3,8 +3,10 @@ package com.winland.server
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -125,12 +127,36 @@ class WinlandService : LifecycleService() {
                 // The microphone type keeps the RECORD_AUDIO app-op (mode
                 // "foreground") satisfied while the desktop is in the
                 // background; without it the mic bridge is silenced.
-                startForeground(
-                    1,
-                    notification,
+                // On a fresh install RECORD_AUDIO is not granted yet
+                // (the request is still in flight) and including the
+                // microphone type throws SecurityException, killing
+                // the process on every first launch. Degrade to
+                // specialUse only until the permission is granted;
+                // the next startForeground call after the grant (e.g.
+                // the next Run) upgrades the type automatically.
+                val hasMicPermission =
+                    checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED
+                val fgType = if (hasMicPermission) {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                )
+                } else {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                }
+                try {
+                    startForeground(1, notification, fgType)
+                } catch (e: SecurityException) {
+                    Log.w(TAG, "startForeground types=$fgType denied, retrying specialUse only", e)
+                    try {
+                        startForeground(
+                            1, notification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                        )
+                    } catch (e2: Exception) {
+                        Log.e(TAG, "startForeground denied even for specialUse; stopping service", e2)
+                        stopSelf(startId)
+                    }
+                }
             } else {
                 startForeground(1, notification)
             }

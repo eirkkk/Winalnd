@@ -7,6 +7,7 @@ object ChrootScriptBuilder {
 
     fun buildExtractScript(
         filesDir: String,
+        nativeLibDir: String,
         downloadsDir: String,
         rootfsDir: String,
         stagedRootfsDir: String,
@@ -21,12 +22,17 @@ object ChrootScriptBuilder {
             #!/system/bin/sh
             set -e
 
-            INTERNAL_BB="$filesDir/bin/busybox"
+            INTERNAL_BB="$nativeLibDir/libbusybox.so"
+            if [ ! -x "${'$'}INTERNAL_BB" ]; then INTERNAL_BB="$filesDir/bin/busybox"; fi
             if [ -x "${'$'}INTERNAL_BB" ]; then
                 BB="${'$'}INTERNAL_BB"
             else
                 BB=$(command -v busybox || echo "busybox")
             fi
+            # Busybox multicall dispatches on argv0: invoked as
+            # libbusybox.so it finds no applet, so run it with argv0
+            # forced to "busybox" (subshell exec preserves exit codes).
+            bb() { (exec -a busybox "${'$'}BB" "${'$'}@"); }
 
             ensure_directory() {
                 target="$1"
@@ -38,13 +44,13 @@ object ChrootScriptBuilder {
 
             unmount_safe() {
                 target="$1"
-                "${'$'}BB" umount -l "${'$'}target" 2>/dev/null || true
+                bb umount -l "${'$'}target" 2>/dev/null || true
             }
 
             unmount_all_under_rootfs() {
                 BASE_DIR="$rootfsDir"
                 cat /proc/mounts | grep "${'$'}BASE_DIR" | awk '{print ${'$'}2}' | sort -r | while read -r mnt; do
-                    "${'$'}BB" umount -l "${'$'}mnt" || true
+                    bb umount -l "${'$'}mnt" || true
                 done
             }
 
@@ -85,19 +91,19 @@ object ChrootScriptBuilder {
             case "${'$'}filename" in
                 *.xz)
                     echo "INFO: detected XZ archive, using -xJf..."
-                    if "${'$'}BB" tar -xJf "${'$'}ARCHIVE_PATH" -C "$stagedRootfsDir"; then
+                    if bb tar -xJf "${'$'}ARCHIVE_PATH" -C "$stagedRootfsDir"; then
                         extract_ok=1
                     fi
                     ;;
                 *.gz|*.tgz)
                     echo "INFO: detected GZIP archive, using -xzf..."
-                    if "${'$'}BB" tar -xzf "${'$'}ARCHIVE_PATH" -C "$stagedRootfsDir"; then
+                    if bb tar -xzf "${'$'}ARCHIVE_PATH" -C "$stagedRootfsDir"; then
                         extract_ok=1
                     fi
                     ;;
                 *)
                     echo "INFO: unknown extension, trying auto-detection..."
-                    if "${'$'}BB" tar -xf "${'$'}ARCHIVE_PATH" -C "$stagedRootfsDir"; then
+                    if bb tar -xf "${'$'}ARCHIVE_PATH" -C "$stagedRootfsDir"; then
                         extract_ok=1
                     fi
                     ;;
@@ -106,7 +112,7 @@ object ChrootScriptBuilder {
             if [ "${'$'}extract_ok" -ne 1 ]; then
                 echo "WARN: extension-based extraction failed, trying broad fallbacks..."
                 rm -rf "$stagedRootfsDir"/*
-                if "${'$'}BB" tar -xf "${'$'}ARCHIVE_PATH" -C "$stagedRootfsDir"; then
+                if bb tar -xf "${'$'}ARCHIVE_PATH" -C "$stagedRootfsDir"; then
                     extract_ok=1
                 fi
             fi
@@ -121,9 +127,9 @@ object ChrootScriptBuilder {
 
             echo "CHECKING FOR WRAPPING DIRECTORY..."
             if [ -d "$stagedRootfsDir" ]; then
-                dir_contents=$("${'$'}BB" ls -A "$stagedRootfsDir")
+                dir_contents=$(bb ls -A "$stagedRootfsDir")
                 first_entry=$(echo "${'$'}dir_contents" | head -1)
-                entry_count=$(echo "${'$'}dir_contents" | "${'$'}BB" wc -l)
+                entry_count=$(echo "${'$'}dir_contents" | bb wc -l)
                 if [ "${'$'}entry_count" -eq 1 ] && [ -d "$stagedRootfsDir/${'$'}first_entry" ] && [ "${'$'}first_entry" != "." ] && [ "${'$'}first_entry" != ".." ]; then
                     echo "INFO: detected wrapping directory '${'$'}first_entry', relocating..."
                     tmp_move="${stagedRootfsDir}_inner"
@@ -164,6 +170,7 @@ object ChrootScriptBuilder {
 
     fun buildSetupScript(
         filesDir: String,
+        nativeLibDir: String,
         rootfsDir: String,
         tmpDir: String,
         profileInstalledDir: String,
@@ -175,12 +182,17 @@ object ChrootScriptBuilder {
             set -e
             set -x
 
-            INTERNAL_BB="$filesDir/bin/busybox"
+            INTERNAL_BB="$nativeLibDir/libbusybox.so"
+            if [ ! -x "${'$'}INTERNAL_BB" ]; then INTERNAL_BB="$filesDir/bin/busybox"; fi
             if [ -x "${'$'}INTERNAL_BB" ]; then
                 BB="${'$'}INTERNAL_BB"
             else
                 BB=$(command -v busybox || echo "busybox")
             fi
+            # Busybox multicall dispatches on argv0: invoked as
+            # libbusybox.so it finds no applet, so run it with argv0
+            # forced to "busybox" (subshell exec preserves exit codes).
+            bb() { (exec -a busybox "${'$'}BB" "${'$'}@"); }
 
             LOG_FILE="$tmpDir/setup.log"
             echo "SETUP START: $(date)" > "${'$'}LOG_FILE"
@@ -196,12 +208,12 @@ object ChrootScriptBuilder {
 
             mount_safe() {
                 if ! grep -q " ${'$'}2 " /proc/mounts; then
-                    "${'$'}BB" mount -t "${'$'}3" "${'$'}2" "${'$'}2" 2>/dev/null || "${'$'}BB" mount -o bind "${'$'}2" "${'$'}2" 2>/dev/null || echo "Warning: mount ${'$'}3 on ${'$'}2 failed"
+                    bb mount -t "${'$'}3" "${'$'}2" "${'$'}2" 2>/dev/null || bb mount -o bind "${'$'}2" "${'$'}2" 2>/dev/null || echo "Warning: mount ${'$'}3 on ${'$'}2 failed"
                 fi
             }
 
             echo "SETUP: preparing mounts"
-            "${'$'}BB" mount -o remount,dev,suid /data 2>/dev/null || true
+            bb mount -o remount,dev,suid /data 2>/dev/null || true
 
             ensure_directory $profileInstalledDir
             ensure_directory $tmpDir
@@ -209,17 +221,17 @@ object ChrootScriptBuilder {
 
             mkdir -p $rootfsDir/proc $rootfsDir/sys $rootfsDir/dev $rootfsDir/dev/pts $rootfsDir/external_storage
 
-            "${'$'}BB" mount -o bind $tmpDir $rootfsDir/tmp || echo "Warning: failed to bind mount /tmp" >> "${'$'}LOG_FILE"
+            bb mount -o bind $tmpDir $rootfsDir/tmp || echo "Warning: failed to bind mount /tmp" >> "${'$'}LOG_FILE"
 
             echo "$(date): Starting critical mounts..." >> "${'$'}LOG_FILE"
-            "${'$'}BB" mount -t proc proc $rootfsDir/proc || echo "proc mount failed" >> "${'$'}LOG_FILE"
-            "${'$'}BB" mount -t sysfs sys $rootfsDir/sys || echo "sys mount failed" >> "${'$'}LOG_FILE"
-            "${'$'}BB" mount -o bind /dev $rootfsDir/dev || echo "dev mount failed" >> "${'$'}LOG_FILE"
-            "${'$'}BB" mount -o bind /dev/pts $rootfsDir/dev/pts || echo "pts mount failed" >> "${'$'}LOG_FILE"
-            "${'$'}BB" mount -o bind $externalStoragePath $rootfsDir/external_storage || true
+            bb mount -t proc proc $rootfsDir/proc || echo "proc mount failed" >> "${'$'}LOG_FILE"
+            bb mount -t sysfs sys $rootfsDir/sys || echo "sys mount failed" >> "${'$'}LOG_FILE"
+            bb mount -o bind /dev $rootfsDir/dev || echo "dev mount failed" >> "${'$'}LOG_FILE"
+            bb mount -o bind /dev/pts $rootfsDir/dev/pts || echo "pts mount failed" >> "${'$'}LOG_FILE"
+            bb mount -o bind $externalStoragePath $rootfsDir/external_storage || true
 
             mkdir -p $rootfsDir/dev/shm
-            "${'$'}BB" mount -t tmpfs -o nosuid,nodev tmpfs $rootfsDir/dev/shm || echo "shm mount failed" >> "${'$'}LOG_FILE"
+            bb mount -t tmpfs -o nosuid,nodev tmpfs $rootfsDir/dev/shm || echo "shm mount failed" >> "${'$'}LOG_FILE"
             chmod 1777 $rootfsDir/dev/shm || true
 
             echo "SETUP: fixing GPU permissions"
@@ -262,11 +274,11 @@ object ChrootScriptBuilder {
 
             _fsys=$rootfsDir/sys/dev/char/${'$'}_dmaj:${'$'}_dmin/device
             mkdir -p "${'$'}_fsys" 2>/dev/null || true
-            "${'$'}BB" mount -o bind "${'$'}_fake/uevent" "${'$'}_fsys/uevent" 2>/dev/null \
+            bb mount -o bind "${'$'}_fake/uevent" "${'$'}_fsys/uevent" 2>/dev/null \
                 || echo "drm uevent bind failed" >> "${'$'}LOG_FILE"
-            "${'$'}BB" mount -o bind "${'$'}_fake/drm" "${'$'}_fsys/drm" 2>/dev/null \
+            bb mount -o bind "${'$'}_fake/drm" "${'$'}_fsys/drm" 2>/dev/null \
                 || echo "drm dir bind failed" >> "${'$'}LOG_FILE"
-            "${'$'}BB" mount -o bind "${'$'}_fake/class-drm" $rootfsDir/sys/class/drm 2>/dev/null \
+            bb mount -o bind "${'$'}_fake/class-drm" $rootfsDir/sys/class/drm 2>/dev/null \
                 || echo "class/drm bind failed" >> "${'$'}LOG_FILE"
 
             echo "SETUP: fixing apt and dns"
@@ -280,7 +292,7 @@ nameserver 8.8.8.8
 options timeout:2 attempts:3
 EOF
 
-            chroot $rootfsDir /bin/bash -c '
+            bb chroot $rootfsDir /bin/bash -c '
                 export HOME=/root
                 export USER=root
                 export LOGNAME=root
@@ -307,7 +319,7 @@ UP_EOF
 
             echo "SETUP: executing setup.sh"
             chmod +x $rootfsDir/tmp/setup.sh
-            "${'$'}BB" chroot $rootfsDir /bin/bash -c '
+            bb chroot $rootfsDir /bin/bash -c '
                 export HOME=/root
                 export USER=root
                 export LOGNAME=root
@@ -323,6 +335,7 @@ UP_EOF
 
     fun buildRunScript(
         filesDir: String,
+        nativeLibDir: String,
         rootfsDir: String,
         tmpDir: String,
         externalStoragePath: String,
@@ -339,12 +352,17 @@ UP_EOF
             set +e
             set -x
 
-            INTERNAL_BB="$filesDir/bin/busybox"
+            INTERNAL_BB="$nativeLibDir/libbusybox.so"
+            if [ ! -x "${'$'}INTERNAL_BB" ]; then INTERNAL_BB="$filesDir/bin/busybox"; fi
             if [ -x "${'$'}INTERNAL_BB" ]; then
                 BB="${'$'}INTERNAL_BB"
             else
                 BB=$(command -v busybox || echo "busybox")
             fi
+            # Busybox multicall dispatches on argv0: invoked as
+            # libbusybox.so it finds no applet, so run it with argv0
+            # forced to "busybox" (subshell exec preserves exit codes).
+            bb() { (exec -a busybox "${'$'}BB" "${'$'}@"); }
 
             setenforce 0 > /dev/null 2>&1 || true
 
@@ -376,7 +394,7 @@ UP_EOF
                 target="${'$'}2"
                 ensure_directory "${'$'}target"
                 if ! grep -q " ${'$'}target " /proc/mounts; then
-                    "${'$'}BB" mount -o bind "${'$'}source" "${'$'}target" 2>/dev/null || true
+                    bb mount -o bind "${'$'}source" "${'$'}target" 2>/dev/null || true
                 fi
             }
 
@@ -388,9 +406,9 @@ UP_EOF
                 ensure_directory "${'$'}target"
                 if ! grep -q " ${'$'}target " /proc/mounts; then
                     if [ -n "${'$'}options" ]; then
-                        "${'$'}BB" mount -t "${'$'}fs_type" -o "${'$'}options" "${'$'}source" "${'$'}target" 2>/dev/null || true
+                        bb mount -t "${'$'}fs_type" -o "${'$'}options" "${'$'}source" "${'$'}target" 2>/dev/null || true
                     else
-                        "${'$'}BB" mount -t "${'$'}fs_type" "${'$'}source" "${'$'}target" 2>/dev/null || true
+                        bb mount -t "${'$'}fs_type" "${'$'}source" "${'$'}target" 2>/dev/null || true
                     fi
                 fi
             }
@@ -399,12 +417,12 @@ UP_EOF
             OTHER_ROOTFS="$otherRootfsDir"
             if [ -d "${'$'}OTHER_ROOTFS" ]; then
                 cat /proc/mounts | grep "${'$'}OTHER_ROOTFS" | awk '{print ${'$'}2}' | sort -r | while read -r mnt; do
-                    "${'$'}BB" umount -l "${'$'}mnt" 2>/dev/null || true
+                    bb umount -l "${'$'}mnt" 2>/dev/null || true
                 done
             fi
 
             log_runtime "RUN: preparing runtime mounts"
-            "${'$'}BB" mount -o remount,dev,suid /data 2>/dev/null || true
+            bb mount -o remount,dev,suid /data 2>/dev/null || true
             SHARED_SOCKET_DIR="$filesDir/tmp"
             GUEST_SHARED_SOCKET_DIR="$rootfsDir$filesDir/tmp"
             ensure_directory "$tmpDir"
@@ -488,7 +506,7 @@ UP_EOF
             log_runtime "RUN: starting desktop session"
             echo "$(date): Starting chroot environment..." >> "${'$'}RUNTIME_LOG"
 
-            chroot $rootfsDir /usr/bin/env -i \
+            bb chroot $rootfsDir /usr/bin/env -i \
                 HOME=/root \
                 TERM=xterm \
                 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
@@ -816,22 +834,27 @@ CHROOT_EOF
         """.trimIndent()
     }
 
-    fun buildStopScript(filesDir: String, rootfsDir: String): String {
+    fun buildStopScript(filesDir: String, nativeLibDir: String, rootfsDir: String): String {
         return """
             #!/system/bin/sh
-            INTERNAL_BB="$filesDir/bin/busybox"
+            INTERNAL_BB="$nativeLibDir/libbusybox.so"
+            if [ ! -x "${'$'}INTERNAL_BB" ]; then INTERNAL_BB="$filesDir/bin/busybox"; fi
             if [ -x "${'$'}INTERNAL_BB" ]; then
                 BB="${'$'}INTERNAL_BB"
             else
                 BB=$(command -v busybox || echo "busybox")
             fi
+            # Busybox multicall dispatches on argv0: invoked as
+            # libbusybox.so it finds no applet, so run it with argv0
+            # forced to "busybox" (subshell exec preserves exit codes).
+            bb() { (exec -a busybox "${'$'}BB" "${'$'}@"); }
 
             unmount_safe() {
                 target="$1"
-                "${'$'}BB" umount -l "${'$'}target" 2>/dev/null || true
+                bb umount -l "${'$'}target" 2>/dev/null || true
             }
 
-            "${'$'}BB" chroot $rootfsDir /bin/bash -c '
+            bb chroot $rootfsDir /bin/bash -c '
                 export HOME=/root
                 export USER=root
                 export LOGNAME=root

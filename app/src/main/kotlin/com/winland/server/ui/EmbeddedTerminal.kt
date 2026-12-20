@@ -364,8 +364,8 @@ class EmbeddedTerminal(context: Context) : TerminalSessionClient, TerminalViewCl
         } else if (status.ready && isSu) {
             val chrootScriptFile = java.io.File(physicalFilesDir, "chroot-dashboard_${distroId}_${sessionId}.sh")
             val chrootCommand = when (distroId) {
-                "kali" -> buildChrootCommandKali(rootfsDir, unifiedFilesDir)
-                else -> buildChrootCommandGeneric(rootfsDir, unifiedFilesDir)
+                "kali" -> buildChrootCommandKali(rootfsDir, unifiedFilesDir, context.applicationInfo.nativeLibraryDir)
+                else -> buildChrootCommandGeneric(rootfsDir, unifiedFilesDir, context.applicationInfo.nativeLibraryDir)
             }
             chrootScriptFile.writeText(chrootCommand)
             chrootScriptFile.setExecutable(true, false)
@@ -721,16 +721,21 @@ exec "${'$'}PROOT_BIN" -0 -r "${'$'}ROOTFS_DIR" -w /home/winland --link2symlink 
 """
     }
 
-    private fun buildChrootCommandGeneric(rootfsDir: String, filesDir: String): String {
+    private fun buildChrootCommandGeneric(rootfsDir: String, filesDir: String, nativeLibDir: String): String {
         val tmpDir = "$filesDir/tmp"
         return """#!/bin/sh
 ROOTFS_DIR="$rootfsDir"
 TMP_DIR="$tmpDir"
 FILES_DIR="$filesDir"
 EXT_STORAGE=/storage/emulated/0
+NATIVE_LIB_DIR="$nativeLibDir"
+BB="${'$'}NATIVE_LIB_DIR/libbusybox.so"
+[ ! -x "${'$'}BB" ] && BB="${'$'}FILES_DIR/bin/busybox"
+[ ! -x "${'$'}BB" ] && BB="$(command -v busybox || echo busybox)"
+bb() { (exec -a busybox "${'$'}BB" "${'$'}@"); }
 
 unmount_safe() {
-    umount "${'$'}1" 2>/dev/null || umount -l "${'$'}1" 2>/dev/null || true
+    bb umount "${'$'}1" 2>/dev/null || bb umount -l "${'$'}1" 2>/dev/null || true
 }
 
 [ ! -d "${'$'}ROOTFS_DIR" ] && exec /system/bin/sh
@@ -738,7 +743,7 @@ unmount_safe() {
 mkdir -p "${'$'}ROOTFS_DIR/proc" "${'$'}ROOTFS_DIR/sys" "${'$'}ROOTFS_DIR/dev" "${'$'}ROOTFS_DIR/dev/pts" "${'$'}ROOTFS_DIR/tmp" "${'$'}ROOTFS_DIR/dev/shm" "${'$'}ROOTFS_DIR/external_storage" 2>/dev/null
 mkdir -p "${'$'}TMP_DIR" 2>/dev/null
 
-mount -o remount,dev,suid /data 2>/dev/null || true
+bb mount -o remount,dev,suid /data 2>/dev/null || true
 
 unmount_safe "${'$'}ROOTFS_DIR/dev/shm"
 unmount_safe "${'$'}ROOTFS_DIR/external_storage"
@@ -748,14 +753,14 @@ unmount_safe "${'$'}ROOTFS_DIR/dev"
 unmount_safe "${'$'}ROOTFS_DIR/proc"
 unmount_safe "${'$'}ROOTFS_DIR/sys"
 
-mount -t proc proc "${'$'}ROOTFS_DIR/proc" 2>/dev/null || true
-mount -t sysfs sys "${'$'}ROOTFS_DIR/sys" 2>/dev/null || true
-mount -o bind /dev "${'$'}ROOTFS_DIR/dev" 2>/dev/null || true
-mount -o bind /dev/pts "${'$'}ROOTFS_DIR/dev/pts" 2>/dev/null || true
-mount -o bind "${'$'}EXT_STORAGE" "${'$'}ROOTFS_DIR/external_storage" 2>/dev/null || true
-mount -t tmpfs -o nosuid,nodev tmpfs "${'$'}ROOTFS_DIR/dev/shm" 2>/dev/null || true
-mount -o bind "${'$'}TMP_DIR" "${'$'}ROOTFS_DIR/tmp" 2>/dev/null || true
-mount -o bind "${'$'}TMP_DIR" "${'$'}ROOTFS_DIR${'$'}FILES_DIR/tmp" 2>/dev/null || true
+bb mount -t proc proc "${'$'}ROOTFS_DIR/proc" 2>/dev/null || true
+bb mount -t sysfs sys "${'$'}ROOTFS_DIR/sys" 2>/dev/null || true
+bb mount -o bind /dev "${'$'}ROOTFS_DIR/dev" 2>/dev/null || true
+bb mount -o bind /dev/pts "${'$'}ROOTFS_DIR/dev/pts" 2>/dev/null || true
+bb mount -o bind "${'$'}EXT_STORAGE" "${'$'}ROOTFS_DIR/external_storage" 2>/dev/null || true
+bb mount -t tmpfs -o nosuid,nodev tmpfs "${'$'}ROOTFS_DIR/dev/shm" 2>/dev/null || true
+bb mount -o bind "${'$'}TMP_DIR" "${'$'}ROOTFS_DIR/tmp" 2>/dev/null || true
+bb mount -o bind "${'$'}TMP_DIR" "${'$'}ROOTFS_DIR${'$'}FILES_DIR/tmp" 2>/dev/null || true
 
 chmod 1777 "${'$'}ROOTFS_DIR/tmp" 2>/dev/null || true
 chmod 1777 "${'$'}TMP_DIR" 2>/dev/null || true
@@ -781,9 +786,9 @@ export LANG=$currentLang
 export XDG_RUNTIME_DIR=${'$'}FILES_DIR/tmp
 export WAYLAND_DISPLAY=wayland-0
 if [ -f "${'$'}ROOTFS_DIR/bin/bash" ]; then
-    exec chroot "${'$'}ROOTFS_DIR" /bin/sh -c 'if command -v runuser >/dev/null 2>&1; then exec runuser -u winland -- /bin/bash --login; elif [ -x /bin/su ]; then exec su - winland; else exec /bin/bash --login; fi'
+    exec -a busybox "${'$'}BB" chroot "${'$'}ROOTFS_DIR" /bin/sh -c 'if command -v runuser >/dev/null 2>&1; then exec runuser -u winland -- /bin/bash --login; elif [ -x /bin/su ]; then exec su - winland; else exec /bin/bash --login; fi'
 elif [ -f "${'$'}ROOTFS_DIR/bin/sh" ]; then
-    exec chroot "${'$'}ROOTFS_DIR" /bin/sh -c 'if command -v runuser >/dev/null 2>&1; then exec runuser -u winland -- /bin/sh -l; elif [ -x /bin/su ]; then exec su - winland; else exec /bin/sh -l; fi'
+    exec -a busybox "${'$'}BB" chroot "${'$'}ROOTFS_DIR" /bin/sh -c 'if command -v runuser >/dev/null 2>&1; then exec runuser -u winland -- /bin/sh -l; elif [ -x /bin/su ]; then exec su - winland; else exec /bin/sh -l; fi'
 else
     echo "[!] Chroot failed: no shell found in ${'$'}ROOTFS_DIR"
     echo "[!] Falling back to Android root shell"
@@ -792,16 +797,21 @@ fi
 """
     }
 
-    private fun buildChrootCommandKali(rootfsDir: String, filesDir: String): String {
+    private fun buildChrootCommandKali(rootfsDir: String, filesDir: String, nativeLibDir: String): String {
         val tmpDir = "$filesDir/tmp"
         return """#!/bin/sh
 ROOTFS_DIR="$rootfsDir"
 TMP_DIR="$tmpDir"
 FILES_DIR="$filesDir"
 EXT_STORAGE=/storage/emulated/0
+NATIVE_LIB_DIR="$nativeLibDir"
+BB="${'$'}NATIVE_LIB_DIR/libbusybox.so"
+[ ! -x "${'$'}BB" ] && BB="${'$'}FILES_DIR/bin/busybox"
+[ ! -x "${'$'}BB" ] && BB="$(command -v busybox || echo busybox)"
+bb() { (exec -a busybox "${'$'}BB" "${'$'}@"); }
 
 unmount_safe() {
-    umount "${'$'}1" 2>/dev/null || umount -l "${'$'}1" 2>/dev/null || true
+    bb umount "${'$'}1" 2>/dev/null || bb umount -l "${'$'}1" 2>/dev/null || true
 }
 
 [ ! -d "${'$'}ROOTFS_DIR" ] && exec /system/bin/sh
@@ -809,7 +819,7 @@ unmount_safe() {
 mkdir -p "${'$'}ROOTFS_DIR/proc" "${'$'}ROOTFS_DIR/sys" "${'$'}ROOTFS_DIR/dev" "${'$'}ROOTFS_DIR/dev/pts" "${'$'}ROOTFS_DIR/tmp" "${'$'}ROOTFS_DIR/dev/shm" "${'$'}ROOTFS_DIR/external_storage" 2>/dev/null
 mkdir -p "${'$'}TMP_DIR" 2>/dev/null
 
-mount -o remount,dev,suid /data 2>/dev/null || true
+bb mount -o remount,dev,suid /data 2>/dev/null || true
 
 unmount_safe "${'$'}ROOTFS_DIR/dev/shm"
 unmount_safe "${'$'}ROOTFS_DIR/external_storage"
@@ -819,14 +829,14 @@ unmount_safe "${'$'}ROOTFS_DIR/dev"
 unmount_safe "${'$'}ROOTFS_DIR/proc"
 unmount_safe "${'$'}ROOTFS_DIR/sys"
 
-mount -t proc proc "${'$'}ROOTFS_DIR/proc" 2>/dev/null || true
-mount -t sysfs sys "${'$'}ROOTFS_DIR/sys" 2>/dev/null || true
-mount -o bind /dev "${'$'}ROOTFS_DIR/dev" 2>/dev/null || true
-mount -o bind /dev/pts "${'$'}ROOTFS_DIR/dev/pts" 2>/dev/null || true
-mount -o bind "${'$'}EXT_STORAGE" "${'$'}ROOTFS_DIR/external_storage" 2>/dev/null || true
-mount -t tmpfs -o nosuid,nodev tmpfs "${'$'}ROOTFS_DIR/dev/shm" 2>/dev/null || true
-mount -o bind "${'$'}TMP_DIR" "${'$'}ROOTFS_DIR/tmp" 2>/dev/null || true
-mount -o bind "${'$'}TMP_DIR" "${'$'}ROOTFS_DIR${'$'}FILES_DIR/tmp" 2>/dev/null || true
+bb mount -t proc proc "${'$'}ROOTFS_DIR/proc" 2>/dev/null || true
+bb mount -t sysfs sys "${'$'}ROOTFS_DIR/sys" 2>/dev/null || true
+bb mount -o bind /dev "${'$'}ROOTFS_DIR/dev" 2>/dev/null || true
+bb mount -o bind /dev/pts "${'$'}ROOTFS_DIR/dev/pts" 2>/dev/null || true
+bb mount -o bind "${'$'}EXT_STORAGE" "${'$'}ROOTFS_DIR/external_storage" 2>/dev/null || true
+bb mount -t tmpfs -o nosuid,nodev tmpfs "${'$'}ROOTFS_DIR/dev/shm" 2>/dev/null || true
+bb mount -o bind "${'$'}TMP_DIR" "${'$'}ROOTFS_DIR/tmp" 2>/dev/null || true
+bb mount -o bind "${'$'}TMP_DIR" "${'$'}ROOTFS_DIR${'$'}FILES_DIR/tmp" 2>/dev/null || true
 
 chmod 1777 "${'$'}ROOTFS_DIR/tmp" 2>/dev/null || true
 chmod 1777 "${'$'}TMP_DIR" 2>/dev/null || true
@@ -852,9 +862,9 @@ export LANG=$currentLang
 export XDG_RUNTIME_DIR=${'$'}FILES_DIR/tmp
 export WAYLAND_DISPLAY=wayland-0
 if [ -f "${'$'}ROOTFS_DIR/bin/bash" ]; then
-    exec chroot "${'$'}ROOTFS_DIR" /bin/sh -c 'if command -v runuser >/dev/null 2>&1; then exec runuser -u winland -- /bin/bash --login; elif [ -x /bin/su ]; then exec su - winland; else exec /bin/bash --login; fi'
+    exec -a busybox "${'$'}BB" chroot "${'$'}ROOTFS_DIR" /bin/sh -c 'if command -v runuser >/dev/null 2>&1; then exec runuser -u winland -- /bin/bash --login; elif [ -x /bin/su ]; then exec su - winland; else exec /bin/bash --login; fi'
 elif [ -f "${'$'}ROOTFS_DIR/bin/sh" ]; then
-    exec chroot "${'$'}ROOTFS_DIR" /bin/sh -c 'if command -v runuser >/dev/null 2>&1; then exec runuser -u winland -- /bin/sh -l; elif [ -x /bin/su ]; then exec su - winland; else exec /bin/sh -l; fi'
+    exec -a busybox "${'$'}BB" chroot "${'$'}ROOTFS_DIR" /bin/sh -c 'if command -v runuser >/dev/null 2>&1; then exec runuser -u winland -- /bin/sh -l; elif [ -x /bin/su ]; then exec su - winland; else exec /bin/sh -l; fi'
 else
     echo "[!] Chroot failed: no shell found in ${'$'}ROOTFS_DIR"
     echo "[!] Falling back to Android root shell"

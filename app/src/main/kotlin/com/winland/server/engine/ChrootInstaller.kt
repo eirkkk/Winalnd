@@ -225,6 +225,7 @@ object ChrootInstaller {
         val scriptFile = File(context.cacheDir, "extract_rootfs.sh")
         val script = ChrootScriptBuilder.buildExtractScript(
             filesDir = filesDir,
+            nativeLibDir = context.applicationInfo.nativeLibraryDir,
             downloadsDir = downloadsDir,
             rootfsDir = rootfsDir,
             stagedRootfsDir = stagedRootfsDir,
@@ -494,9 +495,14 @@ object ChrootInstaller {
                 #!/system/bin/sh
                 set -e
                 
-                # Internal Busybox for reliable chroot
-                BB="$filesDir/bin/busybox"
+                # Internal Busybox for reliable chroot: packaged as
+                # libbusybox.so in nativeLibraryDir (exec-allowed);
+                # legacy filesDir copy and PATH as fallbacks. bb()
+                # forces argv0=busybox (multicall dispatches on it).
+                BB="${context.applicationInfo.nativeLibraryDir}/libbusybox.so"
+                [ -x "${'$'}BB" ] || BB="$filesDir/bin/busybox"
                 [ -x "${'$'}BB" ] || BB="busybox"
+                bb() { (exec -a busybox "${'$'}BB" "${'$'}@"); }
                 
                 # 1. DNS and APT fixes (Done from Android side to be sure)
                 mkdir -p $rootfsDir/etc/apt/apt.conf.d
@@ -505,7 +511,7 @@ object ChrootInstaller {
                 echo 'nameserver 8.8.8.8' >> $rootfsDir/etc/resolv.conf
                 
                 # 2. Linux-level user management (Requires CHROOT)
-                "${'$'}BB" chroot $rootfsDir /bin/bash -c '
+                bb chroot $rootfsDir /bin/bash -c '
                     export HOME=/root
                     export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
                     /usr/bin/grep -q "^aid_inet:" /etc/group || /usr/sbin/groupadd -g 3003 aid_inet || true
@@ -514,7 +520,7 @@ object ChrootInstaller {
                 
                 # 3. Execution of distro-specific setup script
                 chmod +x $rootfsDir/tmp/setup_$distroId.sh
-                "${'$'}BB" chroot $rootfsDir /bin/bash /tmp/setup_$distroId.sh
+                bb chroot $rootfsDir /bin/bash /tmp/setup_$distroId.sh
                 
                 touch $profileInstalledDir/${getMarkerInstalled(distroId)}
             """.trimIndent()
@@ -754,6 +760,7 @@ object ChrootInstaller {
         } else {
             ChrootScriptBuilder.buildRunScript(
                 filesDir = filesDir,
+                nativeLibDir = context.applicationInfo.nativeLibraryDir,
                 rootfsDir = rootfsDir,
                 tmpDir = tmpDir,
                 externalStoragePath = externalStoragePath,
@@ -808,7 +815,7 @@ object ChrootInstaller {
         val stopScript = if (proot) {
             ProotScriptBuilder.buildProotStopScript(filesDir, rootfsDir)
         } else {
-            ChrootScriptBuilder.buildStopScript(filesDir, rootfsDir)
+            ChrootScriptBuilder.buildStopScript(filesDir, context.applicationInfo.nativeLibraryDir, rootfsDir)
         }
 
         _logFlow.tryEmit(if (proot) "INFO: stopping proot session..." else "INFO: stopping rootful chroot session...")
@@ -949,6 +956,14 @@ object ChrootInstaller {
     }
 
     private fun deployInternalBusybox(context: Context, filesDir: String) {
+        // Preferred: libbusybox.so packaged in jniLibs and extracted
+        // by the installer into nativeLibraryDir (exec-allowed).
+        // The filesDir copy below is only the legacy fallback.
+        val native = File(context.applicationInfo.nativeLibraryDir, "libbusybox.so")
+        if (native.isFile && native.canExecute()) {
+            Log.i(TAG, "Busybox resolved from nativeLibraryDir: ${native.absolutePath}")
+            return
+        }
         val binDir = File(filesDir, "bin")
         if (!binDir.exists()) binDir.mkdirs()
         val busyboxTarget = File(binDir, "busybox")

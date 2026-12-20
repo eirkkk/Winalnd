@@ -173,6 +173,19 @@ else
     echo -e "${GREEN}✓ proot built and deployed successfully!${NC}"
 fi
 # =====================================================================
+# Busybox as jniLib for the root/chroot path: the static busybox binary
+# ships disguised as libbusybox.so (like libproot.so above) so the
+# installer extracts it into exec-allowed nativeLibraryDir on API 29+
+# instead of a filesDir/bin copy (W^X). The assets/bin copy remains
+# as the legacy fallback deployed by deployInternalBusybox.
+# =====================================================================
+BUSYBOX_SRC="$PROJECT_ROOT/app/src/main/assets/bin/busybox"
+BUSYBOX_LIB="$PROJECT_ROOT/app/src/main/jniLibs/arm64-v8a/libbusybox.so"
+if [ -f "$BUSYBOX_SRC" ]; then
+    cp "$BUSYBOX_SRC" "$BUSYBOX_LIB"
+    echo -e "${GREEN}✓ busybox staged as libbusybox.so${NC}"
+fi
+# =====================================================================
 # 🧠 Smart check for Xwayland stack (libxwayland.so + runner + xkbcomp).
 # Built by xwayland/build-xwayland.sh (NDK API 26, arm64).
 # Executables ship disguised as lib*.so in jniLibs (exec-allowed

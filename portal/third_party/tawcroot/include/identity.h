@@ -24,6 +24,14 @@ typedef struct {
 	uint32_t rgid, egid, sgid, fsgid;
 	uint32_t ngroups;
 	uint32_t groups[TAWC_IDENTITY_NGROUPS];
+	/* Guest-intended PR_SET_NO_NEW_PRIVS state. Tawcroot itself must
+	 * set the real kernel flag (unprivileged seccomp prerequisite),
+	 * so the real flag is always 1; this shadow records what the
+	 * guest itself requested and is what PR_GET_NO_NEW_PRIVS reports.
+	 * Without it, setuid helpers (sudo) refuse to run at all. Rides
+	 * the exec_state identity snapshot across guest execve, matching
+	 * the kernel's preserve-across-exec semantics. */
+	uint32_t no_new_privs;
 } tawc_identity;
 
 /* Register the identity handler set in the dispatch table and reset
@@ -59,3 +67,7 @@ void tawcroot_identity_effective_ids(uint32_t *uid, uint32_t *gid);
 int tawcroot_identity_fake_caps(void);
 void tawcroot_identity_set_keepcaps(int keep);
 int tawcroot_identity_keepcaps(void);
+
+/* Guest-visible no_new_privs shadow (see tawc_identity.no_new_privs). */
+void tawcroot_identity_set_no_new_privs(int on);
+int tawcroot_identity_no_new_privs(void);

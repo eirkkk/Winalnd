@@ -322,6 +322,24 @@ int tawcroot_identity_fake_caps(void)
 void tawcroot_identity_set_keepcaps(int keep) { g_keepcaps = keep != 0; }
 int tawcroot_identity_keepcaps(void) { return g_keepcaps; }
 
+/* Guest-intended no_new_privs shadow. The setter copies the live
+ * identity under the writer claim (readers spin on the odd seq, and
+ * the handler context is the only writer, so the direct copy cannot
+ * tear). Reset/load travel with the identity snapshot, so the value
+ * survives guest execve exactly like the kernel flag would. */
+void tawcroot_identity_set_no_new_privs(int on)
+{
+	uint32_t s = ident_writer_acquire();
+	tawc_identity id = g_ident;
+	id.no_new_privs = on != 0;
+	ident_writer_release(s, &id);
+}
+
+int tawcroot_identity_no_new_privs(void)
+{
+	return (int)ident_read_id(&g_ident.no_new_privs);
+}
+
 static long uid_change(long rv, int was_root)
 {
 	if (rv == 0 && was_root && !any_root_uid())

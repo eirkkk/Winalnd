@@ -86,6 +86,23 @@ static long handle_prctl(const tawcroot_syscall_args *args, ucontext_t *uc)
 {
 	(void)uc;
 	int op = (int)args->a;
+	/* Tawcroot sets the real PR_SET_NO_NEW_PRIVS on itself (the
+	 * unprivileged-seccomp prerequisite, filter.c) and the guest
+	 * inherits it across execve, so the kernel flag always reads 1.
+	 * Report the guest's own intent instead (shadow in identity,
+	 * carried across execve with the identity snapshot): otherwise
+	 * setuid helpers such as sudo refuse to run at all ("The \"no new
+	 * privileges\" flag is set..."), which breaks every sudo apt/dpkg
+	 * flow in desktop sessions. Mirrors patched PRoot's
+	 * tracee->no_new_privs handling. Setting never touches the real
+	 * flag: it is already 1, and clearing it in the shadow must not
+	 * (and cannot) clear the real one seccomp depends on. */
+	if (op == PR_GET_NO_NEW_PRIVS)
+		return tawcroot_identity_no_new_privs();
+	if (op == PR_SET_NO_NEW_PRIVS) {
+		tawcroot_identity_set_no_new_privs(args->b != 0);
+		return 0;
+	}
 	if (op == PR_SET_SECCOMP)
 		return args->b == SECCOMP_MODE_FILTER && args->c ? accept_guest_filter(args->c) : TAWC_EINVAL;
 	if (op == PR_GET_KEEPCAPS)

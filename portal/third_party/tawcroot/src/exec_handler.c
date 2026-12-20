@@ -8,6 +8,7 @@
 
 #include "errno_neg.h"
 #include "exec_handler.h"
+#include "fakeown.h"
 #include "exec_state.h"
 #include "identity.h"
 #include "io.h"
@@ -172,8 +173,38 @@ static long prepare(const char *path, int argc,
 		if (ck == 0) {
 			unsigned char magic[4];
 			if (TAWC_RAW(TAWC_SYS_pread64, probe, (long)magic, 4, 0, 0, 0) == 4 &&
-			    magic[0] == 0x7f && magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F')
-				setid_mode = mode & 06000;
+			    magic[0] == 0x7f && magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F') {
+				/* The probe fstat reads the HOST mode, which
+				 * lost the setuid bit when the rootfs was
+				 * extracted on Android (no setuid-capable
+				 * host owners): the guest's 4755 lives only
+				 * in the fakeown record. Decorate through
+				 * the same lookup stat uses, or setuid
+				 * elevation (sudo) never triggers and the
+				 * guest sees euid != 0 on a 4755 binary.
+				 * executable_path scratch is reused here;
+				 * the guest-name fill below overwrites it. */
+				unsigned vmode = mode;
+				char *sfx = scratch->executable_path;
+				tawcroot_path_result tr = tawcroot_path_translate(
+					path, sfx, sizeof scratch->executable_path,
+					TAWCROOT_PATH_FOLLOW, TAWCROOT_PATH_INTENT_READ);
+				if (!tr.err) {
+					struct fakeown_path_ctx fctx;
+					unsigned int duid, dgid, mout;
+					fctx.dirfd = tr.base_fd;
+					fctx.rel = sfx;
+					fctx.sys_owner = (tr.sys_owner == 1);
+					fctx.fd_check = -1;
+					fctx.fd_host = NULL;
+					fctx.fd_host_len = 0;
+					tawcroot_fakeown_decorate(&fctx, 0, 0,
+						mode & 07777, &duid, &dgid, &mout);
+					if (mout != FAKEOWN_MODE_KEEP)
+						vmode = mout;
+				}
+				setid_mode = vmode & 06000;
+			}
 		}
 		if (ck < 0) { tawc_close((int)probe); return ck; }
 		/* Pin the executable across our internal exec, even when the

@@ -298,12 +298,20 @@ pub fn poll_anland_convergence(backend: &mut WaylandBackend, winit_size: Option<
             .unwrap_or((0, 0))
     });
     let (nw, nh) = session.native_window_size();
+    // Both observations are compared on the buffer-height grid: the host
+    // pads Android buffer height for guest Mesa's linear layout alignment
+    // (`align_buffer_height`), so a logical view height of e.g. 2277 and the
+    // padded native buffer height 2280 are the same converged surface.
+    let align = |v: i32| {
+        if v > 0 {
+            crate::android::anland::consumer::align_buffer_height(v as u32) as i32
+        } else {
+            0
+        }
+    };
+    let (w, h, nw, nh) = (w.max(0) as u32, align(h) as u32, nw.max(0) as u32, align(nh) as u32);
     let ConvergenceAction::Rebind { gen, size } = backend.surface_convergence.note_sizes(
-        w.max(0) as u32,
-        h.max(0) as u32,
-        nw.max(0) as u32,
-        nh.max(0) as u32,
-        epoch,
+        w, h, nw, nh, epoch,
     ) else {
         return;
     };

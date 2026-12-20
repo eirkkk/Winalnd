@@ -508,6 +508,17 @@ fn release_window(inner: &Arc<Inner>) {
 /// `prerotate=1` opts into the panel-oriented optimisation: the buffers keep
 /// the panel's orientation and carry the inverse rotation (see
 /// [`pre_rotation`]); KWin renders rotated into them.
+/// Guest Mesa's freedreno linear layout aligns the image height up to 4 rows
+/// (`fdl6_layout_image`: the last level's `nblocksy` is aligned to 4 for the
+/// 16x4 gmem-blit over-fetch). Importing a dmabuf whose allocation is only
+/// `pitch * height` (page-rounded) bytes makes `fd6_layout_resource_for_handle`
+/// reject the layout size as larger than the BO, surfacing as
+/// `EGL_BAD_ALLOC` in `eglCreateImageKHR`. Pad the Android buffer height to
+/// that granularity so the imported dmabuf is sized for the guest layout.
+pub fn align_buffer_height(height: u32) -> u32 {
+    height.saturating_add(3) & !3
+}
+
 fn set_window_geometry(
     window: *mut c_void,
     anw: &AnwApi,
@@ -549,6 +560,7 @@ fn set_window_geometry(
         transform = BUFFER_TRANSFORM_NONE;
     }
     let (bw, bh) = pre_rotated_size(w, h, transform);
+    let bh = align_buffer_height(bh);
     let r = unsafe {
         anw::set_buffers_geometry(window, anw, bw as i32, bh as i32, anw::FORMAT_RGBA_8888)
     };
@@ -612,6 +624,9 @@ fn configure_window(
         if w == 0 || h == 0 {
             return Err("Android surface has zero geometry".into());
         }
+        // Buffer height is padded for guest Mesa's linear layout alignment;
+        // every published screen/buffer size agrees on the padded height.
+        let h = align_buffer_height(h);
         log::info!(
             "anland.renderer=anland-gpu window={w}x{h} requested={}x{}",
             cfg.width,
@@ -1528,6 +1543,8 @@ impl AnlandSession {
         if !inner.window_live.load(Ordering::Acquire) {
             return Err("Android surface is suspended".into());
         }
+        // Keep rebinds on the same padded height grid as configure_window.
+        let h = align_buffer_height(h);
         let (old_w, old_h) = *inner.screen.lock().unwrap();
         let cur_sgen = *inner.surface_gen.lock().unwrap();
         if gen < cur_sgen {
@@ -1788,6 +1805,7 @@ fn collect_buffers(
         height,
         inner.buffer_transform.load(Ordering::Acquire),
     );
+    let height = align_buffer_height(height);
     let (found, ubwc_active) =
         match collect_window_slots(inner, window, total, width, height, requested_ubwc)? {
             (slots, true) => (slots, true),

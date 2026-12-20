@@ -1,6 +1,6 @@
 [package]
 name = "winland-desktop"
-version = "2.9.6"
+version = "2.9.7"
 edition = "2021"
 build = "build.rs"
 default-run = "build_apk"

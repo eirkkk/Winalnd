@@ -180,6 +180,86 @@ static long collect_array(struct collect_reader *rd, char *const *guest_arr,
 	}
 }
 
+/* Winland exec policy: Chromium/Electron family binaries cannot
+ * create user namespaces on this kernel (unshare --user fails) and
+ * abort with the sandbox SIGTRAP unless --no-sandbox is present.
+ * Launch wrappers are bypassable (direct binary launches, Electron
+ * apps spawning helpers), so inject the flag once at exec time for
+ * known Chromium/Electron program names, idempotently. Detection is
+ * name-based on the exec path and argv[0] basenames. */
+static int winland_base_eq_ci(const char *base, size_t len, const char *name)
+{
+	size_t nlen = 0;
+	while (name[nlen]) nlen++;
+	if (len != nlen) return 0;
+	for (size_t i = 0; i < len; i++) {
+		char a = base[i];
+		char b = name[i];
+		if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+		if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+		if (a != b) return 0;
+	}
+	return 1;
+}
+
+static int winland_base_has_prefix_ci(const char *base, size_t len, const char *prefix)
+{
+	size_t plen = 0;
+	while (prefix[plen]) plen++;
+	if (len < plen) return 0;
+	for (size_t i = 0; i < plen; i++) {
+		char a = base[i];
+		char b = prefix[i];
+		if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+		if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+		if (a != b) return 0;
+	}
+	return 1;
+}
+
+static int winland_name_is_chromium_family(const char *s)
+{
+	if (!s || !*s) return 0;
+	const char *base = s;
+	const char *slash = s;
+	while (*slash) {
+		if (*slash == '/') base = slash + 1;
+		slash++;
+	}
+	size_t len = 0;
+	while (base[len]) len++;
+	/* Strip a trailing .exe-like suffix defensively (not expected
+	 * on Linux, but harmless). */
+	if (len > 4 && base[len - 4] == '.' &&
+	    (base[len - 1] == 'e' || base[len - 1] == 'E'))
+		len -= 4;
+	if (winland_base_has_prefix_ci(base, len, "chromium") ||
+	    winland_base_has_prefix_ci(base, len, "chrome") ||
+	    winland_base_eq_ci(base, len, "electron") ||
+	    winland_base_eq_ci(base, len, "code") ||
+	    winland_base_eq_ci(base, len, "codium") ||
+	    winland_base_eq_ci(base, len, "claude") ||
+	    winland_base_eq_ci(base, len, "chatgpt"))
+		return 1;
+	return 0;
+}
+
+static int winland_argv_has_flag(const char **argv_ptrs, long argc,
+				 const char *flag)
+{
+	for (long i = 0; i < argc; i++) {
+		const char *a = argv_ptrs[i];
+		size_t k = 0;
+		int eq = a != NULL;
+		while (eq && a[k] && flag[k]) {
+			if (a[k] != flag[k]) eq = 0;
+			k++;
+		}
+		if (eq && a[k] == 0 && flag[k] == 0) return 1;
+	}
+	return 0;
+}
+
 /* Private mappings keep the signal stack small without a global lock
  * that a concurrent fork could inherit permanently locked. They also
  * isolate staging for CLONE_VM / posix_spawn children. */
@@ -240,6 +320,24 @@ static long do_exec_path(struct exec_scratch *scratch, const char *path,
 	                          argv_ptrs, (int)max_entries, max_string,
 	                          &argv_bytes);
 	if (argc < 0) { rc = argc; goto done; }
+	/* Winland exec policy (see winland_name_is_chromium_family):
+	 * append --no-sandbox once for Chromium/Electron programs. Must
+	 * happen before envp_ptrs is derived from argc below, and the
+	 * appended string lives in the same staging budget. */
+	if ((winland_name_is_chromium_family(path) ||
+	     (argc > 0 && winland_name_is_chromium_family(argv_ptrs[0]))) &&
+	    (size_t)argc < max_entries &&
+	    !winland_argv_has_flag(argv_ptrs, argc, "--no-sandbox") &&
+	    argv_bytes + sizeof("--no-sandbox") <= budget) {
+		char *dst = strings + argv_bytes;
+		const char *flag = "--no-sandbox";
+		size_t fl = 0;
+		while (flag[fl]) { dst[fl] = flag[fl]; fl++; }
+		dst[fl] = 0;
+		argv_ptrs[argc] = dst;
+		argc++;
+		argv_bytes += fl + 1;
+	}
 	envp_ptrs = argv_ptrs + argc + 1;
 	long envc = collect_array(rd, guest_envp, strings + argv_bytes,
 	                          budget - argv_bytes, envp_ptrs,

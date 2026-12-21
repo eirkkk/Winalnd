@@ -555,7 +555,7 @@ chmod 0755 /usr/local/bin/chromium
 mkdir -p /etc/chromium.d
 cat > /etc/chromium.d/90-winland-wayland-ime <<'EOF_CHROMIUM_IME'
 # Winland: report text fields to the input method (Android keyboard) on Wayland.
-export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --enable-wayland-ime --wayland-text-input-version=3 --disable-gpu --disable-gpu-compositing --disable-dev-shm-usage"
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --enable-wayland-ime --wayland-text-input-version=3 --disable-dev-shm-usage"
 EOF_CHROMIUM_IME
 chmod 0644 /etc/chromium.d/90-winland-wayland-ime
 

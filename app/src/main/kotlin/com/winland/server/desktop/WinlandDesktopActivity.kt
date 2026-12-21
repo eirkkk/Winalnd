@@ -87,6 +87,19 @@ open class WinlandDesktopActivity : GameActivity() {
         // Populate the fake UPower sysfs before GameActivity starts the guest,
         // so upowerd sees a battery on its first scan.
         WinlandBatteryBridge.start(this)
+        // Same reason for the sensor/GPS bridges: their host trees must
+        // exist before the engine bind-mounts them into the guest session.
+        WinlandSensorBridge.start(this)
+        WinlandGpsBridge.start(this)
+        if (!WinlandGpsBridge.hasPermission(this)) {
+            requestPermissions(
+                arrayOf(
+                    android.Manifest.permission.ACCESS_FINE_LOCATION,
+                    android.Manifest.permission.ACCESS_COARSE_LOCATION,
+                ),
+                GPS_PERMISSION_REQUEST,
+            )
+        }
         // GameActivity's native side serves one Activity per process. A
         // second Run after leaving the desktop would otherwise abort the
         // engine; restart the process to get a clean native host.
@@ -149,6 +162,11 @@ open class WinlandDesktopActivity : GameActivity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         WinlandCapturePermissions.onResult(this, requestCode, grantResults)
+        if (requestCode == GPS_PERMISSION_REQUEST &&
+            grantResults.any { it == android.content.pm.PackageManager.PERMISSION_GRANTED }
+        ) {
+            WinlandGpsBridge.start(this)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -682,6 +700,8 @@ open class WinlandDesktopActivity : GameActivity() {
 
     override fun onDestroy() {
         WinlandBatteryBridge.stop(this)
+        WinlandSensorBridge.stop(this)
+        WinlandGpsBridge.stop(this)
         // Portal reference: GameActivity's native onDestroy blocks until
         // android_main returns (it never does), so end the process instead
         // and let the next Run start a clean native host.
@@ -876,6 +896,7 @@ open class WinlandDesktopActivity : GameActivity() {
     }
 
     companion object {
+        private const val GPS_PERMISSION_REQUEST = 4716
         @Volatile var hosted: Boolean = false
         /** Remembered across dashboard round-trips without killing the session. */
         @Volatile var keyboardWasVisible: Boolean = false

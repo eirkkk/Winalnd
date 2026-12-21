@@ -41,6 +41,21 @@ macro_rules! note {
     };
 }
 
+/// Winland camera census sink: frame/plane diagnostics go to a file
+/// under the app tmp dir (guest sees it as /tmp/winland-camera-census.log
+/// via the tmp bind) because the host logger filters info-level
+/// lines in release builds and its stderr drain is line-buffered
+/// (BufReader::lines never returns partial lines while running).
+fn winland_census_append(text: &str) {
+    use std::io::Write;
+    let path = std::env::var("WINLAND_CAMERA_CENSUS").ok().filter(|p| !p.is_empty())
+        .unwrap_or_else(|| "/data/data/com.winland.server/files/tmp/winland-camera-census.log".to_string());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = f.write_all(text.as_bytes());
+        let _ = f.flush();
+    }
+}
+
 // ----------------------------------------------------------------------------
 // Control state from the supervisor
 // ----------------------------------------------------------------------------
@@ -167,7 +182,11 @@ enum PixelFormat {
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 impl PixelFormat {
-    const ALL: [PixelFormat; 3] = [PixelFormat::Yuy2, PixelFormat::Nv12, PixelFormat::I420];
+    // NV12 first: Chromium negotiates the first listed format and
+    // rendered noise/black with YUY2 here, while Firefox picked
+    // NV12/I420 and worked. Prefer the planar formats; YUY2 stays
+    // as a last resort for clients that insist on packed input.
+    const ALL: [PixelFormat; 3] = [PixelFormat::Nv12, PixelFormat::I420, PixelFormat::Yuy2];
 
     fn frame_size(self, width: usize, height: usize) -> usize {
         match self {
@@ -1251,7 +1270,20 @@ mod android {
                 (api.image_pixel_stride)(image, index, &mut pixel);
                 Some((std::slice::from_raw_parts(data, len.max(0) as usize), row.max(0) as usize, pixel.max(1) as usize))
             };
-            let (Some(y), Some(u), Some(v)) = (plane(0), plane(1), plane(2)) else { return };
+            let planes = (plane(0), plane(1), plane(2));
+            if planes.0.is_none() || planes.1.is_none() || planes.2.is_none() {
+                static PLANE_MISS: AtomicU64 = AtomicU64::new(0);
+                let n = PLANE_MISS.fetch_add(1, Ordering::Relaxed);
+                if n < 5 || n % 300 == 0 {
+                    let msg = format!("{}: plane missing y={} u={} v={} (#{n})\n",
+                        self.node_name,
+                        planes.0.is_some(), planes.1.is_some(), planes.2.is_some());
+                    note!("{}", msg.trim_end());
+                    winland_census_append(&msg);
+                }
+                return;
+            }
+            let (y, u, v) = (planes.0.unwrap(), planes.1.unwrap(), planes.2.unwrap());
             let src = Yuv420 {
                 width: width.max(0) as usize,
                 height: height.max(0) as usize,
@@ -1273,6 +1305,22 @@ mod android {
             let Frame { data, map, fresh, .. } = &mut *frame;
             convert(&src, map.as_ref().unwrap(), format.format, format.width, format.height, data);
             *fresh = true;
+            /* Rate-limited frame census: distinguishes "no images"
+             * (black fallback) from "images arrive but are black"
+             * (conversion/plane mixup) without per-frame log spam. */
+            static FRAME_CENSUS: AtomicU64 = AtomicU64::new(0);
+            let seen = FRAME_CENSUS.fetch_add(1, Ordering::Relaxed);
+            if seen < 5 || seen % 300 == 0 {
+                let luma = format.width as usize * format.height as usize;
+                let nonzero = data.iter().take(luma.min(data.len())).filter(|&&b| b != 16).count();
+                let msg = format!("{}: frame #{} src={}x{} y_row={} y_px={} uv_row={} uv_px={} rot={} out={:?} {}x{} buflen={} nonzero_luma={}/{}\n",
+                    self.node_name, seen, src.width, src.height,
+                    src.y_row, src.y_pixel, src.uv_row, src.uv_pixel,
+                    rotation, format.format, format.width, format.height, data.len(),
+                    nonzero, luma.min(data.len()));
+                note!("{}", msg.trim_end());
+                winland_census_append(&msg);
+            }
         }
 
         /// Size the frame buffer for a (re)negotiated format, starting black.
@@ -1642,6 +1690,13 @@ mod android {
                 let data = &mut *(*buffer).datas;
                 let mut frame = camera.frame.lock().unwrap_or_else(|e| e.into_inner());
                 if let (Some(format), false) = (frame.format, data.data.is_null()) {
+                    static DEQUEUE_CENSUS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                    let dn = DEQUEUE_CENSUS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if dn < 5 || dn % 300 == 0 {
+                        winland_census_append(&format!("{}: dequeue #{} maxsize={} buflen={} out={:?} {}x{} fresh={}\n",
+                            camera.node_name, dn, data.maxsize, frame.data.len(),
+                            format.format, format.width, format.height, frame.fresh));
+                    }
                     let size = frame.data.len().min(data.maxsize as usize);
                     std::ptr::copy_nonoverlapping(frame.data.as_ptr(), data.data as *mut u8, size);
                     frame.fresh = false;

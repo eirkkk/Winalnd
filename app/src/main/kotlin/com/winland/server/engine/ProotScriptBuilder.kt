@@ -994,14 +994,22 @@ WINLAND_BASHRC_EOF
                 # and an earlier version expanded the profile variable there
                 # (where it is unset), producing an empty --user-data-dir --
                 # Chromium then failed on its own empty profile path.
+                # Preserve the distro launcher as .dist BEFORE touching
+                # /usr/bin/chromium. A stale wrapper from an older build
+                # must be replaced, but the .dist copy must exist first:
+                # deleting the wrapper without .dist leaves no launcher
+                # to wrap (observed on-device: chromium.dist missing,
+                # wrapper never rewritten, GPU path dead).
                 if [ -x /usr/bin/chromium ] && ! grep -q WINLAND_CHROMIUM_WRAPPER /usr/bin/chromium 2>/dev/null; then
                     cp -af /usr/bin/chromium /usr/bin/chromium.dist 2>/dev/null || true
                 fi
                 # A wrapper written by an older build (Wayland-first, software
                 # X11 only) must be replaced too, otherwise the GPU path never
-                # takes effect.
+                # takes effect. Only delete it when .dist already exists;
+                # otherwise keep the wrapper rather than breaking launch.
                 if grep -q 'WINLAND_CHROMIUM_WRAPPER' /usr/bin/chromium 2>/dev/null \
-                    && ! grep -q 'WINLAND_CHROMIUM_GPU_X11' /usr/bin/chromium 2>/dev/null; then
+                    && ! grep -q 'WINLAND_CHROMIUM_GPU_X11' /usr/bin/chromium 2>/dev/null \
+                    && [ -x /usr/bin/chromium.dist ]; then
                     rm -f /usr/bin/chromium 2>/dev/null || true
                 fi
                 if [ -x /usr/bin/chromium.dist ]; then

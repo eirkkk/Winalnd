@@ -3285,6 +3285,19 @@ fn sync_desktop_file_manager_config(fs_root: &Path) {
     write_executable(&fs_root.join("usr/local/bin/dolphin"), DOLPHIN_WRAPPER);
 }
 
+/// Ensure the guest-side mount targets for the sensor/GPS bridges exist
+/// (PRoot bind targets must pre-exist inside the rootfs) and that the host
+/// trees exist even before the Activity starts WinlandSensorBridge /
+/// WinlandGpsBridge, mirroring ensure_fake_power_supply's fallback role.
+fn ensure_bridge_mount_targets(fs_root: &Path) {
+    let _ = fs::create_dir_all(fs_root.join("sys/bus/iio/devices"));
+    let _ = fs::create_dir_all(fs_root.join("run/winland-gps"));
+    if let Some(parent) = fs_root.parent() {
+        let _ = fs::create_dir_all(parent.join("winland-iio"));
+        let _ = fs::create_dir_all(parent.join("winland-gps"));
+    }
+}
+
 /// Create the stable BAT0/AC tree UPower reads from the guest. The Activity's
 /// battery receiver overwrites these files with live Android values; this
 /// fallback keeps the PRoot bind valid even when the engine starts first.
@@ -3431,6 +3444,7 @@ pub fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) {
         log::info!("session integration: first-run sync already complete; skipping copies");
     }
     ensure_fake_power_supply(fs_root);
+    ensure_bridge_mount_targets(fs_root);
     sync_guest_network_config(fs_root);
     sync_android_timezone(fs_root);
     if first_run && validate_required_session_files(fs_root).is_ok() {
@@ -3457,7 +3471,97 @@ pub fn try_sync_session_runtime_files(fs_root: &Path, ui_scale: i32) -> anyhow::
 /// The only privileged boundary for the graphical login.  The helper owns
 /// account validation, one-time non-destructive root-profile import, and
 /// private runtime/session directories; Plasma itself is never run as root.
+/// Winland Chromium launcher: GPU-first (Xwayland + Mesa/KGSL) with
+/// software fallback, singleton-lock cleanup, and IME flags. Written
+/// on every login preparation so the distro launcher is preserved as
+/// `chromium.stock` BEFORE the wrapper replaces it.
+fn ensure_winland_chromium_wrapper(fs_root: &Path) {
+    let bin = fs_root.join("usr/bin/chromium");
+    let stock = fs_root.join("usr/bin/chromium.stock");
+    if !bin.is_file() {
+        return;
+    }
+    let current = fs::read_to_string(&bin).unwrap_or_default();
+    if !current.contains("WINLAND_CHROMIUM_LAUNCHER") {
+        if fs::copy(&bin, &stock).is_err() {
+            log::warn!("chromium wrapper: could not preserve distro launcher");
+            return;
+        }
+    } else if !stock.is_file() {
+        // A wrapper without its preserved launcher cannot be safely
+        // replaced; keep it rather than breaking browser launch.
+        log::warn!("chromium wrapper: preserved launcher missing; keeping existing wrapper");
+        return;
+    }
+    if !stock.is_file() {
+        return;
+    }
+    const WRAPPER: &str = r#"#!/bin/sh
+# WINLAND_CHROMIUM_LAUNCHER (managed by Winland; distro launcher kept in chromium.stock)
+profile="${HOME:-/home/winland}/.config/chromium"
+stale=0
+if ls -a "$profile" 2>/dev/null | grep -qx SingletonLock; then
+    target=$(readlink "$profile/SingletonLock" 2>/dev/null) || target=
+    pid=${target##*-}
+    case "$pid" in
+        ""|*[!0-9]*) stale=1 ;;
+        *) kill -0 "$pid" 2>/dev/null || stale=1 ;;
+    esac
+fi
+if [ "$stale" -eq 1 ]; then
+    rm -f "$profile/SingletonLock" "$profile/SingletonCookie" "$profile/SingletonSocket" 2>/dev/null
+    if ls -a "$profile" 2>/dev/null | grep -qx SingletonLock; then
+        profile="${HOME:-/home/winland}/.config/chromium-winland"
+    fi
+fi
+rm -rf "$profile/SingletonSocket"* 2>/dev/null
+mkdir -p "$profile" 2>/dev/null || true
+COMMON="--no-sandbox --disable-dev-shm-usage --password-store=basic --enable-wayland-ime --wayland-text-input-version=3 --user-data-dir=$profile"
+if [ "${WINLAND_CHROMIUM_SOFTWARE:-0}" = "1" ] \
+    || [ "$(cat /var/lib/winland/chromium-glmode 2>/dev/null || echo hw)" = "sw" ]; then
+    export DISPLAY="${DISPLAY:-:0}"
+    exec /usr/bin/chromium.stock $COMMON --ozone-platform=x11 --disable-gpu \
+        --disable-gpu-compositing --enable-unsafe-swiftshader "$@"
+fi
+export DISPLAY="${DISPLAY:-:0}"
+/usr/bin/chromium.stock $COMMON --ozone-platform=x11 --disable-gpu-sandbox \
+    --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy \
+    --enable-unsafe-swiftshader "$@" &
+pid=$!
+sleep 4
+if kill -0 "$pid" 2>/dev/null; then
+    wait "$pid"
+    exit $?
+fi
+rm -f "$profile/SingletonLock" "$profile/SingletonCookie" "$profile/SingletonSocket" 2>/dev/null
+exec /usr/bin/chromium.stock $COMMON --ozone-platform=x11 --disable-gpu \
+    --disable-gpu-compositing --enable-unsafe-swiftshader "$@"
+"#;
+    if current != WRAPPER {
+        if let Err(error) = fs::write(&bin, WRAPPER) {
+            log::warn!("chromium wrapper: write failed: {error:#}");
+            return;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&bin, fs::Permissions::from_mode(0o755));
+        }
+        log::info!("chromium wrapper: installed Winland launcher");
+    }
+    // The distro launcher fragment must never force software GPU:
+    // keep only the IME flags here; the wrapper above decides GPU.
+    let frag = fs_root.join("etc/chromium.d/90-winland-wayland-ime");
+    let want = "export CHROMIUM_FLAGS=\"$CHROMIUM_FLAGS --enable-wayland-ime --wayland-text-input-version=3 --disable-dev-shm-usage\"\n";
+    let have = fs::read_to_string(&frag).unwrap_or_default();
+    if have.lines().any(|l| l.contains("--disable-gpu")) || !have.contains("--enable-wayland-ime") {
+        let _ = fs::create_dir_all(fs_root.join("etc/chromium.d"));
+        let _ = fs::write(&frag, want);
+    }
+}
+
 pub fn prepare_desktop_login(migrate_legacy: bool) -> anyhow::Result<()> {
+    ensure_winland_chromium_wrapper(&production_fs_root());
     ensure_apt_lock_wait(production_fs_root());
     ensure_desktop_services(production_fs_root())?;
     sync_firefox_esr_diversion(production_fs_root());

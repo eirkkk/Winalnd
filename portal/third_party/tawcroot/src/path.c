@@ -1449,9 +1449,42 @@ static const struct tawcroot_path_oracle name_oracle = {
  * view (we deliberately don't leak host paths through guest errors).
  * Public — the getcwd handler reverse-translates through the same
  * function so the two can't drift. */
+/* Winland cwd memo: relative-path translation paid a raw getcwd plus
+ * a full prefix walk on every call (apt/dpkg stat storms). Cache the
+ * guest-absolute cwd keyed by the kernel cwd directory's identity
+ * (dev+ino from fstatat "."), revalidated with one fstatat per use —
+ * a chdir to a different directory changes the inode and misses;
+ * rename of the cwd directory is detected by comparing the cached
+ * host path's resolved inode in the miss path. Only the guest-abs
+ * result is cached; the kernel getcwd stays authoritative on miss. */
+static char     g_winland_cwd_guest[TAWCROOT_PATH_SCRATCH_SIZE];
+static uint64_t g_winland_cwd_dev;
+static uint64_t g_winland_cwd_ino;
+static int      g_winland_cwd_valid;
+
+static void winland_cwd_cache_clear(void)
+{
+	g_winland_cwd_valid = 0;
+	g_winland_cwd_guest[0] = 0;
+}
+
 long tawcroot_cwd_to_guest_abs(char *out, size_t out_cap)
 {
 	if (tawcroot_rootfs_host_path_len == 0) return TAWC_ENOENT;
+
+	/* Fast path: identity of "." still matches the cached entry. */
+	if (g_winland_cwd_valid) {
+		struct stat st;
+		if (TAWC_RAW(TAWC_SYS_fstatat, AT_FDCWD, (long)".",
+			     (long)&st, 0, 0, 0) == 0 &&
+		    (uint64_t)st.st_dev == g_winland_cwd_dev &&
+		    (uint64_t)st.st_ino == g_winland_cwd_ino) {
+			long n = tawc_str_copy(out, out_cap, g_winland_cwd_guest);
+			if (n >= 0) return n;
+		} else {
+			winland_cwd_cache_clear();
+		}
+	}
 
 	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
 	char *cwd = scratch->buf[0];
@@ -1467,7 +1500,21 @@ long tawcroot_cwd_to_guest_abs(char *out, size_t out_cap)
 	size_t cwd_len = (size_t)r;
 	while (cwd_len > 0 && cwd[cwd_len - 1] == 0) cwd_len--;
 
-	return tawcroot_host_path_to_guest_abs(cwd, cwd_len, out, out_cap);
+	long g = tawcroot_host_path_to_guest_abs(cwd, cwd_len, out, out_cap);
+	if (g > 0) {
+		struct stat st;
+		if (TAWC_RAW(TAWC_SYS_fstatat, AT_FDCWD, (long)".",
+			     (long)&st, 0, 0, 0) == 0 &&
+		    tawc_str_copy(g_winland_cwd_guest,
+				  sizeof g_winland_cwd_guest, out) >= 0) {
+			g_winland_cwd_dev = (uint64_t)st.st_dev;
+			g_winland_cwd_ino = (uint64_t)st.st_ino;
+			g_winland_cwd_valid = 1;
+		} else {
+			winland_cwd_cache_clear();
+		}
+	}
+	return g;
 }
 
 static long prod_cwd_to_guest_abs(void *ctx, char *out, size_t out_cap)

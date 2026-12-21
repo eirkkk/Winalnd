@@ -641,6 +641,26 @@ impl PRootRuntime {
             }
         }
 
+        // Android sensors as IIO and location as NMEA: same host trees the
+        // Anland/tawcroot binds use, kept in sync by WinlandSensorBridge
+        // and WinlandGpsBridge. Skipped until the bridges create them.
+        if let Some(dir) = self
+            .rootfs
+            .parent()
+            .map(|parent| parent.join("winland-iio"))
+            .filter(|dir| dir.is_dir())
+        {
+            process.args(bind(&dir.to_string_lossy(), Some("/sys/bus/iio/devices")));
+        }
+        if let Some(dir) = self
+            .rootfs
+            .parent()
+            .map(|parent| parent.join("winland-gps"))
+            .filter(|dir| dir.is_dir())
+        {
+            process.args(bind(&dir.to_string_lossy(), Some("/run/winland-gps")));
+        }
+
         if pads_ready {
             process.args(bind(&pad_input.display().to_string(), Some("/dev/input")));
         }

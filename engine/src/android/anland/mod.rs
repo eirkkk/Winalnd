@@ -510,6 +510,21 @@ pub fn session_binds() -> Vec<crate::core::runtime::BindMount> {
     if power.is_dir() {
         binds.push(BindMount::new(power, "/sys/class/power_supply"));
     }
+    // Android sensors as IIO. WinlandSensorBridge keeps one iio:deviceN per
+    // present sensor under winland-iio; overlay it on the guest sysfs path
+    // so libiio and simple sysfs readers see real accel/gyro/light/...
+    // channels (the host kernel IIO devices here are only PMIC thermals).
+    let iio = files.join("winland-iio");
+    if iio.is_dir() {
+        binds.push(BindMount::new(iio, "/sys/bus/iio/devices"));
+    }
+    // Android location as NMEA. WinlandGpsBridge writes a state snapshot
+    // and a GPGGA/GPRMC FIFO under winland-gps; guest gpsd or any NMEA
+    // reader can consume /run/winland-gps/nmea.fifo.
+    let gps = files.join("winland-gps");
+    if gps.is_dir() {
+        binds.push(BindMount::new(gps, "/run/winland-gps"));
+    }
     binds.extend(fake_drm_binds(files));
     binds.extend(fake_pci_binds(files));
     binds.extend(fake_video_binds());

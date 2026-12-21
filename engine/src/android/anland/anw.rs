@@ -457,7 +457,13 @@ impl AnwApi {
     }
 
     /// Read the dma-buf fd + stride out of a dequeued buffer.
-    /// Returns (dup-able fd value, stride in pixels, w, h).
+    /// Returns (dup-able fd value, stride in pixels, w, h, usage).
+    ///
+    /// Selects the fd by pixel-buffer size (not blindly fd[0]): Qualcomm
+    /// gralloc places the pixel dma-buf first, but some grallocs (e.g.
+    /// MediaTek) place a metadata handle first and the real dma-buf later.
+    /// Taking the wrong fd breaks import and surfaces as `consumer
+    /// disconnected` / null paint device. Port of anland-termux 371d286.
     ///
     /// # Safety
     ///
@@ -474,11 +480,29 @@ impl AnwApi {
             if h.num_fds < 1 {
                 return None;
             }
-            let fd = *(h.data_ptr());
-            if fd < 0 {
-                return None;
+            let fds = std::slice::from_raw_parts(h.data_ptr(), h.num_fds as usize);
+            // Minimum byte size that can hold the RGBA pixel buffer.
+            let min_bytes = (b.stride.max(0) as u64)
+                .saturating_mul(b.height.max(0) as u64)
+                .saturating_mul(4);
+            // Prefer the first fd whose reported dma-buf size can hold the frame.
+            let mut fallback: Option<c_int> = None;
+            for &fd in fds {
+                if fd < 0 {
+                    continue;
+                }
+                if fallback.is_none() {
+                    fallback = Some(fd);
+                }
+                if let Some(size) = crate::android::anland::sys::dmabuf_size(fd) {
+                    if min_bytes == 0 || size >= min_bytes {
+                        return Some((fd, b.stride, b.width, b.height, b.usage));
+                    }
+                }
             }
-            Some((fd, b.stride, b.width, b.height, b.usage))
+            // No fd reported a usable size (lseek unsupported/failed). Keep the
+            // historical first-fd behavior rather than dropping the buffer.
+            fallback.map(|fd| (fd, b.stride, b.width, b.height, b.usage))
         }
     }
 }

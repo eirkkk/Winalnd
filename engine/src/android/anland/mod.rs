@@ -254,6 +254,12 @@ pub fn guest_mesa_env() -> Vec<(String, String)> {
         // Without seals both sides agree; the seal only guards against a
         // SIGBUS from a shrunk file. Gecko-only, so Thunderbird too.
         ("MOZ_SHM_NO_SEALS".into(), "1".into()),
+        // PRoot/tawcroot constrained guest: Firefox's sandbox can fail to
+        // start content/GPU processes under these namespaces/seccomp
+        // constraints (seen as unstable tabs / GPU process loss). This
+        // disables the sandbox the same way termux/proot-distro recommends
+        // for PRoot Firefox; the session is already inside an app sandbox.
+        ("MOZ_FAKE_NO_SANDBOX".into(), "1".into()),
         // SDL2 prefers X11 even under Wayland. Through Xwayland a
         // SuperTuxKart race cost ~17% of a core in Xwayland alone; natively
         // it runs at the same full-panel resolution and frame rate without
@@ -314,6 +320,7 @@ pub fn validate_launch_contract() -> anyhow::Result<()> {
         ("XWAYLAND_FORCE_KGSL_SURFACELESS", "1"),
         // Firefox runs natively on Wayland; see guest_mesa_env.
         ("MOZ_ENABLE_WAYLAND", "1"),
+        ("MOZ_FAKE_NO_SANDBOX", "1"),
         ("ANLAND", "1"),
         ("ANLAND_SOCKET", guest_socket_path()),
     ] {

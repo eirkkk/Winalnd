@@ -15,10 +15,14 @@ enum class ExecutionMode {
 
     companion object {
         fun fromName(name: String?): ExecutionMode {
+            // Default is PROOT: setup and sessions must not silently
+            // fall back to real-root chroot on rooted devices (plain
+            // chroot loses syscall translation on kernel 4.14 and
+            // creates real-root-owned files outside fakeown meta).
             return try {
-                valueOf(name ?: "ROOT")
+                valueOf(name ?: "PROOT")
             } catch (_: Exception) {
-                ROOT
+                PROOT
             }
         }
     }

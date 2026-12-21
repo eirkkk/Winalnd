@@ -110,7 +110,12 @@ object ProotScriptBuilder {
                 MESA_DIR="$filesDir/mesa-kgsl-layer"
                 MESA_LIB="${'$'}MESA_DIR/usr/lib/aarch64-linux-gnu"
                 MESA_BINDS=""
-                if [ -f "$filesDir/mesa-kgsl-layer.complete" ] && [ -d "${'$'}MESA_LIB/dri" ]; then
+                # Setup extraction writes into these very paths; a
+                # single-file bind over e.g. libgallium makes tar/python
+                # extraction collide with the bind (0-byte placeholder,
+                # writes lost). Setup sets PROOT_SKIP_MESA_BINDS=1;
+                # session runs keep the binds.
+                if [ "${'$'}{PROOT_SKIP_MESA_BINDS:-0}" != "1" ] && [ -f "$filesDir/mesa-kgsl-layer.complete" ] && [ -d "${'$'}MESA_LIB/dri" ]; then
                     for _rel in \
                         usr/lib/aarch64-linux-gnu/dri \
                         usr/lib/aarch64-linux-gnu/gbm \
@@ -337,6 +342,11 @@ object ProotScriptBuilder {
 
             ${prootPrelude(filesDir, tmpDir, nativeLibDir, noSeccomp)}
 
+            # Setup extractions must target plain rootfs paths: mesa
+            # layer binds over those paths (used by sessions) made tar
+            # extraction collide with the bind (0-byte gallium).
+            export PROOT_SKIP_MESA_BINDS=1
+
             # 1. DNS and APT fixes (host side, app-private storage: no privileges needed)
             mkdir -p $rootfsDir/etc/apt/apt.conf.d
             echo 'APT::Sandbox::User "root";' > $rootfsDir/etc/apt/apt.conf.d/01-android-nosandbox
@@ -346,14 +356,11 @@ object ProotScriptBuilder {
             echo 'nameserver 1.1.1.1' > $rootfsDir/etc/resolv.conf
             echo 'nameserver 8.8.8.8' >> $rootfsDir/etc/resolv.conf
 
-             # 1b. Portal-equivalent host-side fixes. chmod inside proot only
-             # fakes the mode, so sudo setuid and the 0440 sudoers drop-in
-             # MUST be set on the real files (guest_sudo.rs does the same).
-             mkdir -p $rootfsDir/etc/sudoers.d $rootfsDir/etc/profile.d 2>/dev/null || true
-             chmod 4755 $rootfsDir/usr/bin/sudo 2>/dev/null || true
-             [ -w "$rootfsDir/etc/sudoers.d" ] && printf '%%sudo ALL=(ALL:ALL) NOPASSWD: ALL\n' 2>/dev/null > $rootfsDir/etc/sudoers.d/90-winland || true
-             chmod 0440 $rootfsDir/etc/sudoers.d/90-winland 2>/dev/null || true
-             chmod 0640 $rootfsDir/etc/sudoers 2>/dev/null || true
+             # 1b. Sudo policy/mode is set inside the guest (step 3
+             # proot_enter below) so fakeown meta records it; host-side
+             # real-file chmod bypassed that translation and was a
+             # source of ownership/mode inconsistency.
+             mkdir -p $rootfsDir/etc/profile.d 2>/dev/null || true
              # Timezone: Android owns the clock; Plasma needs the guest zone.
              echo '$guestTimezone' > $rootfsDir/etc/timezone 2>/dev/null || true
              ln -sfn /usr/share/zoneinfo/$guestTimezone $rootfsDir/etc/localtime 2>/dev/null || true
@@ -379,6 +386,16 @@ object ProotScriptBuilder {
                 # plus install-specific ones) so `groups`/`id` stop warning
                 # "cannot find name for group ID". Idempotent: skips existing.
                 /usr/bin/id -G 2>/dev/null | /usr/bin/tr ' ' '\n' | /usr/bin/xargs -I GID /usr/bin/sh -c '/usr/bin/getent group GID >/dev/null 2>&1 || echo android_gid_GID:x:GID: >> /etc/group'
+                # Sudo policy + setuid mode, guest-side under proot so
+                # fakeown meta carries the 4755 mode (tawcroot exec
+                # honors virtual setuid from meta records).
+                mkdir -p /etc/sudoers.d
+                printf '%%sudo ALL=(ALL:ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/90-winland 2>/dev/null || true
+                chmod 0440 /etc/sudoers.d/90-winland 2>/dev/null || true
+                chmod 0550 /etc/sudoers.d 2>/dev/null || true
+                [ -f /etc/sudoers ] && chmod 0440 /etc/sudoers 2>/dev/null || true
+                [ -x /usr/bin/sudo.ws ] && chmod 4755 /usr/bin/sudo.ws 2>/dev/null || true
+                [ -x /usr/bin/sudo ] && chmod 4755 /usr/bin/sudo 2>/dev/null || true
 PROOT_EOF
 
             # 4. Library permissions: run once, host-side, so the boot path

@@ -139,22 +139,11 @@ install_mesa_263() {
         rm -f "$MESA_TAR"
         return 0
     fi
-    # GNU tar first (proven under tawcroot; python tarfile left the
-    # 28MB gallium core as a 0-byte file in setup context), python3
-    # tarfile as fallback for plain chroot (kernel 4.14 ENOSYS).
+    # GNU tar only: setup always runs under proot (which translates
+    # openat2), and python tarfile left the 28MB gallium core as a
+    # 0-byte file in setup context.
     extracted=0
     tar -xzf "$MESA_TAR" -C / && extracted=1
-    if [ "$extracted" != 1 ] && command -v python3 >/dev/null 2>&1; then
-        python3 - "$MESA_TAR" / <<'PYEX' && extracted=1
-import sys, tarfile
-tar, dest = sys.argv[1], sys.argv[2]
-with tarfile.open(tar) as t:
-    try:
-        t.extractall(dest, filter='fully_trusted')
-    except TypeError:
-        t.extractall(dest)
-PYEX
-    fi
     if [ "$extracted" != 1 ]; then
         echo "WARN: Mesa extract failed"
         return 0

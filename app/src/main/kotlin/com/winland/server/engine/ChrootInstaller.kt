@@ -323,32 +323,24 @@ object ChrootInstaller {
                 return Result.failure(error)
             }
 
-            // Tarball extraction as root preserves archive ownership
-            // (root:root with restrictive modes, e.g. Kali's os-release is
-            // 0700). The Rust engine runs as the app uid and must read
-            // os-release / create session directories host-side, so hand
-            // the tree back to the app uid before anything else reads it.
+            // Setup runs entirely under proot (fake root): no host-side
+            // real-root writes. The tree is app-owned by construction
+            // (extraction as app uid); only os-release readability is
+            // normalized, as the app uid, without su. (Kali's tarball
+            // os-release can be 0700 root-owned inside the archive;
+            // proot's fakeown view may still hide it, and the engine
+            // reads it host-side as app uid.)
             try {
-                if (RootUtils.isRootAvailable()) {
-                    runCatching {
-                        executeRootCommand(
-                            command = "chown -R $appUid:$appUid '$rootfsDir' && chmod 0644 '$rootfsDir/usr/lib/os-release'",
-                            timeoutMinutes = 5,
-                            operation = "normalizeRootfsOwnership"
+                runCatching {
+                    java.nio.file.Files.setPosixFilePermissions(
+                        java.nio.file.Paths.get("$rootfsDir/usr/lib/os-release"),
+                        setOf(
+                            java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                            java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
+                            java.nio.file.attribute.PosixFilePermission.GROUP_READ,
+                            java.nio.file.attribute.PosixFilePermission.OTHERS_READ
                         )
-                    }
-                } else {
-                    runCatching {
-                        java.nio.file.Files.setPosixFilePermissions(
-                            java.nio.file.Paths.get("$rootfsDir/usr/lib/os-release"),
-                            setOf(
-                                java.nio.file.attribute.PosixFilePermission.OWNER_READ,
-                                java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
-                                java.nio.file.attribute.PosixFilePermission.GROUP_READ,
-                                java.nio.file.attribute.PosixFilePermission.OTHERS_READ
-                            )
-                        )
-                    }
+                    )
                 }
             } catch (_: Exception) {
             }
@@ -420,8 +412,12 @@ object ChrootInstaller {
                 }
             }
 
-            // --- [Winland OS: Proot (rootless) setup path] ---
-            if (ExecutionModeManager.isProot(context)) {
+            // --- Setup always runs entirely under proot (fake root) ---
+            // Real-root chroot setup (winland-setup mounts + busybox
+            // chroot) bypassed syscall translation: tar hit ENOSYS
+            // (openat2, kernel 4.14) and real-root ownership broke
+            // fakeown/meta consistency. Setup is proot-only now.
+            run {
                 _logFlow.tryEmit("INFO: Deploying proot backend (rootless mode)...")
                 try {
                     ProotManager.deployProot(context)
@@ -476,72 +472,6 @@ object ChrootInstaller {
                 }
             }
 
-            // --- [Winland OS: Native Setup Migration] ---
-            _logFlow.tryEmit("INFO: Deploying native setup binary...")
-            deployNativeSetupBinary(context, filesDir)
-            
-            _logFlow.tryEmit("INFO: Executing native environment setup via root binary...")
-            val setupBin = File(filesDir, "bin/winland-setup").absolutePath
-            val nativeResult = executeRootCommand(
-                command = "$setupBin \"$rootfsDir\" \"$filesDir\" ${appUid.toString().trim()}",
-                timeoutMinutes = 5,
-                operation = "nativeSetupBinary"
-            )
-            
-            if (nativeResult.isFailure) {
-                _logFlow.tryEmit("CRITICAL ERROR: Native setup binary failed.")
-                return Result.failure(nativeResult.exceptionOrNull() ?: IllegalStateException("Native setup failed"))
-            }
-            _logFlow.tryEmit("INFO: Native mounts and SELinux preparation successful.")
-
-            // Now run the logical setup (DNS, APT, setup.sh)
-            val scriptFile = File(context.cacheDir, "post_setup_rootfs.sh")
-            val script = """
-                #!/system/bin/sh
-                set -e
-                
-                # Internal Busybox for reliable chroot: packaged as
-                # libbusybox.so in nativeLibraryDir (exec-allowed);
-                # legacy filesDir copy and PATH as fallbacks. bb()
-                # forces argv0=busybox (multicall dispatches on it).
-                BB="${context.applicationInfo.nativeLibraryDir}/libbusybox.so"
-                [ -x "${'$'}BB" ] || BB="$filesDir/bin/busybox"
-                [ -x "${'$'}BB" ] || BB="busybox"
-                bb() { (exec -a busybox "${'$'}BB" "${'$'}@"); }
-                
-                # 1. DNS and APT fixes (Done from Android side to be sure)
-                mkdir -p $rootfsDir/etc/apt/apt.conf.d
-                echo 'APT::Sandbox::User "root";' > $rootfsDir/etc/apt/apt.conf.d/01-android-nosandbox
-                echo 'nameserver 1.1.1.1' > $rootfsDir/etc/resolv.conf
-                echo 'nameserver 8.8.8.8' >> $rootfsDir/etc/resolv.conf
-                
-                # 2. Linux-level user management (Requires CHROOT)
-                bb chroot $rootfsDir /bin/bash -c '
-                    export HOME=/root
-                    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-                    /usr/bin/grep -q "^aid_inet:" /etc/group || /usr/sbin/groupadd -g 3003 aid_inet || true
-                    /usr/bin/id _apt >/dev/null 2>&1 && /usr/sbin/usermod -G nogroup -g aid_inet _apt || true
-                '
-                
-                # 3. Execution of distro-specific setup script
-                chmod +x $rootfsDir/tmp/setup_$distroId.sh
-                bb chroot $rootfsDir /bin/bash /tmp/setup_$distroId.sh
-                
-                touch $profileInstalledDir/${getMarkerInstalled(distroId)}
-            """.trimIndent()
-
-            scriptFile.writeText(script)
-            val result = executeRootCommand(
-                command = "sh ${scriptFile.absolutePath}",
-                timeoutMinutes = 240,
-                operation = "postSetupRootfs"
-            )
-
-            return if (result.isSuccess && installedMarker.exists()) {
-                Result.success(Unit)
-            } else {
-                Result.failure(result.exceptionOrNull() ?: IllegalStateException("setup did not create marker file"))
-            }
         } finally {
             isInstalling.set(false)
         }

@@ -14,6 +14,7 @@
 #include "fdtab.h"
 #include "identity.h"
 #include "namespace.h"
+#include "uts.h"
 #include "io.h"
 #include "raw_sys.h"
 #include "syscalls_control.h"
@@ -73,6 +74,7 @@ tawcroot_handler_fn tawcroot_dispatch_get(int nr)
 void tawcroot_dispatch_init(void)
 {
 	tawcroot_identity_register();
+	tawcroot_uts_register();
 	tawcroot_fs_register();
 	tawcroot_fd_register();
 	tawcroot_control_register();

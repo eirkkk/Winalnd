@@ -71,3 +71,9 @@ int tawcroot_identity_keepcaps(void);
 /* Guest-visible no_new_privs shadow (see tawc_identity.no_new_privs). */
 void tawcroot_identity_set_no_new_privs(int on);
 int tawcroot_identity_no_new_privs(void);
+
+/* Virtual CAP_SETUID/CAP_SETGID overlay for capget/capset (see
+ * identity.c): only those two bits are modeled, never installed in
+ * the kernel. capset returns 0 or -EPERM like the kernel rules. */
+void tawcroot_identity_capget(uint32_t *effective, uint32_t *permitted);
+long tawcroot_identity_capset(uint32_t effective, uint32_t permitted);

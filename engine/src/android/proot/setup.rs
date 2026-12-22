@@ -3392,7 +3392,8 @@ fn session_sync_value(fs_root: &Path) -> String {
     // Bump when a one-time runtime asset (launcher script, services script,
     // browser profile seed, ...) changes: the next launch performs one repair
     // pass, then goes back to the fast path.
-    const SESSION_SYNC_GENERATION: u32 = 3;
+    // gen 4: Firefox GPU-process default changed (see guest_browser).
+    const SESSION_SYNC_GENERATION: u32 = 4;
     format!("{VERSION}\n{SESSION_SYNC_GENERATION}\n{}\n", fs_root.display())
 }
 

@@ -40,6 +40,12 @@ pub const FIREFOX_CFG: &str = r#"// Auto updated by Portal on each startup, do n
 // surfaces and needs no GBM allocation.
 defaultPref("gfx.webrender.all", true);
 defaultPref("layers.acceleration.force-enabled", true);
+// Firefox 162's Wayland GPU process only works with hardware WebRender
+// (Bugzilla 1732951); when HW WR fails here, its software fallback inside
+// the GPU process cannot allocate surfaces and dead-ends (Bug 2097947,
+// fixed only in FF164). Compositing in the parent over SHM is slower but
+// stable, so default the GPU process off; users can re-enable it.
+defaultPref("layers.gpu-process.enabled", false);
 // Render at KWin's fractional scale (2.5 on the Pad 3) rather than the next
 // integer (3) that KWin then scales down: fewer pixels, and sharp.
 defaultPref("widget.wayland.fractional-scale.enabled", true);

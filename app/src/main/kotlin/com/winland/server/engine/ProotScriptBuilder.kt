@@ -1409,6 +1409,7 @@ CHROOT_EOF
                 export MOZ_ACCELERATED=1
                 export MOZ_SHM_NO_SEALS=1
                 export MOZ_FAKE_NO_SANDBOX=1
+                export MOZ_DISABLE_CONTENT_SANDBOX=1
                 export MOZ_USE_XINPUT2=1
                 export MOZ_DRM_DEVICE=/dev/dri/renderD128
                 # SDL2 prefers X11 even under Wayland; through Xwayland that
@@ -1535,6 +1536,7 @@ WINLAND_BASHRC2_EOF
                 export MOZ_ACCELERATED=1
                 export MOZ_SHM_NO_SEALS=1
                 export MOZ_FAKE_NO_SANDBOX=1
+                export MOZ_DISABLE_CONTENT_SANDBOX=1
                 export MOZ_USE_XINPUT2=1
                 export SDL_VIDEODRIVER=wayland,x11
                 export ANLAND=1

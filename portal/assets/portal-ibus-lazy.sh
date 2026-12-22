@@ -27,9 +27,24 @@
         sleep 5
     done
     command -v ibus-daemon >/dev/null 2>&1 || exit 0
+    # An input method the user picked in System Settings, started by KWin, may
+    # serve IBus clients itself (Fcitx 5 does, IBus's own does). --replace
+    # below would kill it, so give it time to come up and then stay out.
+    if . /usr/local/lib/portal/input-method-choice.sh 2>/dev/null \
+        && [ -n "$(portal_input_method_choice)" ]; then
+        for _ in $(seq 1 20); do
+            [ -n "$(portal_ibus_pids)" ] && exit 0
+            sleep 1
+        done
+    fi
     # --replace: a daemon left over from an earlier session would otherwise
     # keep serving this one's clients with its stale engine.
-    ibus-daemon -r -s -d >>/tmp/portal-ibus-daemon.log 2>&1 || exit 0
+    # --emoji-extension=disable: the emoji picker loads about 130 MB of
+    # dictionaries and pins a CPU core for over a second at every start, and
+    # Portal never offers it. An ibus too old for the flag starts without it.
+    ibus-daemon -r -s -d --emoji-extension=disable >>/tmp/portal-ibus-daemon.log 2>&1 \
+        || ibus-daemon -r -s -d >>/tmp/portal-ibus-daemon.log 2>&1 \
+        || exit 0
     # The daemon needs a moment to own org.freedesktop.IBus; poll with a
     # bound so a fast daemon selects the engine immediately and a broken
     # one can never stall startup.

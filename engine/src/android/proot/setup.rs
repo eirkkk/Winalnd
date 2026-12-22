@@ -1588,6 +1588,10 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
         &fs_root.join("usr/local/lib/portal/input-method-env.sh"),
         include_str!("../../../assets/portal-input-method-env.sh"),
     );
+    write_executable(
+        &fs_root.join("usr/local/lib/portal/input-method-choice.sh"),
+        include_str!("../../../assets/portal-input-method-choice.sh"),
+    );
     // Project Anland X11/GTK input-method bridge: IBus engine routing X11
     // editable focus and host commits into GTK clients (proven: Firefox URL
     // bar/input/textarea/contenteditable, exact Unicode). Synced idempotently
@@ -3393,7 +3397,8 @@ fn session_sync_value(fs_root: &Path) -> String {
     // browser profile seed, ...) changes: the next launch performs one repair
     // pass, then goes back to the fast path.
     // gen 4: Firefox GPU-process default changed (see guest_browser).
-    const SESSION_SYNC_GENERATION: u32 = 4;
+    // gen 5: input-method choice persistence assets (choice helper).
+    const SESSION_SYNC_GENERATION: u32 = 5;
     format!("{VERSION}\n{SESSION_SYNC_GENERATION}\n{}\n", fs_root.display())
 }
 
@@ -4291,6 +4296,7 @@ fn validate_anland_repair_state(fs_root: &Path) -> anyhow::Result<()> {
         "usr/local/lib/localdesktop-crash-handler.so",
         "usr/local/bin/portal-ibus-engine",
         "usr/local/lib/portal/input-method-env.sh",
+        "usr/local/lib/portal/input-method-choice.sh",
         "usr/local/bin/portal-ibus-lazy",
         "usr/share/ibus/component/portal.xml",
         "usr/share/applications/portal-ime.desktop",

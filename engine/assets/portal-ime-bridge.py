@@ -16,6 +16,7 @@ same burst, so text following a keysym waits KEY_SETTLE_S before going out.
 import base64
 import os
 import select
+import signal
 import socket
 import struct
 import subprocess
@@ -129,6 +130,23 @@ def main():
     last_key_time = 0.0
     wayland_buf = b""
     cmd_buf = b""
+
+    def on_terminate(_signum, _frame):
+        # KWin stops this bridge when the user picks another input method, and
+        # starts that one only after this process has exited.
+        if active_context_id is not None:
+            notify_portal(False)
+        try:
+            subprocess.run(
+                ["bash", "-c", ". /usr/local/lib/portal/input-method-choice.sh && portal_release_ibus"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=5,
+            )
+        except Exception:
+            log("Could not release IBus")
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, on_terminate)
 
     def settle():
         wait = last_key_time + KEY_SETTLE_S - time.monotonic()

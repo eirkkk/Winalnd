@@ -35,14 +35,14 @@ class MesaKgslLayer(private val context: Context) {
     companion object {
         private const val TAG = "MesaKgslLayer"
 
-        /** Portal's `mesa-26.3.0-devel-portal-20261126` release asset. */
-        const val LAYER_VERSION = "26.3.0-20261126"
+        /** Portal's `mesa-26.3.0-devel-portal-20261222` release asset. */
+        const val LAYER_VERSION = "26.3.0-20261222"
         const val LAYER_URL =
-            "https://github.com/eirkkk/Winalnd/releases/download/mesa-layer-26.3.0-winland1/" +
+            "https://github.com/eirkkk/Winalnd/releases/download/mesa-layer-26.3.0-winland2/" +
                 "mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz"
-        const val LAYER_COMPRESSED_BYTES = 11_650_676L
+        const val LAYER_COMPRESSED_BYTES = 11_646_169L
         const val LAYER_SHA256 =
-            "72d92dc4030ce19900b4bbc1114ba1b7466743361d3722288e57acbdc34e33a7"
+            "2fb10c91479cd45d8b0db36c94c4dbc7844aee0662edfe59a71b6f2464e05da7"
 
         private const val LAYER_DIR = "mesa-kgsl-layer"
         private const val TURNIP_DIR = "portal-turnip"

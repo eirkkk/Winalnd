@@ -92,8 +92,8 @@ install_with_retry \
 # client falls back to llvmpipe. The tarball is pinned by SHA-256; a mismatch
 # aborts the overlay instead of breaking a working guest.
 # ---------------------------------------------------------------------------
-MESA_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-layer-26.3.0-winland1/mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz"
-MESA_SHA="72d92dc4030ce19900b4bbc1114ba1b7466743361d3722288e57acbdc34e33a7"
+MESA_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-layer-26.3.0-winland2/mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz"
+MESA_SHA="2fb10c91479cd45d8b0db36c94c4dbc7844aee0662edfe59a71b6f2464e05da7"
 MESA_TAR="/tmp/anland-mesa.tar.gz"
 
 install_mesa_deps() {
@@ -176,12 +176,12 @@ install_flatpak_gl() {
     # Flatpak GL extensions for org.freedesktop.Platform (24.08/25.08/26.08).
     command -v flatpak >/dev/null 2>&1 || return 0
     [ -e /dev/kgsl-3d0 ] || return 0
-    BASE="https://github.com/eirkkk/Winalnd/releases/download/flatpak-gl-portal-26.3.0-winland1"
+    BASE="https://github.com/eirkkk/Winalnd/releases/download/flatpak-gl-portal-26.3.0-winland2"
     for branch in 24.08 25.08 26.08; do
         case "$branch" in
-            24.08) sha=08e451298cf1e42b75ac17534e4f1b00407cbf3d1d7e3286fb305af218e738f8 ;;
-            25.08) sha=c4f7ce558d9c28df6a2c29e9dbeca94100a51053399e0b90ae3d76ce0aaa6b5d ;;
-            26.08) sha=45b64e08f8e992cb44374d365bfd0ebf054037b441d254afa38837fae2c091cf ;;
+            24.08) sha=04904809682f663aa96a6039d74868aadf38de456d85678390b38b7e14a66374 ;;
+            25.08) sha=742eba086eb4dc2b749a41772aa5e3a850ea5337ad86e62678c5081e896168e6 ;;
+            26.08) sha=1e6c1c11fca223193f4c928e52dfb76dce3a61f97ae35a463dde718518141294 ;;
         esac
         bundle=/tmp/gl-portal-$branch.flatpak
         if command -v curl >/dev/null 2>&1; then

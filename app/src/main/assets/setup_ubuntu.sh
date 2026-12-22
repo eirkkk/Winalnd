@@ -188,10 +188,10 @@ echo "INFO: Installing GPU drivers (Anland Mesa for Ubuntu resolute)..."
 # Pin 26.3: the 27.0.0 resolute build fails to create the KGSL screen on
 # this device (eglInitialize 0x3001); 26.3 is the version proven here.
 # Portal's pinned 26.3 KGSL layer. The old lfdevs resolute asset is gone;
-# Portal's 20261126 release ships the matching Debian trixie arm64 tree and
+# Portal's 20261222 release ships the matching Debian trixie arm64 tree and
 # is the same build the app binds for the session.
-GPU_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-layer-26.3.0-winland1/mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz"
-GPU_SHA="72d92dc4030ce19900b4bbc1114ba1b7466743361d3722288e57acbdc34e33a7"
+GPU_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-layer-26.3.0-winland2/mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz"
+GPU_SHA="2fb10c91479cd45d8b0db36c94c4dbc7844aee0662edfe59a71b6f2464e05da7"
 GPU_TAR="/tmp/anland-mesa.tar.gz"
 # Do not trust DESKTOP_READY here: a previous run could have marked the
 # desktop ready while the Anland Mesa tarball was never applied. KWin then

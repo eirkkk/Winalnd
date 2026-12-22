@@ -1774,6 +1774,7 @@ private fun DistroCard(
         else -> "install"
     }
     val statusReady = distroChrootState?.ready == true
+    val updatePending = distroChrootState?.updatePending == true
     val statusText = distroChrootState?.reason ?: "Checking status..."
     val executionMode by viewModel.executionMode.collectAsState()
 
@@ -1788,8 +1789,10 @@ private fun DistroCard(
     LaunchedEffect(currentStage, isDownloading, isSettingUp, isRunLaunching) {
         val nextStage = when {
             isDownloading -> "Downloading and extracting rootfs"
+            isSettingUp && updatePending -> "Updating system…"
             isSettingUp -> "Setup in progress (installing packages)"
             isRunLaunching -> "Run launching"
+            updatePending -> "Update available"
             currentStage == "setup" -> "Ready for setup"
             currentStage == "run" -> "Ready to run"
             else -> "Waiting for archive download"
@@ -1822,6 +1825,7 @@ private fun DistroCard(
                 Column(horizontalAlignment = Alignment.End) {
                     val tone = when {
                         isDownloading || isSettingUp || isRunLaunching -> BadgeTone.Info
+                        updatePending -> BadgeTone.Info
                         statusReady || isLiveDistro -> BadgeTone.Success
                         else -> BadgeTone.Neutral
                     }
@@ -1830,6 +1834,7 @@ private fun DistroCard(
                         isSettingUp -> "SETTING UP"
                         isRunLaunching -> "LAUNCHING"
                         isLiveDistro -> "RUNNING"
+                        updatePending -> "UPDATE"
                         statusReady -> "READY"
                         else -> "PENDING"
                     }
@@ -1878,7 +1883,7 @@ private fun DistroCard(
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                if (currentStage != "run") {
+                if (currentStage != "run" && !updatePending) {
                     Button(
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1917,6 +1922,30 @@ private fun DistroCard(
                                 else -> "Install"
                             }
                         )
+                    }
+                } else if (updatePending) {
+                    // APK changed since this rootfs was set up: offer Update
+                    // (re-run Setup) instead of Run until it lands. On
+                    // success the version stamp clears the pending state
+                    // and the normal Stop/Restart/Run row returns.
+                    Button(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (operationLocked || isSettingUp) {
+                                actions.onShowMessage("Another operation is running. Wait until it finishes.", false)
+                                return@Button
+                            }
+                            actions.onDistroSetup(distro.id)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                        enabled = !operationLocked && !isSettingUp && !isRunLaunching,
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.White)
+                    ) {
+                        Icon(Icons.Default.Refresh, "Update system")
+                        Spacer(Modifier.width(6.dp))
+                        Text("Update", maxLines = 1)
                     }
                 } else {
                     Row(

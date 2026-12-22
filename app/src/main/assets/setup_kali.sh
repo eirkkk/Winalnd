@@ -1,8 +1,6 @@
 #!/bin/bash
 # Winland environment: installs KDE Plasma on Kali for the Anland session
 # (same Portal/engine session stack as Ubuntu; no XFCE/LabWC fallback).
-set -e
-
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export DEBIAN_FRONTEND=noninteractive
 export TMPDIR=/tmp
@@ -70,7 +68,7 @@ echo "INFO: Setting up Kali desktop"
 rm -f /etc/apt/sources.list.d/debian-sid.list /etc/apt/preferences.d/debian-pin
 mkdir -p /etc/apt/sources.list.d /etc/apt/preferences.d
 
-apt-get -yq update
+apt-get -yq update || true
 
 # Install udev explicitly first, then re-apply the stub over
 # /usr/bin/udevadm: unpacking udev during the big batches below
@@ -95,6 +93,7 @@ install_with_retry \
 MESA_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-layer-26.3.0-winland2/mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz"
 MESA_SHA="2fb10c91479cd45d8b0db36c94c4dbc7844aee0662edfe59a71b6f2464e05da7"
 MESA_TAR="/tmp/anland-mesa.tar.gz"
+MESA_STAMP=/usr/local/lib/winland/mesa-gpu.sha
 
 install_mesa_deps() {
     # libgallium-26.3.0-devel.so links libLLVM.so.21.1 and libsensors.so.5.
@@ -113,8 +112,9 @@ install_mesa_263() {
        [ -s /usr/lib/aarch64-linux-gnu/libgallium-26.3.0-devel.so ] && \
        [ -s /usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0 ] && \
        [ -s /usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0 ] && \
-       [ -s /usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so ]; then
-        echo "INFO: Mesa 26.3 already present"
+       [ -s /usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so ] && \
+       [ "$(cat "$MESA_STAMP" 2>/dev/null)" = "$MESA_SHA" ]; then
+        echo "INFO: Mesa 26.3 already present (pinned build)"
         return 0
     fi
     if [ -s "$MESA_TAR" ] && ! echo "$MESA_SHA  $MESA_TAR" | sha256sum -c - >/dev/null 2>&1; then
@@ -125,7 +125,7 @@ install_mesa_263() {
     fi
     if [ ! -s "$MESA_TAR" ]; then
         if command -v curl >/dev/null 2>&1; then
-            curl -fsSL "$MESA_URL" -o "$MESA_TAR" || echo "WARN: Mesa download failed"
+            curl -fsSL --retry 3 --retry-delay 5 "$MESA_URL" -o "$MESA_TAR" || echo "WARN: Mesa download failed"
         elif command -v wget >/dev/null 2>&1; then
             wget -q "$MESA_URL" -O "$MESA_TAR" || echo "WARN: Mesa download failed"
         fi
@@ -150,6 +150,8 @@ install_mesa_263() {
     fi
     rm -f "$MESA_TAR"
     ldconfig || true
+    mkdir -p /usr/local/lib/winland
+    printf '%s\n' "$MESA_SHA" > "$MESA_STAMP" 2>/dev/null || true
     echo "INFO: Mesa 26.3 KGSL installed"
 }
 
@@ -203,7 +205,7 @@ install_flatpak_gl
 
 echo "INFO: Generating Arabic locale..."
 locale-gen ar_SA.UTF-8 || true
-echo 'LANG=ar_SA.UTF-8' >> /etc/default/locale 2>/dev/null || true
+grep -q '^LANG=ar_SA.UTF-8' /etc/default/locale 2>/dev/null || echo 'LANG=ar_SA.UTF-8' >> /etc/default/locale 2>/dev/null || true
 
 echo "INFO: Installing Firefox from Mozilla official repo"
 install -d /etc/apt/keyrings

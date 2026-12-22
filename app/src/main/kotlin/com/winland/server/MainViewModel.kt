@@ -63,7 +63,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val installed: Boolean = false,
         val ready: Boolean = false,
         val reason: String = "Not installed or incomplete rootfs",
-        val isExtracted: Boolean = false
+        val isExtracted: Boolean = false,
+        /** APK changed since this rootfs last completed Setup: the card
+         *  offers Update (re-run Setup) instead of Run until it lands. */
+        val updatePending: Boolean = false
     )
 
     enum class UiOperation {
@@ -426,7 +429,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             installed = status.installed,
             ready = status.ready,
             reason = status.reason,
-            isExtracted = status.extracted
+            isExtracted = status.extracted,
+            updatePending = ChrootInstaller.isSetupUpdatePending(context, distroId)
         )
         refreshAllPerDistroStates()
     }
@@ -438,7 +442,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             installed = status.installed,
             ready = status.ready,
             reason = status.reason,
-            isExtracted = status.extracted
+            isExtracted = status.extracted,
+            updatePending = ChrootInstaller.isSetupUpdatePending(context, distroId)
         )
         _perDistroChrootState.value = _perDistroChrootState.value + (distroId to state)
     }
@@ -453,7 +458,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 installed = status.installed,
                 ready = status.ready,
                 reason = status.reason,
-                isExtracted = status.extracted
+                isExtracted = status.extracted,
+                updatePending = ChrootInstaller.isSetupUpdatePending(context, id)
             )
         }
         _perDistroChrootState.value = newStates

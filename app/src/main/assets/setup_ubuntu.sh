@@ -1,8 +1,6 @@
 #!/bin/bash
 # Desktop Setup for Winland Server chroot
 
-set -e
-
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export DEBIAN_FRONTEND=noninteractive
 export TMPDIR=/tmp
@@ -81,7 +79,7 @@ if ! command -v apt-get >/dev/null 2>&1; then
     exit 1
 fi
 
-apt-get -yq update
+apt-get -yq update || true
 apt-get -yq install software-properties-common || true
 
 # PackageKit's apt hook runs `pkcon` through the session/system bus. Inside the
@@ -101,7 +99,7 @@ fi
 # NOTE: third-party PPAs (kisak/turtle, xubuntu-dev/experimental) stay removed;
 # only xtradeb/apps (for Chromium, added below) is used. Stock Ubuntu 24.04
 # (noble) archives + the mesa-gpu deb below are used.
-apt-get -yq update
+apt-get -yq update || true
 if [ "$DESKTOP_READY" != "1" ]; then
     apt-get -yq upgrade || true
 fi
@@ -142,13 +140,19 @@ install_kde_plasma_anland() {
         kde-plasma-desktop || true
 
     echo "INFO: Installing Anland Xwayland..."
-    curl -fL -o /tmp/xwayland_24.1.10-92_arm64.deb \
-        https://github.com/eirkkk/Winalnd/releases/download/ubuntu-anland-5.13.4-winland1/xwayland_24.1.10-92_arm64.deb
-    dpkg -i /tmp/xwayland_24.1.10-92_arm64.deb || apt-get -yq -f install
+    if ! curl -fL --retry 3 --retry-delay 5 -o /tmp/xwayland_24.1.10-92_arm64.deb \
+        https://github.com/eirkkk/Winalnd/releases/download/ubuntu-anland-5.13.4-winland1/xwayland_24.1.10-92_arm64.deb; then
+        echo "WARN: Xwayland download failed; keeping existing install"
+        return 0
+    fi
+    dpkg -i /tmp/xwayland_24.1.10-92_arm64.deb || apt-get -yq -f install || true
 
     echo "INFO: Installing Anland KWin..."
-    curl -fL -o /tmp/kwin_anland.zip \
-        https://github.com/eirkkk/Winalnd/releases/download/ubuntu-anland-5.13.4-winland1/kwin_anland-5.13-4_6.6.6-0ubuntu91.zip
+    if ! curl -fL --retry 3 --retry-delay 5 -o /tmp/kwin_anland.zip \
+        https://github.com/eirkkk/Winalnd/releases/download/ubuntu-anland-5.13.4-winland1/kwin_anland-5.13-4_6.6.6-0ubuntu91.zip; then
+        echo "WARN: Anland KWin download failed; keeping existing install"
+        return 0
+    fi
     rm -rf /tmp/kwin_anland && mkdir -p /tmp/kwin_anland
     (cd /tmp/kwin_anland && unzip -o /tmp/kwin_anland.zip)
     # Install the whole .deb set in one transaction. Installing them one by
@@ -193,6 +197,7 @@ echo "INFO: Installing GPU drivers (Anland Mesa for Ubuntu resolute)..."
 GPU_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-layer-26.3.0-winland2/mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz"
 GPU_SHA="2fb10c91479cd45d8b0db36c94c4dbc7844aee0662edfe59a71b6f2464e05da7"
 GPU_TAR="/tmp/anland-mesa.tar.gz"
+GPU_STAMP=/usr/local/lib/winland/mesa-gpu.sha
 # Do not trust DESKTOP_READY here: a previous run could have marked the
 # desktop ready while the Anland Mesa tarball was never applied. KWin then
 # fails with "eglInitialize failed" and the session shows a black screen.
@@ -201,8 +206,9 @@ if [ -s /usr/lib/aarch64-linux-gnu/libgallium-26.3.0-devel.so ] && \
    [ -s /usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so ] && \
    [ -s /usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0 ] && \
    [ -s /usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0 ] && \
-   [ -s /usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so ]; then
-    echo "INFO: GPU drivers already provisioned"
+   [ -s /usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so ] && \
+   [ "$(cat "$GPU_STAMP" 2>/dev/null)" = "$GPU_SHA" ]; then
+    echo "INFO: GPU drivers already provisioned (pinned build)"
 else
     if [ -s "$GPU_TAR" ]; then
         if echo "$GPU_SHA  $GPU_TAR" | sha256sum -c - >/dev/null 2>&1; then
@@ -217,7 +223,7 @@ else
     fi
     if [ ! -s "$GPU_TAR" ]; then
         if command -v curl >/dev/null 2>&1; then
-            curl -fsSL "$GPU_URL" -o "$GPU_TAR" || echo "WARN: curl failed"
+            curl -fsSL --retry 3 --retry-delay 5 "$GPU_URL" -o "$GPU_TAR" || echo "WARN: curl failed"
         elif command -v wget >/dev/null 2>&1; then
             wget -q "$GPU_URL" -O "$GPU_TAR" || echo "WARN: wget failed"
         fi
@@ -249,6 +255,8 @@ else
                 libgbm1 libegl1 libgl1 libglx-mesa0 libvulkan1 libxcb-keysyms1 || true
             if [ -s /usr/lib/aarch64-linux-gnu/libgallium-26.3.0-devel.so ] && \
                [ -s /usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0 ]; then
+                mkdir -p /usr/local/lib/winland
+                printf '%s\n' "$GPU_SHA" > "$GPU_STAMP" 2>/dev/null || true
                 echo "INFO: GPU drivers installed and configured."
             else
                 echo "WARN: Mesa extract incomplete (missing/empty libs)."
@@ -449,7 +457,7 @@ PULSE_SERVER_VAL="unix:/tmp/pulse-socket"
 mkdir -p "$RUNTIME_DIR"
 chmod 700 "$RUNTIME_DIR"
 
-cat >> /root/.bashrc <<'EOF_BASHRC'
+grep -q '^export XDG_SESSION_TYPE=wayland' /root/.bashrc 2>/dev/null || cat >> /root/.bashrc <<'EOF_BASHRC'
 export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=KDE
 export QT_QPA_PLATFORM=wayland

@@ -3,6 +3,7 @@ package com.winland.server
 import android.content.Context
 import android.util.Log
 import com.winland.server.desktop.WinlandDesktopActivity
+import com.winland.server.engine.ChrootInstaller
 import com.winland.server.engine.usecase.DownloadAndExtractRootfsUseCase
 import com.winland.server.engine.usecase.PrepareRunUseCase
 import com.winland.server.engine.usecase.RestartChrootUseCase
@@ -135,6 +136,16 @@ class MainActionCoordinator(
     }
 
     private fun launchDistro(distroId: String, forceRebuild: Boolean, openDesktop: Boolean = true) {
+        // A pending update (the APK version changed since this rootfs
+        // last completed Setup) must be applied first: keep the old
+        // session down and let the card's Update button drive the
+        // idempotent Setup re-run. After the update lands the version
+        // stamp clears the pending state and the normal Run row
+        // returns.
+        if (ChrootInstaller.isSetupUpdatePending(appContext, distroId)) {
+            viewModel.updateDistroStage(distroId, "Update available")
+            return
+        }
         if (!viewModel.tryBeginOperation(MainViewModel.UiOperation.RUN)) {
             if (forceRebuild) viewModel.setRestartingDistro(null)
             showToast("Another operation is running. Wait until it finishes.", false)

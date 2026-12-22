@@ -42,6 +42,35 @@ object ChrootInstaller {
     private fun getMarkerExtracted(distroId: String) = "rootfs_extracted_$distroId"
     private fun getMarkerInstalled(distroId: String) = "rootfs_installed_$distroId"
 
+    fun setupVersionStampFile(context: Context, distroId: String): File =
+        File(context.filesDir, "winland-setup-version-$distroId.txt")
+
+    fun currentVersionName(context: Context): String =
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
+        }.getOrDefault("")
+
+    /**
+     * True when the APK version changed since this rootfs last completed
+     * Setup and the rootfs is already installed: the launch path should
+     * re-run the idempotent Setup pass once so new links/tools reach the
+     * existing rootfs. A missing stamp (pre-stamp installs) counts pending.
+     */
+    fun isSetupUpdatePending(context: Context, distroId: String): Boolean {
+        val filesDir = context.getUnifiedFilesDir()
+        val installedMarker = File("$filesDir/profileInstalled/${getMarkerInstalled(distroId)}")
+        if (!installedMarker.exists()) return false
+        val stamped = runCatching { setupVersionStampFile(context, distroId).readText().trim() }.getOrDefault("")
+        return stamped != currentVersionName(context)
+    }
+
+    fun stampSetupVersion(context: Context, distroId: String) {
+        runCatching {
+            val current = currentVersionName(context)
+            if (current.isNotEmpty()) setupVersionStampFile(context, distroId).writeText(current)
+        }
+    }
+
     data class ChrootStatus(
         val installed: Boolean,
         val ready: Boolean,
@@ -466,6 +495,7 @@ object ChrootInstaller {
                 )
 
                 return if (prootResult.isSuccess && installedMarker.exists()) {
+                    stampSetupVersion(context, distroId)
                     Result.success(Unit)
                 } else {
                     Result.failure(prootResult.exceptionOrNull() ?: IllegalStateException("proot setup did not create marker file"))

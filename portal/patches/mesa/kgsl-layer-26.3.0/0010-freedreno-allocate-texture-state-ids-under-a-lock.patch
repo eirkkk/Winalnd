@@ -1,32 +1,15 @@
-From db28564b6ad64714f5c85418a118b9d19e6e9952 Mon Sep 17 00:00:00 2001
+From fd19774ed4b91421c58923cfab1747cc297e0571 Mon Sep 17 00:00:00 2001
 From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
-Date: Tue, 22 Dec 2026 00:45:00 +0000
+Date: Tue, 22 Dec 2026 11:44:26 +0300
 Subject: [PATCH] freedreno/a6xx: allocate texture state ids under a lock
 
-Sampler views are created directly on the frontend thread, while the
-threaded context deletes samplers and releases sampler views on the driver
-thread, which also creates views of its own for blits. All of them take
-their id from fd6_context::tex_ids, a util_idalloc with no locking, so a
-concurrent allocation and free can lose each other's update of the bitmask
-and hand an id that is still in use to a second view.
-
-The ids are the key of the texture state cache. Two live views with the same
-id share one state object, so a draw samples the other view's texture until
-one of them is destroyed. Firefox, which keeps every 1024x512 piece of a
-window in its own texture, showed pieces of its window in each other's
-places. A test drawing uniquely coloured textures from a churning pool got
-another texture's colour a few times per 20,000 frames, and never with
-GALLIUM_THREAD=0.
-
-Use the thread-safe allocator, as for buffer ids. Also keep id zero unused:
-in fd6_texture_key it means that nothing is bound to the slot.
 ---
  src/gallium/drivers/freedreno/a6xx/fd6_context.h  |  3 ++-
  src/gallium/drivers/freedreno/a6xx/fd6_texture.cc | 13 +++++++------
  2 files changed, 9 insertions(+), 7 deletions(-)
 
 diff --git a/src/gallium/drivers/freedreno/a6xx/fd6_context.h b/src/gallium/drivers/freedreno/a6xx/fd6_context.h
-index e27d81aa..b43677e2 100644
+index e27d81a..b43677e 100644
 --- a/src/gallium/drivers/freedreno/a6xx/fd6_context.h
 +++ b/src/gallium/drivers/freedreno/a6xx/fd6_context.h
 @@ -115,7 +115,8 @@ struct fd6_context {
@@ -40,7 +23,7 @@ index e27d81aa..b43677e2 100644
     bool tex_cache_needs_invalidate;
  
 diff --git a/src/gallium/drivers/freedreno/a6xx/fd6_texture.cc b/src/gallium/drivers/freedreno/a6xx/fd6_texture.cc
-index 3b589568..b43677e2 100644
+index 3b58956..bcfdaad 100644
 --- a/src/gallium/drivers/freedreno/a6xx/fd6_texture.cc
 +++ b/src/gallium/drivers/freedreno/a6xx/fd6_texture.cc
 @@ -262,7 +262,7 @@ fd6_sampler_state_create(struct pipe_context *pctx,
@@ -74,8 +57,8 @@ index 3b589568..b43677e2 100644
  
     pipe_resource_reference(&view->base.texture, NULL);
  
--   util_idalloc_free(&fd6_ctx->tex_ids, view->seqno);
-+   util_idalloc_mt_free(&fd6_ctx->tex_ids, view->seqno);
+-   util_idalloc_free(&fd6_context(ctx)->tex_ids, view->seqno);
++   util_idalloc_mt_free(&fd6_context(ctx)->tex_ids, view->seqno);
  
     free(view);
  }
@@ -99,4 +82,5 @@ index 3b589568..b43677e2 100644
     fd_bo_del(fd6_ctx->bcolor_mem);
     ralloc_free(fd6_ctx->bcolor_cache);
 -- 
-2.54.0
+2.56.1
+

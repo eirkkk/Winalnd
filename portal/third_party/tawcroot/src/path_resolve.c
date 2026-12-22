@@ -5,8 +5,10 @@
  * Algorithm: walk the suffix component-by-component left-to-right. For
  * each non-leaf component (or all components in FOLLOW mode), ask the
  * oracle "is this prefix a symlink?" via readlink. If yes, splice the
- * target into the path, re-fold to collapse any `..`/`.` from the
- * target, and restart the walk from the beginning. If no, continue.
+ * target into the path, re-fold preserving `..`, and restart the walk
+ * from the beginning. If no, continue. A `..` component pops the
+ * previous RESOLVED component in kernel order (wmww/tawc path_walk);
+ * it is never folded textually before the walk.
  *
  * Restarting after each splice is O(N²) in the path-length sense but
  * N is tiny (PATH_MAX = 4096 with usually <10 components), and the
@@ -198,6 +200,47 @@ long tawcroot_path_resolve_symlinks_trusted(char *suf, size_t cap,
 			while (i < suf_len && suf[i] != '/') i++;
 			size_t comp_end = i;
 
+			/* `..` pops the previous RESOLVED component, in
+			 * kernel order — never folded textually before
+			 * the walk (that resolves /lib/../x to /x when
+			 * lib -> usr/lib). Everything before comp_start
+			 * has been walked (or is in the trusted kernel-
+			 * resolved prefix), so a textual pop of the last
+			 * component here IS the resolved pop. At depth
+			 * zero it clamps at the root. Handled in every
+			 * mode so a suffix handed downstream never holds
+			 * a leading `..` that could escape the rootfs or
+			 * a bind src on the host. (wmww/tawc path_walk.) */
+			if (comp_end - comp_start == 2 &&
+			    suf[comp_start] == '.' && suf[comp_start + 1] == '.') {
+				char *tmp = scratch->buf[1];
+				size_t keep = comp_start;
+				while (keep > 0 && suf[keep - 1] == '/') keep--;
+				if (keep > 0) {
+					size_t prev = keep;
+					while (prev > 0 && suf[prev - 1] != '/') prev--;
+					keep = prev;
+					while (keep > 0 && suf[keep - 1] == '/') keep--;
+				}
+				size_t rem = comp_end;
+				while (rem < suf_len && suf[rem] == '/') rem++;
+				size_t rem_len = suf_len - rem;
+				size_t pos = keep + ((keep && rem_len) ? 1 : 0) + rem_len;
+				if (pos >= TAWCROOT_PATH_SCRATCH_SIZE || pos + 1 > cap)
+					return TAWC_ENAMETOOLONG;
+				memcpy(tmp, suf, keep);
+				size_t at = keep;
+				if (keep && rem_len) tmp[at++] = '/';
+				if (rem_len) {
+					memcpy(tmp + at, suf + rem, rem_len);
+					at += rem_len;
+				}
+				tmp[at] = 0;
+				memcpy(suf, tmp, at + 1);
+				walked_symlink = 1;
+				break;   /* restart on the popped suffix */
+			}
+
 			int is_leaf = (comp_end >= suf_len);
 			if (is_leaf && mode != TAWCROOT_PATH_FOLLOW) {
 				/* NOFOLLOW / PARENT_*: don't readlink the leaf;
@@ -297,7 +340,7 @@ long tawcroot_path_resolve_symlinks_trusted(char *suf, size_t cap,
 							st, (size_t)sn, tmp,
 							TAWCROOT_PATH_SCRATCH_SIZE);
 						if (sr < 0) return sr;
-						long fr2 = tawcroot_path_fold_absolute(
+						long fr2 = tawcroot_path_fold_preserve_dotdot(
 							tmp, suf, cap);
 						if (fr2 < 0) return fr2;
 						walked_symlink = 1;
@@ -331,7 +374,7 @@ long tawcroot_path_resolve_symlinks_trusted(char *suf, size_t cap,
 						TAWCROOT_PATH_SCRATCH_SIZE);
 			if (sr < 0) return sr;
 
-			long fr = tawcroot_path_fold_absolute(tmp, suf, cap);
+			long fr = tawcroot_path_fold_preserve_dotdot(tmp, suf, cap);
 			if (fr < 0) return fr;
 
 			walked_symlink = 1;

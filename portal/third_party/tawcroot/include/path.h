@@ -313,6 +313,14 @@ void tawcroot_path_memoize_well_known(void);
  * `path_resolve.c` can re-fold after splicing a symlink target. */
 long tawcroot_path_fold_absolute(const char *path, char *out, size_t out_cap);
 
+/* Walk-preserving fold for path translation: collapses `.` (except a
+ * trailing one) and duplicate slashes but KEEPS `..` components so the
+ * symlink walk pops them against resolved directories in kernel
+ * order. The clamping fold above remains for non-translation callers
+ * that compare folded forms (chroot root, fd-name memo, umount). */
+long tawcroot_path_fold_preserve_dotdot(const char *path, char *out,
+					size_t out_cap);
+
 /* Read the canonical kernel-side host path of `fd` via /proc/self/fd/<fd>.
  * Writes a NUL-terminated string into `out`, strips trailing slashes
  * (matches the supervisor's invariant), and returns the length on

@@ -128,6 +128,17 @@ static const struct tawcroot_bind *route_through_binds(
 		return best;
 	}
 
+	/* A leaf starting with `..` would escape this bind src on the
+	 * host; it really resolves against the guest parent of the
+	 * mountpoint. Decline the route and let the walk pop it in
+	 * guest form. */
+	{
+		size_t k = best->dst_len;
+		while (suf[k] == '/') k++;
+		if (suf[k] == '.' && suf[k + 1] == '.' &&
+		    (suf[k + 2] == '/' || suf[k + 2] == 0)) return 0;
+	}
+
 	/* Rewrite: base_fd = best->src_fd, suffix = bytes after best->dst
 	 * (skipping any leading '/'). */
 	r->base_fd = best->src_fd;
@@ -153,9 +164,8 @@ static const struct tawcroot_bind *route_through_binds(
  * unlink/mkdir/rename even with a trailing slash; the appended '/'
  * alone reproduces their ENOTDIR/EEXIST/EISDIR behavior.
  *
- * A trailing `..` component is NOT a marker: it folds away lexically
- * (see the `..`-after-symlink divergence in notes/tawcroot/status.md
- * §"Accepted syscall-fidelity divergences"). */
+ * A trailing `..` component is NOT a marker here: the walk pops it
+ * against resolved directories (kernel order), so no marker needed. */
 static int has_trailing_dir_marker(const char *p)
 {
 	size_t n = 0;
@@ -369,10 +379,10 @@ tawcroot_path_result tawcroot_path_translate_with_ctx(
 		long jr = join_cwd_rel(cwd_abs, guest_path, joined,
 				       TAWCROOT_PATH_SCRATCH_SIZE);
 		if (jr < 0) { r.err = jr; return r; }
-		long fr = tawcroot_path_fold_absolute(joined, out_suffix, out_cap);
+		long fr = tawcroot_path_fold_preserve_dotdot(joined, out_suffix, out_cap);
 		if (fr < 0) { r.err = fr; return r; }
 	} else {
-		long fr = tawcroot_path_fold_absolute(guest_path, out_suffix, out_cap);
+		long fr = tawcroot_path_fold_preserve_dotdot(guest_path, out_suffix, out_cap);
 		if (fr < 0) { r.err = fr; return r; }
 	}
 
@@ -400,7 +410,7 @@ tawcroot_path_result tawcroot_path_translate_with_ctx(
 			r.err = je;
 			return r;
 		}
-		long rf = tawcroot_path_fold_absolute(tmp, out_suffix, out_cap);
+		long rf = tawcroot_path_fold_preserve_dotdot(tmp, out_suffix, out_cap);
 		if (rf < 0) { r.err = rf; return r; }
 	}
 

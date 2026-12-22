@@ -57,7 +57,7 @@ jobs:
           sudo apt install -y git ccache build-essential devscripts fakeroot quilt git-buildpackage pristine-tar
 
       - name: Cache ccache
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.ccache
           key: ccache-xwayland-ubuntu-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -97,7 +97,7 @@ jobs:
           echo "Xwayland build completed successfully!"
 
       - name: Save ccache
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@v6
         if: always()
         with:
           path: ~/.ccache

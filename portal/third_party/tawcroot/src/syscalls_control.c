@@ -23,6 +23,7 @@
 #include <linux/prctl.h>
 #include <linux/seccomp.h>
 #include <sys/mount.h>
+#include <sys/stat.h>
 #include "path.h"
 #include "path_scratch.h"
 #include "io.h"
@@ -622,22 +623,177 @@ static long handle_mprotect(const tawcroot_syscall_args *args, ucontext_t *uc)
 	return rc;
 }
 
+/* pidfd support for kernels with pidfd_open but no P_PIDFD waitid
+ * (Android 4.19-era backports answer EINVAL to waitid(P_PIDFD) even
+ * for a real pidfd; measured on-device). Denying pidfd_open (the
+ * previous behavior) protects GLib's wait path but leaves Qt's
+ * QProcess child watcher with only disabled poll slots: finished()
+ * never fires, children turn into unreaped zombies, and synchronous
+ * QProcess waits hang the UI thread forever. Emulate the missing
+ * half instead: pidfd_open passes through and records fd -> pid
+ * (validated by dev+ino at lookup, so a closed-and-reused fd can
+ * never alias); waitid(P_PIDFD) becomes a plain P_PID wait on the
+ * recorded pid. pidfds received via SCM_RIGHTS are not in the table
+ * and fall through to the raw syscall (EINVAL on incomplete
+ * kernels, correct behavior elsewhere). pidfd_getfd stays
+ * unimplemented on purpose: it would let guests duplicate our
+ * reserved fds (see fdtab.h). */
+#ifndef TAWC_SYS_pidfd_send_signal
+# define TAWC_SYS_pidfd_send_signal 424
+#endif
+
+#define TAWC_P_PIDFD 3
+#define TAWC_P_PID   1
+
+#define TAWC_PIDFD_TABLE_SIZE 64
+
+struct tawc_pidfd_entry {
+	int fd;
+	unsigned long ino;
+	unsigned long dev;
+	int pid;
+};
+
+static struct tawc_pidfd_entry g_pidfd_table[TAWC_PIDFD_TABLE_SIZE];
+static int g_pidfd_lock;
+
+static void tawc_pidfd_lock_acquire(void)
+{
+	while (__atomic_exchange_n(&g_pidfd_lock, 1, __ATOMIC_ACQUIRE)) {
+		/* Brief spin: sections are a few table scans, no syscalls. */
+		__asm__ volatile("" ::: "memory");
+	}
+}
+
+static void tawc_pidfd_lock_release(void)
+{
+	__atomic_store_n(&g_pidfd_lock, 0, __ATOMIC_RELEASE);
+}
+
+static long handle_pidfd_open(const tawcroot_syscall_args *args, ucontext_t *uc)
+{
+	(void)uc;
+	long fd = TAWC_RAW(TAWC_SYS_pidfd_open, args->a, args->b, 0, 0, 0, 0);
+	if (fd < 0) return fd;
+	long pid = args->a;
+	if (pid == 0)
+		pid = TAWC_RAW(TAWC_SYS_getpid, 0, 0, 0, 0, 0, 0);
+	struct stat st;
+	if (pid > 0 && TAWC_RAW(TAWC_SYS_fstat, fd, (long)&st, 0, 0, 0, 0) == 0) {
+		int slot = -1;
+		tawc_pidfd_lock_acquire();
+		for (int i = 0; i < TAWC_PIDFD_TABLE_SIZE; i++) {
+			if (g_pidfd_table[i].fd == (int)fd) { slot = i; break; }
+			if (slot < 0 && g_pidfd_table[i].pid == 0) slot = i;
+		}
+		if (slot >= 0) {
+			g_pidfd_table[slot].fd = (int)fd;
+			g_pidfd_table[slot].ino = (unsigned long)st.st_ino;
+			g_pidfd_table[slot].dev = (unsigned long)st.st_dev;
+			g_pidfd_table[slot].pid = (int)pid;
+		}
+		tawc_pidfd_lock_release();
+	}
+	return fd;
+}
+
+static int tawc_pidfd_resolve(int fd)
+{
+	struct stat st;
+	if (fd < 0 || TAWC_RAW(TAWC_SYS_fstat, fd, (long)&st, 0, 0, 0, 0) != 0)
+		return -1;
+	int pid = -1;
+	tawc_pidfd_lock_acquire();
+	for (int i = 0; i < TAWC_PIDFD_TABLE_SIZE; i++) {
+		struct tawc_pidfd_entry *e = &g_pidfd_table[i];
+		if (e->pid > 0 && e->fd == fd &&
+		    e->ino == (unsigned long)st.st_ino &&
+		    e->dev == (unsigned long)st.st_dev) {
+			pid = e->pid;
+			break;
+		}
+	}
+	tawc_pidfd_lock_release();
+	if (pid > 0) return pid;
+	/* Received pidfds (SCM_RIGHTS) are not in the table: the kernel
+	 * fdinfo for a pidfd carries a Pid: line on kernels that expose
+	 * it (measured on-device). Only pidfds have one, so a parsed Pid
+	 * is authoritative. */
+	char path[48];
+	const char prefix[] = "/proc/self/fdinfo/";
+	size_t n = sizeof(prefix) - 1;
+	for (size_t i = 0; i < n; i++) path[i] = prefix[i];
+	char digits[16];
+	int nd = 0;
+	unsigned int v = (unsigned int)fd;
+	do { digits[nd++] = (char)('0' + (v % 10)); v /= 10; } while (v);
+	while (nd > 0) path[n++] = digits[--nd];
+	path[n] = '\0';
+	long f = TAWC_RAW(TAWC_SYS_openat, -100 /* AT_FDCWD */, (long)path, 0, 0, 0, 0);
+	if (f < 0) return -1;
+	char buf[512];
+	long total = 0;
+	for (;;) {
+		long r = TAWC_RAW(TAWC_SYS_read, f, (long)(buf + total),
+				  (long)(sizeof(buf) - 1 - (size_t)total), 0, 0, 0);
+		if (r <= 0) break;
+		total += r;
+		if (total >= (long)sizeof(buf) - 1) break;
+	}
+	TAWC_RAW(TAWC_SYS_close, f, 0, 0, 0, 0, 0);
+	if (total <= 0) return -1;
+	buf[total] = '\0';
+	for (long i = 0; i + 4 <= total; i++) {
+		if (buf[i] == 'P' && buf[i + 1] == 'i' && buf[i + 2] == 'd' &&
+		    buf[i + 3] == ':') {
+			long j = i + 4;
+			while (j < total && (buf[j] == ' ' || buf[j] == '\t')) j++;
+			long val = 0;
+			int any = 0;
+			while (j < total && buf[j] >= '0' && buf[j] <= '9') {
+				val = val * 10 + (buf[j] - '0');
+				j++;
+				any = 1;
+			}
+			if (any && val > 0 && val <= 0x7fffffff) return (int)val;
+		}
+	}
+	return -1;
+}
+
+static long handle_waitid(const tawcroot_syscall_args *args, ucontext_t *uc)
+{
+	(void)uc;
+	if ((int)args->a != TAWC_P_PIDFD)
+		return TAWC_RAW(TAWC_SYS_waitid, args->a, args->b, args->c,
+				args->d, args->e, args->f);
+	int pid = tawc_pidfd_resolve((int)args->b);
+	if (pid <= 0)
+		return TAWC_RAW(TAWC_SYS_waitid, args->a, args->b, args->c,
+				args->d, args->e, args->f);
+	return TAWC_RAW(TAWC_SYS_waitid, TAWC_P_PID, pid, args->c,
+			args->d, args->e, args->f);
+}
+
+static long handle_pidfd_send_signal(const tawcroot_syscall_args *args,
+				     ucontext_t *uc)
+{
+	(void)uc;
+	return TAWC_RAW(TAWC_SYS_pidfd_send_signal, args->a, args->b,
+			args->c, args->d, 0, 0);
+}
+
 void tawcroot_control_register(void)
 {
 	tawcroot_dispatch_install(TAWC_SYS_mprotect, handle_mprotect);
 	tawcroot_dispatch_install(TAWC_SYS_set_robust_list, handle_set_robust_list);
 	tawcroot_dispatch_install(TAWC_SYS_get_robust_list, handle_get_robust_list);
-	/* Some Android 4.19 kernels backport pidfd_open but not P_PIDFD
-	 * waitid. GLib then selects pidfds and loses child exit status.
-	 * Probe a closed, non-negative fd: supported kernels return EBADF,
-	 * incomplete kernels EINVAL (a negative id is EINVAL everywhere, which
-	 * once disabled pidfds on every kernel and broke Steam's lsof check).
-	 * Do not emulate waits using a racy fd-to-PID lookup. On incomplete
-	 * kernels expose pidfd_open as unavailable so callers use their
-	 * ordinary SIGCHLD/waitpid path. New kernels stay native. */
-	if (TAWC_RAW(TAWC_SYS_waitid, 3 /* P_PIDFD */, 0x3fffffff, 0,
-	             5 /* WEXITED | WNOHANG */, 0, 0) == TAWC_EINVAL)
-		tawcroot_dispatch_install(TAWC_SYS_pidfd_open, tawcroot_deny_enosys);
+	/* pidfd: emulate waitid(P_PIDFD) on incomplete kernels instead of
+	 * denying pidfd_open (see the emulation block above). */
+	tawcroot_dispatch_install(TAWC_SYS_pidfd_open, handle_pidfd_open);
+	tawcroot_dispatch_install(TAWC_SYS_waitid, handle_waitid);
+	tawcroot_dispatch_install(TAWC_SYS_pidfd_send_signal,
+				  handle_pidfd_send_signal);
 	tawcroot_dispatch_install(TAWC_SYS_seccomp,         handle_seccomp);
 	tawcroot_dispatch_install(TAWC_SYS_prctl,           handle_prctl);
 	tawcroot_dispatch_install(TAWC_SYS_rt_sigaction,    handle_rt_sigaction);

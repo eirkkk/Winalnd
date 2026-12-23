@@ -20,8 +20,10 @@
 #include <stdint.h>
 #include <ucontext.h>
 #include <linux/filter.h>
+#include <linux/prctl.h>
 #include <linux/seccomp.h>
 #include <sys/mount.h>
+#include <sys/stat.h>
 #include "path.h"
 #include "path_scratch.h"
 #include "io.h"
@@ -31,18 +33,13 @@
 #include "dispatch.h"
 #include "errno_neg.h"
 #include "identity.h"
+#include "loader_exec.h"
+#include "namespace.h"
 #include "raw_sys.h"
 #include "signal_shadow.h"
 #include "syscalls_control.h"
 #include "sysnr.h"
 #include "usercopy.h"
-
-#ifndef PR_GET_SECCOMP
-# define PR_GET_SECCOMP 21
-#endif
-#ifndef PR_SET_SECCOMP
-# define PR_SET_SECCOMP 22
-#endif
 
 #ifndef SIGSYS
 # define SIGSYS 31
@@ -90,25 +87,37 @@ static long handle_prctl(const tawcroot_syscall_args *args, ucontext_t *uc)
 {
 	(void)uc;
 	int op = (int)args->a;
+	/* Tawcroot sets the real PR_SET_NO_NEW_PRIVS on itself (the
+	 * unprivileged-seccomp prerequisite, filter.c) and the guest
+	 * inherits it across execve, so the kernel flag always reads 1.
+	 * Report the guest's own intent instead (shadow in identity,
+	 * carried across execve with the identity snapshot): otherwise
+	 * setuid helpers such as sudo refuse to run at all ("The \"no new
+	 * privileges\" flag is set..."), which breaks every sudo apt/dpkg
+	 * flow in desktop sessions. Mirrors patched PRoot's
+	 * tracee->no_new_privs handling. Setting never touches the real
+	 * flag: it is already 1, and clearing it in the shadow must not
+	 * (and cannot) clear the real one seccomp depends on. */
+	if (op == PR_GET_NO_NEW_PRIVS)
+		return tawcroot_identity_no_new_privs();
+	if (op == PR_SET_NO_NEW_PRIVS) {
+		tawcroot_identity_set_no_new_privs(args->b != 0);
+		return 0;
+	}
 	if (op == PR_SET_SECCOMP)
 		return args->b == SECCOMP_MODE_FILTER && args->c ? accept_guest_filter(args->c) : TAWC_EINVAL;
-	/* NNP is set for tawcroot's own seccomp filter and is sticky in the kernel,
-	 * but the guest never set it. Report the guest's value (0) like proot does,
-	 * otherwise guest sudo refuses to gain setuid privileges. */
-	if (op == 39 /* PR_GET_NO_NEW_PRIVS */)
-		return 0;
-	if (op == 36 /* PR_GET_KEEPCAPS */)
+	if (op == PR_GET_KEEPCAPS)
 		return tawcroot_identity_keepcaps();
 	long rv = TAWC_RAW(TAWC_SYS_prctl, args->a, args->b, args->c,
 			   args->d, args->e, 0);
 	/* Android refuses these to apps; fake root answers them like
 	 * the kernel answers root (see identity.c). */
-	if (op == 8 /* PR_SET_KEEPCAPS */ &&
+	if (op == PR_SET_KEEPCAPS &&
 	    (rv == 0 || (rv == TAWC_EPERM && args->b <= 1))) {
 		tawcroot_identity_set_keepcaps((int)args->b);
 		return 0;
 	}
-	if ((op == 24 /* PR_CAPBSET_DROP */ || op == 28 /* PR_SET_SECUREBITS */) &&
+	if ((op == PR_CAPBSET_DROP || op == PR_SET_SECUREBITS) &&
 	    rv == TAWC_EPERM && tawcroot_identity_fake_caps())
 		return 0;
 	return rv;
@@ -441,9 +450,15 @@ static long handle_mount(const tawcroot_syscall_args *args, ucontext_t *uc)
 	if (!target) return TAWC_EFAULT;
 	if (flags & MS_REMOUNT) {
 		if (flags & MS_BIND)
-			return tawcroot_path_bind_set_ro(target, (flags & MS_RDONLY) != 0);
+			return tawcroot_path_bind_set_ro(target, (flags & MS_RDONLY) != 0, 0);
 		return 0;
 	}
+	/* A namespace file has no host inode to bind: the mount point
+	 * bubblewrap made becomes a bind of itself, so the mount is listed
+	 * (bubblewrap re-reads mountinfo for it) and the file stays the
+	 * handle a later setns joins (namespace.c). */
+	if ((flags & MS_BIND) && tawcroot_namespace_bind_source((const char *)args->a))
+		return tawcroot_path_bind_guest(target, target, 0);
 	if (flags & MS_BIND)
 		return tawcroot_path_bind_guest((const char *)args->a, target,
 						(flags & MS_REC) != 0);
@@ -465,6 +480,73 @@ static long handle_mount(const tawcroot_syscall_args *args, ucontext_t *uc)
 		if (e < 0) return e;
 		return tawcroot_path_bind_host(dir, target, ro);
 	}
+	return 0;
+}
+
+/* mount_setattr(2), the new mount API's remount: bubblewrap 0.13 sets a
+ * bind's attributes this way, on an O_PATH fd of the destination
+ * (dfd, "", AT_EMPTY_PATH | AT_RECURSIVE), and builds that assume
+ * kernel 5.12+ have no mount(MS_REMOUNT) fallback. Like a bind remount
+ * in handle_mount, read-only sets or clears the bind's read-only bit,
+ * below it as well with AT_RECURSIVE; nosuid, nodev, noexec, atime and
+ * propagation succeed without effect. An idmapped mount needs
+ * privileges no app has. */
+#define TAWC_AT_SYMLINK_NOFOLLOW 0x100
+#define TAWC_AT_NO_AUTOMOUNT     0x800
+#define TAWC_AT_EMPTY_PATH       0x1000
+#define TAWC_AT_RECURSIVE        0x8000
+#define TAWC_MOUNT_ATTR_RDONLY   0x00000001ULL
+#define TAWC_MOUNT_ATTR_IDMAP    0x00100000ULL
+
+struct tawc_mount_attr {
+	uint64_t attr_set;
+	uint64_t attr_clr;
+	uint64_t propagation;
+	uint64_t userns_fd;
+};
+
+static long handle_mount_setattr(const tawcroot_syscall_args *args, ucontext_t *uc)
+{
+	(void)uc;
+	const int dfd = (int)args->a;
+	const char *path = (const char *)args->b;
+	const unsigned long flags = (unsigned long)args->c;
+	const size_t size = (size_t)args->e;
+	if (flags & ~(unsigned long)(TAWC_AT_EMPTY_PATH | TAWC_AT_RECURSIVE |
+				     TAWC_AT_SYMLINK_NOFOLLOW | TAWC_AT_NO_AUTOMOUNT))
+		return TAWC_EINVAL;
+	if (!args->d || size < sizeof(struct tawc_mount_attr)) return TAWC_EINVAL;
+	if (size > 4096) return TAWC_E2BIG;
+	struct tawc_mount_attr attr;
+	if (tawc_copy_from_guest(&attr, sizeof attr, (const void *)args->d) < 0)
+		return TAWC_EFAULT;
+	if (attr.attr_set & attr.attr_clr) return TAWC_EINVAL;
+	if ((attr.attr_set | attr.attr_clr) & TAWC_MOUNT_ATTR_IDMAP) return TAWC_EPERM;
+	if (!path) return TAWC_EFAULT;
+
+	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+	char *rel = scratch->buf[0], *target = scratch->buf[1];
+	const size_t cap = TAWCROOT_PATH_SCRATCH_SIZE;
+	long e = tawc_copy_string_from_guest(rel, cap, path);
+	if (e < 0) return e;
+	size_t pos = 0;
+	if (rel[0] == '/' || (dfd == AT_FDCWD && rel[0])) {
+		if (tawc_str_append(target, cap, &pos, rel)) return TAWC_ENAMETOOLONG;
+	} else {
+		if (!rel[0] && !(flags & TAWC_AT_EMPTY_PATH)) return TAWC_ENOENT;
+		if (dfd < 0) return TAWC_EBADF;
+		/* The fd's mount, as bubblewrap 0.12 mounts onto it. */
+		if (tawc_str_append(target, cap, &pos, "/proc/self/fd/") ||
+		    tawc_str_append_dec(target, cap, &pos, dfd) ||
+		    (rel[0] && (tawc_str_append(target, cap, &pos, "/") ||
+				tawc_str_append(target, cap, &pos, rel))))
+			return TAWC_ENAMETOOLONG;
+	}
+	const int recursive = (flags & TAWC_AT_RECURSIVE) != 0;
+	if (attr.attr_set & TAWC_MOUNT_ATTR_RDONLY)
+		return tawcroot_path_bind_set_ro(target, 1, recursive);
+	if (attr.attr_clr & TAWC_MOUNT_ATTR_RDONLY)
+		return tawcroot_path_bind_set_ro(target, 0, recursive);
 	return 0;
 }
 
@@ -494,21 +576,224 @@ static long handle_umount2(const tawcroot_syscall_args *args, ucontext_t *uc)
 	return 0;
 }
 
+#define TAWC_PROT_GROWSDOWN 0x01000000L
+#define TAWC_PROT_GROWSUP   0x02000000L
+
+/* Never used as memory: only a stack pointer value that lies outside every
+ * guest stack while signals are blocked. */
+static unsigned char g_side_sp[64] __attribute__((aligned(16)));
+
+/* mprotect(PROT_GROWSDOWN) reaches us only from glibc making the main
+ * stack executable (an execstack library at startup, or the
+ * glibc.rtld.execstack=2 tunable). Two things stop it natively:
+ *   - the loader's stack is a plain mapping, not VM_GROWSDOWN, so the
+ *     kernel answers EINVAL;
+ *   - SELinux checks execstack, which apps never get, instead of
+ *     execmem whenever the mapping holds the caller's SP.
+ * Apply the kernel's GROWSDOWN range (from the bottom of the stack up to
+ * the requested end) with SP parked outside the stack. Anything else gets
+ * the kernel's own answer. */
+static long handle_mprotect(const tawcroot_syscall_args *args, ucontext_t *uc)
+{
+	(void)uc;
+	const uintptr_t addr = (uintptr_t)args->a;
+	const size_t len = (size_t)args->b;
+	long prot = args->c;
+	const size_t page = tawcroot_loader_page_size();
+	uintptr_t lo, hi;
+	tawcroot_loader_guest_stack(&lo, &hi);
+
+	const uintptr_t end = addr + ((len + page - 1) & ~(uintptr_t)(page - 1));
+	if (!(prot & TAWC_PROT_GROWSDOWN) || (prot & TAWC_PROT_GROWSUP) ||
+	    !lo || !len || (addr & (page - 1)) || addr < lo || addr >= hi ||
+	    end <= addr || end > hi)
+		return TAWC_RAW(TAWC_SYS_mprotect, args->a, args->b, args->c,
+				0, 0, 0);
+
+	prot &= ~TAWC_PROT_GROWSDOWN;
+	uint64_t all = ~0ULL, old = 0;
+	long rc = TAWC_RAW(TAWC_SYS_rt_sigprocmask, SIG_SETMASK, (long)&all,
+			   (long)&old, 8, 0, 0);
+	if (rc < 0) return rc;
+	rc = tawcroot_arch_syscall3_on_sp(TAWC_SYS_mprotect, (long)lo,
+					  (long)(end - lo), prot,
+					  (uintptr_t)(g_side_sp + sizeof g_side_sp));
+	(void)TAWC_RAW(TAWC_SYS_rt_sigprocmask, SIG_SETMASK, (long)&old, 0, 8,
+		       0, 0);
+	return rc;
+}
+
+/* pidfd support for kernels with pidfd_open but no P_PIDFD waitid
+ * (Android 4.19-era backports answer EINVAL to waitid(P_PIDFD) even
+ * for a real pidfd; measured on-device). Denying pidfd_open (the
+ * previous behavior) protects GLib's wait path but leaves Qt's
+ * QProcess child watcher with only disabled poll slots: finished()
+ * never fires, children turn into unreaped zombies, and synchronous
+ * QProcess waits hang the UI thread forever. Emulate the missing
+ * half instead: pidfd_open passes through and records fd -> pid
+ * (validated by dev+ino at lookup, so a closed-and-reused fd can
+ * never alias); waitid(P_PIDFD) becomes a plain P_PID wait on the
+ * recorded pid. pidfds received via SCM_RIGHTS are not in the table
+ * and fall through to the raw syscall (EINVAL on incomplete
+ * kernels, correct behavior elsewhere). pidfd_getfd stays
+ * unimplemented on purpose: it would let guests duplicate our
+ * reserved fds (see fdtab.h). */
+#ifndef TAWC_SYS_pidfd_send_signal
+# define TAWC_SYS_pidfd_send_signal 424
+#endif
+
+#define TAWC_P_PIDFD 3
+#define TAWC_P_PID   1
+
+#define TAWC_PIDFD_TABLE_SIZE 64
+
+struct tawc_pidfd_entry {
+	int fd;
+	unsigned long ino;
+	unsigned long dev;
+	int pid;
+};
+
+static struct tawc_pidfd_entry g_pidfd_table[TAWC_PIDFD_TABLE_SIZE];
+static int g_pidfd_lock;
+
+static void tawc_pidfd_lock_acquire(void)
+{
+	while (__atomic_exchange_n(&g_pidfd_lock, 1, __ATOMIC_ACQUIRE)) {
+		/* Brief spin: sections are a few table scans, no syscalls. */
+		__asm__ volatile("" ::: "memory");
+	}
+}
+
+static void tawc_pidfd_lock_release(void)
+{
+	__atomic_store_n(&g_pidfd_lock, 0, __ATOMIC_RELEASE);
+}
+
+static long handle_pidfd_open(const tawcroot_syscall_args *args, ucontext_t *uc)
+{
+	(void)uc;
+	long fd = TAWC_RAW(TAWC_SYS_pidfd_open, args->a, args->b, 0, 0, 0, 0);
+	if (fd < 0) return fd;
+	long pid = args->a;
+	if (pid == 0)
+		pid = TAWC_RAW(TAWC_SYS_getpid, 0, 0, 0, 0, 0, 0);
+	struct stat st;
+	if (pid > 0 && TAWC_RAW(TAWC_SYS_fstat, fd, (long)&st, 0, 0, 0, 0) == 0) {
+		int slot = -1;
+		tawc_pidfd_lock_acquire();
+		for (int i = 0; i < TAWC_PIDFD_TABLE_SIZE; i++) {
+			if (g_pidfd_table[i].fd == (int)fd) { slot = i; break; }
+			if (slot < 0 && g_pidfd_table[i].pid == 0) slot = i;
+		}
+		if (slot >= 0) {
+			g_pidfd_table[slot].fd = (int)fd;
+			g_pidfd_table[slot].ino = (unsigned long)st.st_ino;
+			g_pidfd_table[slot].dev = (unsigned long)st.st_dev;
+			g_pidfd_table[slot].pid = (int)pid;
+		}
+		tawc_pidfd_lock_release();
+	}
+	return fd;
+}
+
+static int tawc_pidfd_resolve(int fd)
+{
+	struct stat st;
+	if (fd < 0 || TAWC_RAW(TAWC_SYS_fstat, fd, (long)&st, 0, 0, 0, 0) != 0)
+		return -1;
+	int pid = -1;
+	tawc_pidfd_lock_acquire();
+	for (int i = 0; i < TAWC_PIDFD_TABLE_SIZE; i++) {
+		struct tawc_pidfd_entry *e = &g_pidfd_table[i];
+		if (e->pid > 0 && e->fd == fd &&
+		    e->ino == (unsigned long)st.st_ino &&
+		    e->dev == (unsigned long)st.st_dev) {
+			pid = e->pid;
+			break;
+		}
+	}
+	tawc_pidfd_lock_release();
+	if (pid > 0) return pid;
+	/* Received pidfds (SCM_RIGHTS) are not in the table: the kernel
+	 * fdinfo for a pidfd carries a Pid: line on kernels that expose
+	 * it (measured on-device). Only pidfds have one, so a parsed Pid
+	 * is authoritative. */
+	char path[48];
+	const char prefix[] = "/proc/self/fdinfo/";
+	size_t n = sizeof(prefix) - 1;
+	for (size_t i = 0; i < n; i++) path[i] = prefix[i];
+	char digits[16];
+	int nd = 0;
+	unsigned int v = (unsigned int)fd;
+	do { digits[nd++] = (char)('0' + (v % 10)); v /= 10; } while (v);
+	while (nd > 0) path[n++] = digits[--nd];
+	path[n] = '\0';
+	long f = TAWC_RAW(TAWC_SYS_openat, -100 /* AT_FDCWD */, (long)path, 0, 0, 0, 0);
+	if (f < 0) return -1;
+	char buf[512];
+	long total = 0;
+	for (;;) {
+		long r = TAWC_RAW(TAWC_SYS_read, f, (long)(buf + total),
+				  (long)(sizeof(buf) - 1 - (size_t)total), 0, 0, 0);
+		if (r <= 0) break;
+		total += r;
+		if (total >= (long)sizeof(buf) - 1) break;
+	}
+	TAWC_RAW(TAWC_SYS_close, f, 0, 0, 0, 0, 0);
+	if (total <= 0) return -1;
+	buf[total] = '\0';
+	for (long i = 0; i + 4 <= total; i++) {
+		if (buf[i] == 'P' && buf[i + 1] == 'i' && buf[i + 2] == 'd' &&
+		    buf[i + 3] == ':') {
+			long j = i + 4;
+			while (j < total && (buf[j] == ' ' || buf[j] == '\t')) j++;
+			long val = 0;
+			int any = 0;
+			while (j < total && buf[j] >= '0' && buf[j] <= '9') {
+				val = val * 10 + (buf[j] - '0');
+				j++;
+				any = 1;
+			}
+			if (any && val > 0 && val <= 0x7fffffff) return (int)val;
+		}
+	}
+	return -1;
+}
+
+static long handle_waitid(const tawcroot_syscall_args *args, ucontext_t *uc)
+{
+	(void)uc;
+	if ((int)args->a != TAWC_P_PIDFD)
+		return TAWC_RAW(TAWC_SYS_waitid, args->a, args->b, args->c,
+				args->d, args->e, args->f);
+	int pid = tawc_pidfd_resolve((int)args->b);
+	if (pid <= 0)
+		return TAWC_RAW(TAWC_SYS_waitid, args->a, args->b, args->c,
+				args->d, args->e, args->f);
+	return TAWC_RAW(TAWC_SYS_waitid, TAWC_P_PID, pid, args->c,
+			args->d, args->e, args->f);
+}
+
+static long handle_pidfd_send_signal(const tawcroot_syscall_args *args,
+				     ucontext_t *uc)
+{
+	(void)uc;
+	return TAWC_RAW(TAWC_SYS_pidfd_send_signal, args->a, args->b,
+			args->c, args->d, 0, 0);
+}
+
 void tawcroot_control_register(void)
 {
+	tawcroot_dispatch_install(TAWC_SYS_mprotect, handle_mprotect);
 	tawcroot_dispatch_install(TAWC_SYS_set_robust_list, handle_set_robust_list);
 	tawcroot_dispatch_install(TAWC_SYS_get_robust_list, handle_get_robust_list);
-	/* Some Android 4.19 kernels backport pidfd_open but not P_PIDFD
-	 * waitid. GLib then selects pidfds and loses child exit status.
-	 * Probe a closed, non-negative fd: supported kernels return EBADF,
-	 * incomplete kernels EINVAL (a negative id is EINVAL everywhere, which
-	 * once disabled pidfds on every kernel and broke Steam's lsof check).
-	 * Do not emulate waits using a racy fd-to-PID lookup. On incomplete
-	 * kernels expose pidfd_open as unavailable so callers use their
-	 * ordinary SIGCHLD/waitpid path. New kernels stay native. */
-	if (TAWC_RAW(TAWC_SYS_waitid, 3 /* P_PIDFD */, 0x3fffffff, 0,
-	             5 /* WEXITED | WNOHANG */, 0, 0) == TAWC_EINVAL)
-		tawcroot_dispatch_install(TAWC_SYS_pidfd_open, tawcroot_deny_enosys);
+	/* pidfd: emulate waitid(P_PIDFD) on incomplete kernels instead of
+	 * denying pidfd_open (see the emulation block above). */
+	tawcroot_dispatch_install(TAWC_SYS_pidfd_open, handle_pidfd_open);
+	tawcroot_dispatch_install(TAWC_SYS_waitid, handle_waitid);
+	tawcroot_dispatch_install(TAWC_SYS_pidfd_send_signal,
+				  handle_pidfd_send_signal);
 	tawcroot_dispatch_install(TAWC_SYS_seccomp,         handle_seccomp);
 	tawcroot_dispatch_install(TAWC_SYS_prctl,           handle_prctl);
 	tawcroot_dispatch_install(TAWC_SYS_rt_sigaction,    handle_rt_sigaction);
@@ -547,6 +832,19 @@ void tawcroot_control_register(void)
 	 * going forward, keeping the guest off the risky syscall entirely. */
 	tawcroot_dispatch_install(TAWC_SYS_clone3,          tawcroot_deny_enosys);
 
+	/* Landlock: report it as missing, as on a kernel built without it.
+	 * tawcroot's own emulation runs inside the guest process, so a
+	 * Landlock domain would confine us too: path translation opens host
+	 * paths the guest's rules never name, and on 6.7+ kernels a TCP
+	 * connect rule cuts off fakeroot-tcp's faked (xz 5.6+ sandboxes
+	 * itself, so every makepkg .pkg.tar.xz failed with "libfakeroot:
+	 * connect: Permission denied"). Landlock users treat ENOSYS as
+	 * "unsupported" and run unsandboxed. add_rule and restrict_self are
+	 * denied too, for a ruleset fd inherited from outside tawcroot. */
+	tawcroot_dispatch_install(TAWC_SYS_landlock_create_ruleset, tawcroot_deny_enosys);
+	tawcroot_dispatch_install(TAWC_SYS_landlock_add_rule,       tawcroot_deny_enosys);
+	tawcroot_dispatch_install(TAWC_SYS_landlock_restrict_self,  tawcroot_deny_enosys);
+
 	/* Never trap exit(2): musl unmaps a dying thread's stack before the
 	 * syscall. SIGSYS delivery then has no stack and kills the process. */
 
@@ -563,8 +861,8 @@ void tawcroot_control_register(void)
 	 * the path view (handle_mount, namespace.c); pivot_root and chroot
 	 * swap its root (chroot.c). */
 	tawcroot_dispatch_install(TAWC_SYS_mount,           handle_mount);
-	/* PRoot parity: namespace joins succeed without effect (there are
-	 * no other namespaces to join). */
 	tawcroot_dispatch_install(TAWC_SYS_umount2,         handle_umount2);
-	tawcroot_dispatch_install(TAWC_SYS_setns,           tawcroot_answer_zero);
+	tawcroot_dispatch_install(TAWC_SYS_mount_setattr,   handle_mount_setattr);
+	/* setns: namespace.c (joins succeed; a user-ns join carries the
+	 * nesting limit). */
 }

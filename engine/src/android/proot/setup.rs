@@ -68,12 +68,24 @@ pub struct SetupOptions {
 pub type SetupCompletionCallback = Arc<dyn Fn() + Send + Sync + 'static>;
 
 const KWIN_WRAPPER: &str = include_str!("../../../assets/localdesktop-kwin-wrapper-v2.sh");
-/// Dolphin's Qt Wayland shm path loses the wl_shm pool fd through this
-/// PRoot/Anland stack ("file descriptor expected ... create_pool"), so the
-/// first window either hangs or dies. XWayland presentation is fixed; run
-/// Dolphin on XCB until the shm transport is repaired. KIO workers and
-/// dialogs inherit the same platform and stay usable.
-const DOLPHIN_WRAPPER: &str = r#"#!/bin/sh
+/// Dolphin's first window intermittently hangs on XCB: XWayland
+/// presentation sometimes never presents the first frame (empty/
+/// transparent window that KWin eventually marks Not Responding),
+/// while native Wayland-EGL presentation on Anland/KGSL sessions
+/// paints reliably. On QPainter/software sessions EGL buffer
+/// integration may be unavailable and Qt would fall back to wl_shm,
+/// whose pool fd is lost through this PRoot/Anland stack ("file
+/// descriptor expected ... create_pool") - keep the XCB escape hatch
+/// there. The wrapper variant is selected host-side by the active
+/// renderer at sync time (the guest env exports ANLAND=1 in both
+/// session templates, so it cannot discriminate); KIO workers and
+/// dialogs inherit the selected platform and stay usable.
+const DOLPHIN_WRAPPER_WAYLAND: &str = r#"#!/bin/sh
+export QT_QPA_PLATFORM=wayland
+exec /usr/bin/dolphin "$@"
+"#;
+
+const DOLPHIN_WRAPPER_XCB: &str = r#"#!/bin/sh
 export QT_QPA_PLATFORM=xcb
 exec /usr/bin/dolphin "$@"
 "#;
@@ -3180,9 +3192,9 @@ fn upsert_kconfig(path: &Path, group: &str, key: &str, value: &str) {
 /// Dolphin's first launch asks Baloo whether indexing is enabled and KIO
 /// probes every Places entry (including the phone-storage bookmark). With
 /// KWin's default ping timeout the window can be marked "Not Responding"
-/// while Qt is still warming up. Its Qt Wayland shm path also loses the
-/// wl_shm pool fd in this PRoot/Anland stack, so the launcher wrapper runs
-/// Dolphin on XCB (XWayland) instead. Keep these guards outside the heavy
+/// while Qt is still warming up. Its first-frame presentation is also
+/// platform-fragile in this stack, so the launcher wrapper picks the
+/// platform per renderer (see DOLPHIN_WRAPPER). Keep these guards outside the heavy
 /// first-run marker; they are small, idempotent files.
 fn sync_desktop_file_manager_config(fs_root: &Path) {
     for user in ["desktop", "winland"] {
@@ -3220,6 +3232,31 @@ fn sync_desktop_file_manager_config(fs_root: &Path) {
             "[Desktop Entry]\nType=Application\nName=Baloo File Indexer\n\
              Exec=/usr/bin/baloo_file\nHidden=true\n",
         );
+
+        // KSycoca may resolve the stock Exec=dolphin to /usr/bin/dolphin
+        // directly, bypassing the PATH wrapper. A per-user desktop file
+        // with an absolute Exec makes the wrapper authoritative for
+        // taskbar and menu launches alike.
+        let dolphin_desktop_src =
+            fs_root.join("usr/share/applications/org.kde.dolphin.desktop");
+        if let Ok(text) = fs::read_to_string(&dolphin_desktop_src) {
+            let mut replaced = false;
+            let mut out = String::with_capacity(text.len());
+            for line in text.lines() {
+                if line.starts_with("Exec=") && !replaced {
+                    out.push_str("Exec=/usr/local/bin/dolphin %u\n");
+                    replaced = true;
+                } else {
+                    out.push_str(line);
+                    out.push('\n');
+                }
+            }
+            if replaced {
+                let apps = home.join(".local/share/applications");
+                let _ = fs::create_dir_all(&apps);
+                let _ = fs::write(apps.join("org.kde.dolphin.desktop"), out);
+            }
+        }
 
         // Keep phone storage reachable without making Dolphin's first window
         // stat the Android bind through a Places entry. The bind can be slow
@@ -3283,10 +3320,34 @@ fn sync_desktop_file_manager_config(fs_root: &Path) {
             }
         }
     }
-    // The Wayland shm transport drops the pool fd in this stack, which is the
-    // actual first-window hang. Keep the X11 escape hatch installed on every
-    // launch, not only on first-run asset sync.
-    write_executable(&fs_root.join("usr/local/bin/dolphin"), DOLPHIN_WRAPPER);
+    // Keep the platform-selecting Dolphin wrapper installed on every
+    // launch, not only on first-run asset sync (see DOLPHIN_WRAPPER_*).
+    // The variant follows the durable renderer choice: Anland/KGSL
+    // sessions present reliably on Wayland-EGL, QPainter/software
+    // sessions keep the XCB escape hatch for the wl_shm fd loss.
+    let dolphin_wrapper = match crate::android::anland::active_renderer() {
+        crate::android::anland::RendererKind::Anland => DOLPHIN_WRAPPER_WAYLAND,
+        crate::android::anland::RendererKind::Smithay => DOLPHIN_WRAPPER_XCB,
+    };
+    write_executable(&fs_root.join("usr/local/bin/dolphin"), dolphin_wrapper);
+
+    // Dolphin's first window spawns Samba's testparm/net helpers via
+    // QProcess and waits for them during startup; in this stack the
+    // completion never reaches the waiting code (the child watcher
+    // has no working exit notification even with pidfd emulation),
+    // so the window paints once and then freezes (KWin eventually
+    // marks it Not Responding, the helper left behind as a zombie).
+    // Hide both helpers the way the touchpad KCM is disabled above;
+    // the startup probes then fail fast and Dolphin opens
+    // responsively. Reinstalling samba restores the binaries, and
+    // the next sync hides them again.
+    for helper in ["testparm", "net"] {
+        let bin = fs_root.join("usr/bin").join(helper);
+        let disabled = bin.with_extension("portal-disabled");
+        if bin.is_file() && !disabled.exists() {
+            let _ = fs::rename(&bin, &disabled);
+        }
+    }
 }
 
 /// Ensure the guest-side mount targets for the sensor/GPS bridges exist

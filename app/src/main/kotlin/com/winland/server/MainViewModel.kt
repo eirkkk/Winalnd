@@ -522,7 +522,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // GPU sysfs nodes are SELinux-denied to this app on most devices.
+    // Re-probing them on every (1s) telemetry tick floods logcat with
+    // avc audit lines, so probe once, remember the working node, and
+    // stop probing entirely after repeated misses.
+    private var gpuSourcePath: String? = null
+    private var gpuProbeMisses = 0
+
     private fun readGpuUsagePercent(): Float? {
+        gpuSourcePath?.let { cached ->
+            val value = readSingleLine(cached)
+            if (value != null) {
+                gpuProbeMisses = 0
+                parseGpuUsage(value)?.let { return it }
+            }
+            // Previously working node unreadable/unparsable now: forget
+            // it and fall through to a bounded re-probe.
+            gpuSourcePath = null
+        }
+        if (gpuProbeMisses >= 3) {
+            return null
+        }
         val candidates = listOf(
             "/sys/class/kgsl/kgsl-3d0/gpubusy",
             "/sys/class/devfreq/gpu/load",
@@ -531,9 +551,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         for (path in candidates) {
             val value = readSingleLine(path) ?: continue
-            parseGpuUsage(value)?.let { return it }
+            val parsed = parseGpuUsage(value) ?: continue
+            gpuSourcePath = path
+            gpuProbeMisses = 0
+            return parsed
         }
 
+        gpuProbeMisses++
         return null
     }
 

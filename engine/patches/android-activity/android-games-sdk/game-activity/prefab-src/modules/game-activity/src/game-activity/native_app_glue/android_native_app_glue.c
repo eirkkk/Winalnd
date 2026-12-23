@@ -340,8 +340,28 @@ static void android_app_set_window(struct android_app* android_app, ANativeWindo
     if (window != NULL) {
         android_app_write_cmd(android_app, APP_CMD_INIT_WINDOW);
     }
-    while (android_app->window != android_app->pendingWindow) {
-        pthread_cond_wait(&android_app->cond, &android_app->mutex);
+    // Bounded wait (same pattern as android_app_set_activity_state):
+    // the UI thread must never block here unbounded. On the first
+    // launch after an update the native thread can be delayed well
+    // past the ANR thresholds inside setup/mesa provisioning while it
+    // holds a lock the surface ack depends on; an unbounded
+    // pthread_cond_wait turned that delay into a process-killing ANR
+    // ("executing service ... waited 20001ms" / input timeout). On
+    // timeout the window is still applied when the native thread
+    // eventually processes APP_CMD_INIT_WINDOW (pre-exec assigns
+    // window=pendingWindow and broadcasts), so proceeding is safe.
+    {
+        struct timespec timeout;
+        clock_gettime(CLOCK_REALTIME, &timeout);
+        timeout.tv_sec += NATIVE_APP_GLUE_CMD_WAIT_TIMEOUT_SECONDS;
+        int wait_result = 0;
+        while (android_app->window != android_app->pendingWindow) {
+            wait_result = pthread_cond_timedwait(&android_app->cond, &android_app->mutex, &timeout);
+            if (wait_result == ETIMEDOUT) {
+                LOGE("android_app_set_window timed out waiting for native thread");
+                break;
+            }
+        }
     }
     pthread_mutex_unlock(&android_app->mutex);
 }

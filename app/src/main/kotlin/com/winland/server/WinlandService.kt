@@ -438,6 +438,13 @@ class WinlandService : LifecycleService() {
 
     private fun acquireWakeLock() {
         try {
+            // onStartCommand re-acquires on every Resume; releasing the
+            // previous lock first avoids overwriting the only reference
+            // (the orphaned lock is later GC-finalized while held).
+            wakeLock?.let { previous ->
+                runCatching { if (previous.isHeld) previous.release() }
+            }
+            wakeLock = null
             val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = powerManager.newWakeLock(
                 PowerManager.PARTIAL_WAKE_LOCK,

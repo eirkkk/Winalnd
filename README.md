@@ -204,7 +204,7 @@ Key points:
 app/                  Android app (Kotlin/Compose UI, service, assets incl. setup scripts)
 engine/               Rust engine (libwinland_desktop.so): Anland transport, guest runtime
 native/               Native libraries used by the legacy display path
-portal/               Upstream Portal reference sources
+upstream/               Upstream Portal reference sources
 proot/                Vendored proot sources (Termux fork)
 libxkbcommon/         Vendored libxkbcommon build
 terminal-view/        Embedded terminal widget (Termux-derived)
@@ -277,7 +277,7 @@ projects keep their own licenses (see `licenses/`).
 
 - [KDE KWin](https://kde.org) — the guest compositor (with the lfdevs Anland backend)
 - [lfdevs](https://github.com/lfdevs) — Anland KWin/XWayland work this project builds on
-- [Portal](https://github.com/Retrorerr/Portal) — engine/transport design reference
+- [Winland](https://github.com/eirkkk/Winalnd) — engine/transport design
 - [Mesa / Turnip](https://www.mesa3d.org/) — KGSL GPU acceleration
 - [Smithay](https://github.com/Smithay/smithay) — legacy in-app compositor path
 - [proot (Termux fork)](https://github.com/termux/proot) — rootless guest execution

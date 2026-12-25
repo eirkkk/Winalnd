@@ -6,8 +6,8 @@
 //! integration tests can exercise crash windows with tempdirs without
 //! touching the real production asset.
 //!
-//! Identity model: every layer carries a Portal-owned internal identity
-//! file (`.portal-mesa-identity`) with the exact pinned version + archive
+//! Identity model: every layer carries a Winland-owned internal identity
+//! file (`.winland-mesa-identity`) with the exact pinned version + archive
 //! SHA it was extracted from. A layer counts as the CURRENT layer only
 //! when structure validates AND the internal identity exactly matches the
 //! expected pin AND the external completion marker matches. Structural
@@ -59,12 +59,12 @@ pub const REQUIRED_DIRS: &[&str] = &[
     "usr/share/drirc.d",
 ];
 
-/// Portal-owned identity file inside every layer root, written at
+/// Winland-owned identity file inside every layer root, written at
 /// extraction time from the currently pinned version + archive SHA.
 /// Lets validation tell "structurally fine but built from an older pin"
 /// apart from "the current pin", so recovery can never relabel an old
 /// tree by rewriting the external marker alone.
-pub const IDENTITY_REL: &str = ".portal-mesa-identity";
+pub const IDENTITY_REL: &str = ".winland-mesa-identity";
 
 /// Filesystem locations for one Mesa base directory.
 #[derive(Debug, Clone)]

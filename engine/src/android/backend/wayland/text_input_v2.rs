@@ -4,7 +4,7 @@
 //! Wayland platform client talks to the Android-facing compositor with the KDE
 //! text-input-v2 protocol.  Smithay intentionally implements only v3, so this
 //! small adapter owns the outer v2 endpoint and forwards activation/commits to
-//! Portal's Android IME bridge.
+//! Winland's Android IME bridge.
 
 use smithay::reexports::wayland_server::{
     backend::ClientId,
@@ -37,7 +37,7 @@ impl GlobalDispatch<ZwpTextInputManagerV2, ()> for State {
         _global_data: &(),
         data_init: &mut DataInit<'_, Self>,
     ) {
-        log::info!("Portal text-input-v2: zwp_text_input_manager_v2 bound by client");
+        log::info!("Winland text-input-v2: zwp_text_input_manager_v2 bound by client");
         data_init.init(resource, ());
     }
 }
@@ -55,7 +55,7 @@ impl Dispatch<ZwpTextInputManagerV2, ()> for State {
         match request {
             zwp_text_input_manager_v2::Request::GetTextInput { id, seat } => {
                 log::info!(
-                    "Portal text-input-v2: GetTextInput requested seat={:?}",
+                    "Winland text-input-v2: GetTextInput requested seat={:?}",
                     seat
                 );
                 let input = data_init.init(id, TextInputData { seat });
@@ -66,7 +66,7 @@ impl Dispatch<ZwpTextInputManagerV2, ()> for State {
                 }
             }
             zwp_text_input_manager_v2::Request::Destroy => {
-                log::info!("Portal text-input-v2: zwp_text_input_manager_v2 Destroy requested");
+                log::info!("Winland text-input-v2: zwp_text_input_manager_v2 Destroy requested");
             }
             _ => unreachable!(),
         }
@@ -78,7 +78,7 @@ impl Dispatch<ZwpTextInputManagerV2, ()> for State {
         _resource: &ZwpTextInputManagerV2,
         _data: &(),
     ) {
-        log::info!("Portal text-input-v2: zwp_text_input_manager_v2 destroyed");
+        log::info!("Winland text-input-v2: zwp_text_input_manager_v2 destroyed");
     }
 }
 
@@ -95,7 +95,7 @@ impl Dispatch<ZwpTextInputV2, TextInputData> for State {
         match request {
             zwp_text_input_v2::Request::Enable { surface } => {
                 log::info!(
-                    "Portal text-input-v2: Enable requested for surface {:?}",
+                    "Winland text-input-v2: Enable requested for surface {:?}",
                     surface
                 );
                 state.active_text_input = Some(input.clone());
@@ -104,7 +104,7 @@ impl Dispatch<ZwpTextInputV2, TextInputData> for State {
             }
             zwp_text_input_v2::Request::Disable { surface } => {
                 log::info!(
-                    "Portal text-input-v2: Disable requested for surface {:?}",
+                    "Winland text-input-v2: Disable requested for surface {:?}",
                     surface
                 );
                 if state.active_text_input.as_ref() == Some(input) {
@@ -113,23 +113,23 @@ impl Dispatch<ZwpTextInputV2, TextInputData> for State {
                 }
             }
             zwp_text_input_v2::Request::ShowInputPanel => {
-                log::info!("Portal text-input-v2: ShowInputPanel requested");
+                log::info!("Winland text-input-v2: ShowInputPanel requested");
                 state.active_text_input = Some(input.clone());
                 crate::android::ime::request_visibility(true);
             }
             zwp_text_input_v2::Request::HideInputPanel => {
-                log::info!("Portal text-input-v2: HideInputPanel requested");
+                log::info!("Winland text-input-v2: HideInputPanel requested");
                 crate::android::ime::request_visibility(false);
             }
             zwp_text_input_v2::Request::Destroy => {
-                log::info!("Portal text-input-v2: Destroy requested");
+                log::info!("Winland text-input-v2: Destroy requested");
                 if state.active_text_input.as_ref() == Some(input) {
                     state.active_text_input = None;
                     crate::android::ime::set_wayland_text_input_active(false);
                 }
             }
             // Clients can include private text in context requests such as
-            // SetSurroundingText. Portal does not use that context.
+            // SetSurroundingText. Winland does not use that context.
             _ => {}
         }
     }
@@ -140,7 +140,7 @@ impl Dispatch<ZwpTextInputV2, TextInputData> for State {
         resource: &ZwpTextInputV2,
         _data: &TextInputData,
     ) {
-        log::info!("Portal text-input-v2: ZwpTextInputV2 destroyed");
+        log::info!("Winland text-input-v2: ZwpTextInputV2 destroyed");
         state.text_inputs.retain(Resource::is_alive);
         if state.active_text_input.as_ref() == Some(resource) {
             state.active_text_input = None;

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Build KDE-Rounded-Corners (the outline effect) against the KWin Portal is running. Run as root:
+# Build KDE-Rounded-Corners (the outline effect) against the KWin Winland is running. Run as root:
 #   sudo bash build-outline.sh KDE-Rounded-Corners.tgz
-# Portal pins its own KWin build (Anland backend) and Debian's kwin-dev depends on Debian's KWin, so
+# Winland pins its own KWin build (Anland backend) and Debian's kwin-dev depends on Debian's KWin, so
 # kwin-dev is never installed: its headers + CMake files are unpacked to /opt/kwin-dev instead, with the
-# library pointed at Portal's libkwin.so.6.
+# library pointed at Winland's libkwin.so.6.
 set -euo pipefail
 src=$(realpath "$1")
 export DEBIAN_FRONTEND=noninteractive

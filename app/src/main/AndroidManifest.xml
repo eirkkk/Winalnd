@@ -85,7 +85,7 @@
         </activity>
 
         <!-- Share sheet target: copies shared text/files into the guest's
-             ~/Downloads/Shared (Portal-style share-to-desktop). -->
+             ~/Downloads/Shared (Winland-style share-to-desktop). -->
         <activity
             android:name=".WinlandShareActivity"
             android:exported="true"
@@ -119,14 +119,14 @@
             android:windowSoftInputMode="adjustNothing|stateAlwaysHidden"
             android:theme="@style/Theme.WinlandServer" />
 
-        <!-- Portal's Rust engine display host (GameActivity owns the Surface). -->
+        <!-- Winland's Rust engine display host (GameActivity owns the Surface). -->
         <activity
             android:name="com.winland.server.desktop.WinlandDesktopActivity"
             android:exported="false"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode|density|smallestScreenSize|layoutDirection|fontScale"
             android:screenOrientation="fullUser"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@style/Theme.WinlandServer.Portal">
+            android:theme="@style/Theme.WinlandServer.Winland">
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="winland_desktop" />

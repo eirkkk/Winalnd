@@ -1,8 +1,8 @@
-//! Counts the buffers Portal presents to the desktop surface.
+//! Counts the buffers Winland presents to the desktop surface.
 //!
 //! The Compose glass reads the desktop with `PixelCopy`, which runs on the
 //! UI's RenderThread. Sampling on a timer alone copied the whole desktop 30
-//! times a second while a Portal control was dragged over a still desktop,
+//! times a second while a Winland control was dragged over a still desktop,
 //! delaying the control's own frames. The samplers compare this count
 //! instead and copy only after the desktop changed.
 

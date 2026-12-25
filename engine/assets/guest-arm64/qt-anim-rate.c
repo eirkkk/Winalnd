@@ -126,7 +126,7 @@ static void tune(struct runtime *rt)
         return;
     rt->tuned = 1;
     int interval = 0;
-    const char *override = getenv("PORTAL_QT_ANIMATION_INTERVAL_MS");
+    const char *override = getenv("WINLAND_QT_ANIMATION_INTERVAL_MS");
     if (override) {
         interval = atoi(override);
     } else {
@@ -161,16 +161,16 @@ static int execute(struct runtime *rt, int library, const char *name)
 
 #define ENTRY(name, rt, library, target) \
     int name(void) { return execute(&rt, library, target); }
-ENTRY(portal_qt5_core_exec, qt5, 0, CORE_EXEC)
-ENTRY(portal_qt5_gui_exec, qt5, 1, GUI_EXEC)
-ENTRY(portal_qt5_widgets_exec, qt5, 2, WIDGETS_EXEC)
-ENTRY(portal_qt6_core_exec, qt6, 0, CORE_EXEC)
-ENTRY(portal_qt6_gui_exec, qt6, 1, GUI_EXEC)
-ENTRY(portal_qt6_widgets_exec, qt6, 2, WIDGETS_EXEC)
+ENTRY(winland_qt5_core_exec, qt5, 0, CORE_EXEC)
+ENTRY(winland_qt5_gui_exec, qt5, 1, GUI_EXEC)
+ENTRY(winland_qt5_widgets_exec, qt5, 2, WIDGETS_EXEC)
+ENTRY(winland_qt6_core_exec, qt6, 0, CORE_EXEC)
+ENTRY(winland_qt6_gui_exec, qt6, 1, GUI_EXEC)
+ENTRY(winland_qt6_widgets_exec, qt6, 2, WIDGETS_EXEC)
 
-__asm__(".symver portal_qt5_core_exec," CORE_EXEC "@Qt_5");
-__asm__(".symver portal_qt5_gui_exec," GUI_EXEC "@Qt_5");
-__asm__(".symver portal_qt5_widgets_exec," WIDGETS_EXEC "@Qt_5");
-__asm__(".symver portal_qt6_core_exec," CORE_EXEC "@Qt_6");
-__asm__(".symver portal_qt6_gui_exec," GUI_EXEC "@Qt_6");
-__asm__(".symver portal_qt6_widgets_exec," WIDGETS_EXEC "@Qt_6");
+__asm__(".symver winland_qt5_core_exec," CORE_EXEC "@Qt_5");
+__asm__(".symver winland_qt5_gui_exec," GUI_EXEC "@Qt_5");
+__asm__(".symver winland_qt5_widgets_exec," WIDGETS_EXEC "@Qt_5");
+__asm__(".symver winland_qt6_core_exec," CORE_EXEC "@Qt_6");
+__asm__(".symver winland_qt6_gui_exec," GUI_EXEC "@Qt_6");
+__asm__(".symver winland_qt6_widgets_exec," WIDGETS_EXEC "@Qt_6");

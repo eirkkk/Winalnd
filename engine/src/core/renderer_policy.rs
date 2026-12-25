@@ -2,7 +2,7 @@
 //!
 //! The renderer flag is app-private state, not an accidental side effect of
 //! Mesa provisioning. A missing flag on fresh/image-only state is initialized
-//! to Anland; a completed Portal marker without a flag is kept on the old
+//! to Anland; a completed Winland marker without a flag is kept on the old
 //! QPainter compatibility path. Legacy two-line markers are migrated with an
 //! explicit QPainter value so older installations retain their behavior.
 //! Once a value exists it is never silently rewritten.
@@ -61,7 +61,7 @@ pub fn parse_renderer_mode(raw: &str) -> ParsedRendererMode {
 fn missing_mode_selection(runtime: RuntimeClassification) -> RendererSelection {
     if runtime.is_trusted_recovery() {
         // A completed runtime predates (or lost) renderer-mode state. Older
-        // Portal releases used QPainter when this file did not exist. Record
+        // Winland releases used QPainter when this file did not exist. Record
         // that compatibility decision instead of changing an existing user's
         // renderer merely because the new flag was never present.
         RendererSelection::QPainter
@@ -216,7 +216,7 @@ mod tests {
         fs::write(&path, "AnLaNd\n").unwrap();
 
         assert_eq!(
-            ensure_renderer_mode(&path, RuntimeClassification::BootablePortal).unwrap(),
+            ensure_renderer_mode(&path, RuntimeClassification::BootableWinland).unwrap(),
             RendererSelection::Anland
         );
         assert_eq!(fs::read_to_string(path).unwrap(), "AnLaNd\n");
@@ -243,19 +243,19 @@ mod tests {
         let path = mode_path(temp.path());
 
         assert_eq!(
-            resolve_renderer_mode(&path, RuntimeClassification::LegacyPortal).unwrap(),
+            resolve_renderer_mode(&path, RuntimeClassification::LegacyWinland).unwrap(),
             RendererSelection::QPainter
         );
         assert!(!path.exists());
         assert_eq!(
-            ensure_renderer_mode(&path, RuntimeClassification::LegacyPortal).unwrap(),
+            ensure_renderer_mode(&path, RuntimeClassification::LegacyWinland).unwrap(),
             RendererSelection::QPainter
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), "qpainter\n");
         // Once the legacy choice is explicit, a later modern classification
         // cannot silently migrate it to Anland.
         assert_eq!(
-            ensure_renderer_mode(&path, RuntimeClassification::BootablePortal).unwrap(),
+            ensure_renderer_mode(&path, RuntimeClassification::BootableWinland).unwrap(),
             RendererSelection::QPainter
         );
     }
@@ -266,11 +266,11 @@ mod tests {
         let path = mode_path(temp.path());
 
         assert_eq!(
-            resolve_renderer_mode(&path, RuntimeClassification::BootablePortal).unwrap(),
+            resolve_renderer_mode(&path, RuntimeClassification::BootableWinland).unwrap(),
             RendererSelection::QPainter
         );
         assert_eq!(
-            ensure_renderer_mode(&path, RuntimeClassification::BootablePortal).unwrap(),
+            ensure_renderer_mode(&path, RuntimeClassification::BootableWinland).unwrap(),
             RendererSelection::QPainter
         );
         assert_eq!(fs::read_to_string(path).unwrap(), "qpainter\n");
@@ -336,7 +336,7 @@ mod tests {
         fs::write(&path, QPAINTER_MODE).unwrap();
 
         assert_eq!(
-            resolve_renderer_mode(&path, RuntimeClassification::BootablePortal).unwrap(),
+            resolve_renderer_mode(&path, RuntimeClassification::BootableWinland).unwrap(),
             RendererSelection::QPainter
         );
         assert_eq!(

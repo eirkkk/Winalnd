@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Portal version of ../../files/bin/rice-powermenu. Power button / Meta+Esc: full-screen rofi power menu
-# over the blurred wallpaper. Portal has no logind, lock screen or suspend (Android owns those), so the
+# over the blurred wallpaper. Winland has no logind, lock screen or suspend (Android owns those), so the
 # menu keeps shut down / restart / log out; each goes through KDE's session manager so apps can save.
 pkill -x rofi && exit 0   # pressing it again closes the menu
 bash ~/.local/bin/rice-backdrop 2>/dev/null   # rebuilds the backdrop only if the wallpaper changed

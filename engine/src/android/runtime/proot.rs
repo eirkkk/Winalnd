@@ -30,14 +30,14 @@ pub(super) const SUPPORT_CHECK_BINARY: &str = "ld-linux-aarch64.so.1";
 /// bursts, so a short poll after each stop keeps file-heavy work 2-4x
 /// faster for at most this much CPU time per stop.
 const PROOT_SPIN_US: &str = "50";
-/// Host directory (under the app's files) that Portal's game panel writes
+/// Host directory (under the app's files) that Winland's game panel writes
 /// `game.conf` / `app-<appid>.conf` into, and where the guest sees it.
 /// Must match `GameSettings.DIR` / `GameSettings.GUEST_DIR` in Kotlin.
 const GAME_SETTINGS_DIR: &str = "game-settings";
-const GAME_SETTINGS_GUEST: &str = "/usr/local/lib/portal/settings";
+const GAME_SETTINGS_GUEST: &str = "/usr/local/lib/winland/settings";
 /// `sh -c` script for a session with system services: `$0` is the
 /// session command, `$1` its user (see `ProcessSpec::system_services`).
-const SESSION_WITH_SYSTEM_SERVICES: &str = r#"services=/usr/local/sbin/portal-system-services
+const SESSION_WITH_SYSTEM_SERVICES: &str = r#"services=/usr/local/sbin/winland-system-services
 [ -x "$services" ] && "$services" start
 python3 -c 'import os,sys; u=sys.argv[1]; uid=int(sys.argv[2]); gid=int(sys.argv[3]); os.initgroups(u,gid); os.setgid(gid); os.setuid(uid); os.execvp("sh",["sh","-c",sys.argv[4]])' "$1" "$(id -u "$1")" "$(id -g "$1")" "$0"
 status=$?
@@ -319,7 +319,7 @@ where
             // first.
             Ok(0) if line.is_empty() => break,
             Ok(_) => {
-                let is_transfer_progress = command.contains("portal-file-transfer")
+                let is_transfer_progress = command.contains("winland-file-transfer")
                     && stream == "stderr"
                     && serde_json::from_slice::<serde_json::Value>(&line)
                         .ok()
@@ -340,7 +340,7 @@ where
                     text.truncate(end);
                     text.push_str("…<line truncated>");
                 }
-                if !command.contains("portal-file-transfer") {
+                if !command.contains("winland-file-transfer") {
                     diagnostics::guest_process_line(&command, &user, stream, &text);
                 }
                 if let Some(callback) = callback.as_ref() {
@@ -415,7 +415,7 @@ impl LinuxRuntime for PRootRuntime {
 
 /// PRoot keeps a `proot-<pid>-*` directory and a `prootshm-<pid>-*` socket in
 /// `PROOT_TMP_DIR` and removes them when it exits, which a kill (Android's
-/// way of ending Portal) skips. Remove those of PRoot processes that are
+/// way of ending Winland) skips. Remove those of PRoot processes that are
 /// gone, once per app process.
 fn remove_stale_proot_temporaries(directory: &Path) {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -500,7 +500,7 @@ impl PRootRuntime {
         let tawcroot = super::tawcroot::selected();
         let bind = |src: &str, dst: Option<&str>| bind_arg(tawcroot, src, dst);
 
-        // Game pads: `/dev/input` is Portal's pty-backed pads, and the
+        // Game pads: `/dev/input` is Winland's pty-backed pads, and the
         // engine answers their evdev ioctls (see `android::gamepad`).
         // tawcroot finds the registry beside the bound input directory.
         let pad_input = crate::android::gamepad::input_dir();
@@ -595,7 +595,7 @@ impl PRootRuntime {
             .args(bind("/sys", None))
             .args(bind(&format!("{}/tmp", rootfs_str), Some("/dev/shm")))
             .args(bind("/dev/tty", Some("/dev/tty")))
-            // Virtual camera nodes: portal-v4l2.so (preloaded into the guest)
+            // Virtual camera nodes: winland-v4l2.so (preloaded into the guest)
             // intercepts opens of /dev/videoN and serves them from PipeWire.
             // Without the nodes existing, KDE Camera reports "No Camera Found".
             .args(bind("/dev/null", Some("/dev/video0")))
@@ -665,7 +665,7 @@ impl PRootRuntime {
             process.args(bind(&pad_input.display().to_string(), Some("/dev/input")));
         }
 
-        // Game settings from Portal's game panel (gaming/GameSettings.kt),
+        // Game settings from Winland's game panel (gaming/GameSettings.kt),
         // read by the Steam compatibility tools at each launch.
         // Only into an unpacked rootfs: PRoot needs the guest directory.
         let game_settings = Path::new(config::APP_FILES_ROOT).join(GAME_SETTINGS_DIR);
@@ -750,7 +750,7 @@ impl PRootRuntime {
         // Debug tooling must enter the same engine/rootfs/graphics mounts as
         // the desktop. Reconstructing these in Python silently tested PRoot
         // as root against a tawcroot session and stock (software) Mesa.
-        #[cfg(feature = "portal-debug")]
+        #[cfg(feature = "winland-debug")]
         if spec.system_services {
             let record = serde_json::json!({
                 "version": 1,

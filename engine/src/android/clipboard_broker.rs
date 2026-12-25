@@ -1,6 +1,6 @@
 //! Android-side loopback broker for the clipboard owned by nested KWin.
 //!
-//! Portal is the outer Wayland compositor and KWin is its client. KWin then
+//! Winland is the outer Wayland compositor and KWin is its client. KWin then
 //! creates the inner Wayland server used by Plasma applications. The outer
 //! `wl_data_device` selection therefore cannot become the inner KWin
 //! clipboard. This small broker carries text between Android and a guest
@@ -58,14 +58,14 @@ pub fn launch_environment() -> Vec<(String, String)> {
     };
     vec![
         (
-            "LOCALDESKTOP_CLIPBOARD_HOST".to_owned(),
+            "WINLAND_CLIPBOARD_HOST".to_owned(),
             "127.0.0.1".to_owned(),
         ),
         (
-            "LOCALDESKTOP_CLIPBOARD_PORT".to_owned(),
+            "WINLAND_CLIPBOARD_PORT".to_owned(),
             environment.port.to_string(),
         ),
-        ("LOCALDESKTOP_CLIPBOARD_TOKEN".to_owned(), environment.token),
+        ("WINLAND_CLIPBOARD_TOKEN".to_owned(), environment.token),
     ]
 }
 

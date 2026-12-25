@@ -36,7 +36,7 @@
 /* UsbBroker writes "BBB/DDD" lines here whenever devices attach/detach.
  * libusb enumerates by opendir()/readdir() on /dev/bus/usb; Android hides
  * those nodes from the app, so the shim synthesizes the directory entries. */
-#define DEV_LIST "/usr/local/lib/portal/usb-devices.txt"
+#define DEV_LIST "/usr/local/lib/winland/usb-devices.txt"
 #define SYS_USB_DEVICES "/sys/bus/usb/devices/"
 
 static pthread_once_t resolve_once = PTHREAD_ONCE_INIT;

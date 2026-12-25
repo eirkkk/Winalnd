@@ -1,11 +1,11 @@
 #!/usr/bin/python3
-# Winland Camera — minimal GTK3 camera viewer for the Portal cameras.
+# Winland Camera — minimal GTK3 camera viewer for the Winland cameras.
 #
 # Plasma Camera (libcamera) has no pipeline handler for this SoC, and
 # GNOME Snapshot depends on the xdg-desktop-portal Camera interface,
-# which the guest's portal-kde build does not implement. The cameras
+# which the guest's winland-kde build does not implement. The cameras
 # themselves are published on PipeWire as Video/Source nodes
-# (portal-camera-front / portal-camera-back) and work through plain
+# (winland-camera-front / winland-camera-back) and work through plain
 # pipewiresrc, so this app talks to PipeWire directly: device list
 # from GstDeviceMonitor, preview via appsink, stills saved as PNG
 # into ~/Pictures.
@@ -48,17 +48,17 @@ def list_cameras():
     for dev in mon.get_devices():
         name = dev.get_display_name() or ""
         low = name.lower()
-        if "front" in low and "portal-camera-front" not in seen:
-            cams.append(("Front camera", "portal-camera-front"))
-            seen.add("portal-camera-front")
-        elif "back" in low and "portal-camera-back" not in seen:
-            cams.append(("Back camera", "portal-camera-back"))
-            seen.add("portal-camera-back")
+        if "front" in low and "winland-camera-front" not in seen:
+            cams.append(("Front camera", "winland-camera-front"))
+            seen.add("winland-camera-front")
+        elif "back" in low and "winland-camera-back" not in seen:
+            cams.append(("Back camera", "winland-camera-back"))
+            seen.add("winland-camera-back")
     mon.stop()
     if not cams:
         # Fallback probes: node names are stable across our images.
-        cams = [("Front camera", "portal-camera-front"),
-                ("Back camera", "portal-camera-back")]
+        cams = [("Front camera", "winland-camera-front"),
+                ("Back camera", "winland-camera-back")]
     return cams
 
 

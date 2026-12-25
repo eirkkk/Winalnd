@@ -78,7 +78,7 @@ pub fn start_hardware_keyboard_monitor(android_app: &AndroidApp) -> Result<(), S
     call_bridge(android_app, "startHardwareKeyboardMonitor")
 }
 
-// Text-entry focus is reported by independent sources: Portal's own text-input-v2 global, the
+// Text-entry focus is reported by independent sources: Winland's own text-input-v2 global, the
 // guest KWin input-method bridge (Wayland clients) and the guest IBus engine (X11/GTK clients).
 // The two guest bridges are separate processes, so a focus hop between a Wayland and an X11
 // field can deliver the new source's ACTIVATE before the old source's DEACTIVATE. One shared
@@ -99,18 +99,18 @@ fn set_source_active(source: u8, active: bool) {
         "source {source:#x} active={active} sources={sources:#x}"
     ));
     log::info!(
-        "Portal ime: source {source:#x} active={active}, sources={sources:#x}"
+        "Winland ime: source {source:#x} active={active}, sources={sources:#x}"
     );
     refresh_visibility();
 }
 
-/// Portal's text-input-v2 global (Smithay compositor path) enabled or disabled text entry.
+/// Winland's text-input-v2 global (Smithay compositor path) enabled or disabled text entry.
 pub fn set_wayland_text_input_active(active: bool) {
     set_source_active(SOURCE_TEXT_INPUT_V2, active);
 }
 
 pub fn request_visibility(show: bool) {
-    log::info!("Portal ime: request_visibility({show})");
+    log::info!("Winland ime: request_visibility({show})");
     queue_visibility(if show { 1 } else { -1 });
 }
 
@@ -223,7 +223,7 @@ pub fn send_engine_enter() -> bool {
 pub fn handle_fifo_line(line: &str) {
     let trimmed = line.trim();
     debug_log(&format!("fifo line '{trimmed}'"));
-    log::info!("Portal IME FIFO line received: '{trimmed}'");
+    log::info!("Winland IME FIFO line received: '{trimmed}'");
     if let Some((scancode, count)) = crate::core::ime_policy::parse_ime_key_request(trimmed) {
         if !crate::android::accessibility::tap_ime_key(scancode, count) {
             log::info!("Dropped IME key request {scancode} x{count}: no desktop session");
@@ -252,10 +252,10 @@ pub fn dispatch_committed_text(text: String) -> bool {
     // guest input-method channels. Both bridges report through the same
     // ACTIVATE flag but self-gate on real focus, so a dual send delivers
     // exactly once:
-    // - Wayland text client focused: portal-ime-bridge holds the
+    // - Wayland text client focused: winland-ime-bridge holds the
     //   zwp_input_method_context_v1 (commit_string / delete / keysym);
     //   the IBus engine has no editable focus and drops the command.
-    // - X11/GTK client focused (e.g. Firefox URL bar): the Portal IBus
+    // - X11/GTK client focused (e.g. Firefox URL bar): the Winland IBus
     //   engine holds the editable FocusIn (forward_key_event); the bridge
     //   has no active context and drops the command.
     // FIFO writes only mean "framed"; delivery is decided focus-side.
@@ -329,13 +329,13 @@ pub fn start_ime_fifo_listener(rootfs_path: &std::path::Path) {
     set_source_active(GUEST_IM_SOURCES, false);
     #[cfg(target_os = "android")]
     {
-        let events_fifo_path = rootfs_path.join("tmp/portal-ime-events.fifo");
-        let commands_fifo_path = rootfs_path.join("tmp/portal-ime-commands.fifo");
-        let engine_fifo_path = rootfs_path.join("tmp/portal-ime-engine.fifo");
-        let legacy_fifo_path = rootfs_path.join("tmp/portal-ime.fifo");
+        let events_fifo_path = rootfs_path.join("tmp/winland-ime-events.fifo");
+        let commands_fifo_path = rootfs_path.join("tmp/winland-ime-commands.fifo");
+        let engine_fifo_path = rootfs_path.join("tmp/winland-ime-engine.fifo");
+        let legacy_fifo_path = rootfs_path.join("tmp/winland-ime.fifo");
 
         log::info!(
-            "Ensuring Portal IME FIFOs (events: {}, commands: {}, engine: {})",
+            "Ensuring Winland IME FIFOs (events: {}, commands: {}, engine: {})",
             events_fifo_path.display(),
             commands_fifo_path.display(),
             engine_fifo_path.display()
@@ -386,7 +386,7 @@ pub fn start_ime_fifo_listener(rootfs_path: &std::path::Path) {
 
         if !FIFO_LISTENER_STARTED.swap(true, Ordering::SeqCst) {
             std::thread::Builder::new()
-                .name("portal-ime-fifo".to_string())
+                .name("winland-ime-fifo".to_string())
                 .spawn(move || {
                     run_fifo_listener(&events_fifo_path);
                 })
@@ -731,8 +731,8 @@ pub extern "system" fn Java_com_winland_server_desktop_WinlandSessionControls_na
     is_wayland_text_input_active() as jni::sys::jboolean
 }
 
-/// JNI query for Portal's own keyboard when it stands in for Android's: a guest field is
-/// focused and no hardware keyboard can type into it. Portal's controls do not count against
+/// JNI query for Winland's own keyboard when it stands in for Android's: a guest field is
+/// focused and no hardware keyboard can type into it. Winland's controls do not count against
 /// it, since that keyboard is one of them.
 #[no_mangle]
 pub extern "system" fn Java_com_winland_server_desktop_WinlandSessionControls_nativeKeyboardWanted(

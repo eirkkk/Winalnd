@@ -4,7 +4,7 @@
 //! of an Xbox 360 controller as the kernel's xpad driver reports it
 //! (BUS_USB 045e:028e). SDL's controller database, Wine's XInput layer and
 //! Steam Input all map that identity without configuration, which matters
-//! more here than a faithful vendor name: Portal cannot offer the guest
+//! more here than a faithful vendor name: Winland cannot offer the guest
 //! hidraw, so nothing could use vendor-specific features anyway.
 //!
 //! This module is pure state: Android key/axis values in, evdev

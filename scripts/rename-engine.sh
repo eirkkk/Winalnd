@@ -7,18 +7,18 @@ ENGINE="$(cd "$(dirname "$0")/../engine" && pwd)"
 cd "$ENGINE"
 
 # 1) Crate + shared library name -> libwinland_desktop.so
-sed -i 's/^name = "localdesktop"$/name = "winland-desktop"/' Cargo.toml
+sed -i 's/^name = "winland"$/name = "winland-desktop"/' Cargo.toml
 perl -0pi -e 's/\[lib\]\ncrate-type/\[lib\]\nname = "winland_desktop"\ncrate-type/' Cargo.toml
 
 # 2) JNI entry points: Java_app_polarbear_<Class>_ -> Java_com_winland_server_desktop_<WinlandClass>_
 map=(
-  "PortalActivity WinlandDesktopActivity"
+  "WinlandActivity WinlandDesktopActivity"
   "SessionControls WinlandSessionControls"
   "CapturePermissions WinlandCapturePermissions"
   "ClipboardWatch WinlandClipboardWatch"
   "SoftKeyboardBridge WinlandSoftKeyboardBridge"
   "KeyboardAccessibilityService WinlandKeyboardAccessibilityService"
-  "PortalReport WinlandPortalReport"
+  "WinlandReport WinlandWinlandReport"
   "ComposeOverlay WinlandComposeOverlay"
   "FileTransfers WinlandFileTransfers"
   "GamepadBridge WinlandGamepadBridge"
@@ -35,7 +35,7 @@ find src -name '*.rs' -print0 | xargs -0 sed -i "${args[@]}"
 
 # 3) Dotted class names resolved through the Activity class loader.
 find src -name '*.rs' -print0 | xargs -0 sed -i \
-  -e 's/"app\.polarbear\.PortalReport"/"com.winland.server.desktop.WinlandPortalReport"/g' \
+  -e 's/"app\.polarbear\.WinlandReport"/"com.winland.server.desktop.WinlandWinlandReport"/g' \
   -e 's/"app\.polarbear\.SoftKeyboardBridge"/"com.winland.server.desktop.WinlandSoftKeyboardBridge"/g' \
   -e 's/"app\.polarbear\.ComposeOverlay"/"com.winland.server.desktop.WinlandComposeOverlay"/g' \
   -e 's/"app\.polarbear\.RecoveryScreen"/"com.winland.server.desktop.WinlandRecoveryScreen"/g' \
@@ -43,14 +43,14 @@ find src -name '*.rs' -print0 | xargs -0 sed -i \
   -e 's/"app\.polarbear"/"com.winland.server.desktop"/g'
 
 # 4) Comments.
-sed -i 's/liblocaldesktop\.so/libwinland_desktop.so/g' build.rs src/android/proot/payload.rs
+sed -i 's/libwinland\.so/libwinland_desktop.so/g' build.rs src/android/proot/payload.rs
 
 # 5) Drop the vendored engine app sources: the renamed copies live in our app.
 rm -rf src/android/kotlin src/android/java src/android/dex
 
 # 6) Fail loudly if any old symbol survived.
 if grep -rn 'app\.polarbear\|Java_app_polarbear' src --include=*.rs; then
-  echo "ERROR: old Portal symbols remain" >&2
+  echo "ERROR: old Winland symbols remain" >&2
   exit 1
 fi
 

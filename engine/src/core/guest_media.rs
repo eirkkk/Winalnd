@@ -1,6 +1,6 @@
 //! Hardware video decoding defaults for guest media players.
 //!
-//! Portal decodes video in hardware through VA-API (see
+//! Winland decodes video in hardware through VA-API (see
 //! `android::backend::video_decode`). Firefox, Chromium, VLC, Haruna and
 //! GStreamer's VA plugin use it by default; mpv does not: its `hwdec`
 //! default is `no`, so mpv and the libmpv players that load its config
@@ -12,7 +12,7 @@
 //! which takes effect the next time the schemas are compiled (dpkg does that
 //! when Celluloid is installed).
 //!
-//! Debian's mpv ships no `/etc/mpv/mpv.conf`; a file there without Portal's
+//! Debian's mpv ships no `/etc/mpv/mpv.conf`; a file there without Winland's
 //! first line is the user's and is left alone.
 
 use std::fs;
@@ -20,9 +20,9 @@ use std::io;
 use std::path::Path;
 
 const MPV_CONF_HEADER: &str =
-    "# Portal: hardware video decoding (VA-API). Remove this line to keep your own edits.";
+    "# Winland: hardware video decoding (VA-API). Remove this line to keep your own edits.";
 
-/// `/etc/mpv/mpv.conf` as Portal writes it.
+/// `/etc/mpv/mpv.conf` as Winland writes it.
 pub fn mpv_conf() -> String {
     format!("{MPV_CONF_HEADER}\nhwdec=auto-safe\n")
 }
@@ -41,7 +41,7 @@ fn write_if_changed(path: &Path, contents: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let temporary = path.with_extension("portal-tmp");
+    let temporary = path.with_extension("winland-tmp");
     fs::write(&temporary, contents)?;
     fs::rename(&temporary, path).inspect_err(|_| {
         let _ = fs::remove_file(&temporary);

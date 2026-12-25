@@ -240,7 +240,7 @@ object ChrootScriptBuilder {
             chmod 666 $rootfsDir/dev/ion 2>/dev/null || true
 
             # --- Fake DRM render-node tree (Mesa/libdrm/Chromium) ------------
-            # Same technique as the proot path / Portal's drm_nodes.rs.
+            # Same technique as the proot path / Winland's drm_nodes.rs.
             # Android names the GPU node /dev/kgsl-3d0, but every libdrm client
             # asks for /dev/dri/renderD128 and then reads the matching sysfs
             # entry, so both have to be created inside the rootfs.

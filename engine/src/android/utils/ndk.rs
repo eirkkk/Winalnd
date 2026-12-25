@@ -49,13 +49,13 @@ where
     res
 }
 
-/// The user ended the Plasma session: PortalActivity leaves the task and ends the process.
+/// The user ended the Plasma session: WinlandActivity leaves the task and ends the process.
 pub fn close_after_logout(android_app: &AndroidApp) {
     run_in_jvm(
         |env, app| {
             let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
             if let Err(error) = env.call_method(activity, "closeAfterLogout", "()V", &[]) {
-                log::error!("Failed to close Portal after logout: {error}");
+                log::error!("Failed to close Winland after logout: {error}");
             }
         },
         android_app.clone(),
@@ -63,7 +63,7 @@ pub fn close_after_logout(android_app: &AndroidApp) {
 }
 
 /// Protect the native guest worker rather than a SurfaceView/readiness generation. Android may
-/// otherwise cache/freeze the entire still-running desktop when Portal's window is suspended.
+/// otherwise cache/freeze the entire still-running desktop when Winland's window is suspended.
 pub fn set_desktop_session_active(android_app: &AndroidApp, owner: i64, active: bool) {
     run_in_jvm(
         |env, app| {
@@ -81,7 +81,7 @@ pub fn set_desktop_session_active(android_app: &AndroidApp, owner: i64, active: 
     );
 }
 
-/// Ask PortalActivity to replace its native surface (see `recycleNativeSurface`).
+/// Ask WinlandActivity to replace its native surface (see `recycleNativeSurface`).
 pub fn recycle_native_surface(android_app: &AndroidApp) {
     run_in_jvm(
         |env, app| {

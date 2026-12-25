@@ -176,7 +176,7 @@ impl WinitMouseWheelEvent {
         }
     }
 
-    /// Touchscreen gestures are synthesized into pointer scrolling by Portal,
+    /// Touchscreen gestures are synthesized into pointer scrolling by Winland,
     /// but must not inherit the physical touchpad's configuration.
     pub(crate) fn from_touchscreen(
         time: u64,

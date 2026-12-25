@@ -1,11 +1,11 @@
-//! Portal's updates for an installed runtime: the app itself, the Mesa
+//! Winland's updates for an installed runtime: the app itself, the Mesa
 //! layer KWin renders with, Debian packages (including Firefox and
 //! Claude from their vendors' apt repositories) and the ChatGPT .deb.
 //!
 //! Policy and parsing live in `crate::core::system_updates` (Debian) and
 //! `crate::core::update_sources` (everything else). This module keeps
-//! Portal's apt pin in place, checks every source in the background while
-//! Portal runs, and installs what the user accepts on the Return-to-Plasma
+//! Winland's apt pin in place, checks every source in the background while
+//! Winland runs, and installs what the user accepts on the Return-to-Plasma
 //! screen.
 //!
 //! What may update is decided by the maintainer's update policy (fetched
@@ -23,7 +23,7 @@
 //! An update stops Plasma first, so no running process has its libraries
 //! replaced underneath it. The event loop then starts a fresh session
 //! whether it succeeded or not: each step leaves a usable system, and
-//! `dpkg --configure -a` finishes interrupted Debian work next time. A Portal
+//! `dpkg --configure -a` finishes interrupted Debian work next time. A Winland
 //! update runs last, because Android ends the process to replace the app.
 
 use crate::{
@@ -194,9 +194,9 @@ impl UpdateSnapshot {
         if let Some(app) = &self.app {
             let summary = release_summary(&app.notes);
             lines.push(format!(
-                "app\tPortal {}\t{}",
+                "app\tWinland {}\t{}",
                 clean(&app.version),
-                clean(summary.as_deref().unwrap_or("A new Portal release"))
+                clean(summary.as_deref().unwrap_or("A new Winland release"))
             ));
         }
         if let Some(driver) = &self.driver {
@@ -283,7 +283,7 @@ fn runs_started() -> u64 {
     coordinator().lock().map(|coordinator| coordinator.runs).unwrap_or(0)
 }
 
-/// Serialises every apt run Portal starts (checks, updates, optional apps):
+/// Serialises every apt run Winland starts (checks, updates, optional apps):
 /// apt's own locks fail rather than wait for some of them.
 pub fn apt_lock() -> MutexGuard<'static, ()> {
     static APT: Mutex<()> = Mutex::new(());
@@ -342,9 +342,9 @@ fn refresh_policy() -> UpdatePolicy {
     current_policy()
 }
 
-/// Keep Portal's platform packages, and any the update policy holds, pinned
+/// Keep Winland's platform packages, and any the update policy holds, pinned
 /// away from Debian's archives. Runs on every launch and before every apt
-/// run Portal starts, so a user who deletes or edits the file gets it back.
+/// run Winland starts, so a user who deletes or edits the file gets it back.
 pub fn sync_apt_policy(fs_root: &Path) -> anyhow::Result<()> {
     let path = fs_root.join(APT_PIN_REL);
     let content = apt_pin_content_with_holds(&current_policy().debian_hold);
@@ -377,7 +377,7 @@ fn write_host_cache(cache: &HostCache) -> anyhow::Result<()> {
 }
 
 /// Drop cached findings that no longer apply: an app release this build
-/// already is (or no longer updates from), a driver Portal already has (or
+/// already is (or no longer updates from), a driver Winland already has (or
 /// must not take), ChatGPT removed since.
 fn still_relevant(mut cache: HostCache, installed: Option<&HashMap<String, String>>) -> HostCache {
     let policy = current_policy();
@@ -612,7 +612,7 @@ fn run_check(android_app: &AndroidApp, desktop_ready: Instant) -> anyhow::Result
     if app_update::enabled() {
         match app_update::check(&policy) {
             Ok(app) => cache.app = app,
-            Err(error) => errors.push(format!("Portal release: {error:#}")),
+            Err(error) => errors.push(format!("Winland release: {error:#}")),
         }
     }
 
@@ -693,13 +693,13 @@ fn run_check(android_app: &AndroidApp, desktop_ready: Instant) -> anyhow::Result
         ),
     );
 
-    // Fetch a new Portal release ahead of time on Wi-Fi, so installing it
+    // Fetch a new Winland release ahead of time on Wi-Fi, so installing it
     // later is instant. Partial downloads resume on the next check.
     app_update::discard_stale(cache.app.as_ref());
     if let (Some(app), false) = (&cache.app, metered) {
         if !app_update::is_downloaded(app) {
             if let Err(error) = app_update::download(app, Duration::from_secs(60), |_, _| {}) {
-                log::warn!("updates: could not download Portal {}: {error:#}", app.version);
+                log::warn!("updates: could not download Winland {}: {error:#}", app.version);
             }
         }
     }
@@ -723,7 +723,7 @@ fn retry_delay(failures: u32) -> Duration {
     Duration::from_secs(15 * 60 * (1u64 << failures.saturating_sub(1).min(3)))
 }
 
-/// Check for updates while Portal runs: as soon as the desktop appears, then
+/// Check for updates while Winland runs: as soon as the desktop appears, then
 /// whenever the last complete check is older than
 /// [`SOURCE_CHECK_INTERVAL_SECS`] (apt's lists only every six hours),
 /// retrying failures with a growing delay. Results show on the
@@ -767,11 +767,11 @@ pub fn schedule_background_check(android_app: &AndroidApp) {
 
 /// Start the updates the user accepted. Returns false when none can start;
 /// while one runs, further calls attach to it. `include_app` is false when
-/// the user would not let Portal install apps; everything else still runs.
+/// the user would not let Winland install apps; everything else still runs.
 pub fn begin_update(include_app: bool) -> bool {
     let fs_root = root();
     if !crate::core::provisioning::RuntimeArtifact::production().is_bootable(fs_root) {
-        log::warn!("Ignoring update: the runtime is not a completed Portal install");
+        log::warn!("Ignoring update: the runtime is not a completed Winland install");
         return false;
     }
     let (repair, _) = crate::android::proot::setup::anland_repair_ui_snapshot();
@@ -844,7 +844,7 @@ fn plan_items(plan: &Plan) -> Vec<RunStep> {
         steps.push(step("chatgpt", "ChatGPT".to_owned()));
     }
     if let Some(app) = &plan.app {
-        steps.push(step("app", format!("Portal {}", app.version)));
+        steps.push(step("app", format!("Winland {}", app.version)));
     }
     steps
 }
@@ -962,7 +962,7 @@ fn run_update(plan: &Plan) -> RunReport {
         let step = steps.next().expect("a step per planned update");
         set_step("app", StepState::Active, String::new());
         let result = run_app(app, &step);
-        report.app_done = finish_step("app", "Portal", result, &mut report);
+        report.app_done = finish_step("app", "Winland", result, &mut report);
     }
     report
 }
@@ -1048,7 +1048,7 @@ fn run_debian(step: &Arc<Step>) -> anyhow::Result<()> {
     // Finish anything an earlier run left half-done, refresh the lists and
     // repair broken dependencies without removing anything.
     guest(&format!(
-        "echo \"== Portal system update $(date -Is) ==\"; \
+        "echo \"== Winland system update $(date -Is) ==\"; \
          (test -x /usr/bin/awk || \
           update-alternatives --quiet --install /usr/bin/awk awk /usr/bin/gawk 10) && \
          dpkg --configure -a && \
@@ -1066,7 +1066,7 @@ fn run_debian(step: &Arc<Step>) -> anyhow::Result<()> {
     let violations = plan_violations(&simulated, &policy.debian_hold);
     anyhow::ensure!(
         violations.is_empty(),
-        "Portal refused this upgrade because it {}; nothing was installed",
+        "Winland refused this upgrade because it {}; nothing was installed",
         violations.join(", ")
     );
     step.report(8, "Downloading updates…".to_owned());
@@ -1113,12 +1113,12 @@ fn run_debian(step: &Arc<Step>) -> anyhow::Result<()> {
         anyhow::bail!("{detail}; see {LOG_GUEST_PATH}");
     }
 
-    step.report(96, "Checking Portal's desktop…".to_owned());
+    step.report(96, "Checking Winland's desktop…".to_owned());
     let after = read_installed(fs_root)?;
     let changed = changed_protected_packages(&before, &after);
     anyhow::ensure!(
         changed.is_empty(),
-        "Portal's pinned packages changed during the update: {}",
+        "Winland's pinned packages changed during the update: {}",
         changed.join(", ")
     );
     anyhow::ensure!(
@@ -1163,7 +1163,7 @@ fn run_chatgpt(step: &Arc<Step>) -> anyhow::Result<()> {
     sync_apt_policy(root())?;
     step.report(0, "Downloading ChatGPT…".to_owned());
     let command = format!(
-        "exec 3>&1 >>{LOG_GUEST_PATH} 2>&1; echo \"== Portal ChatGPT refresh $(date -Is) ==\"; {}",
+        "exec 3>&1 >>{LOG_GUEST_PATH} 2>&1; echo \"== Winland ChatGPT refresh $(date -Is) ==\"; {}",
         crate::core::optional_apps::install_command(OptionalApp::Chatgpt)
     );
     let output = PRootRuntime::active().execute(
@@ -1193,24 +1193,24 @@ fn run_chatgpt(step: &Arc<Step>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Download and install a Portal release. Ok(false) when the user declined
+/// Download and install a Winland release. Ok(false) when the user declined
 /// Android's confirmation.
 fn run_app(app: &AppRelease, step: &Step) -> anyhow::Result<bool> {
-    let label = format!("Downloading Portal {}…", app.version);
+    let label = format!("Downloading Winland {}…", app.version);
     step.report(0, label.clone());
     let apk = app_update::download(app, OFFLINE_BUDGET, |done, total| {
         step.report((done * 80 / total.max(1)) as u16, label.clone())
     })?;
-    step.report(85, format!("Installing Portal {}…", app.version));
+    step.report(85, format!("Installing Winland {}…", app.version));
     diagnostics::host_event("app-update-install", &app.version);
     match app_update::install(&apk) {
         InstallOutcome::Installed => Ok(true),
         InstallOutcome::Cancelled => {
-            log::info!("app-update: the user cancelled Portal {}", app.version);
+            log::info!("app-update: the user cancelled Winland {}", app.version);
             Ok(false)
         }
         InstallOutcome::NeedsPermission => anyhow::bail!(
-            "allow Portal to install apps (Settings › Apps › Special app access › Install unknown apps), then try again"
+            "allow Winland to install apps (Settings › Apps › Special app access › Install unknown apps), then try again"
         ),
         InstallOutcome::Failed(message) => anyhow::bail!("{message}"),
     }

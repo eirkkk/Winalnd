@@ -12,7 +12,7 @@ use std::{
     path::Path,
 };
 
-/// A guest file Portal installs.
+/// A guest file Winland installs.
 pub trait GuestPayload {
     /// Size of the installed file.
     fn size(&self) -> u64;

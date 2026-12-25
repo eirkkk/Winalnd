@@ -1,5 +1,5 @@
-//! Portal's own updates, from the newest stable release of
-//! Retrorerr/Portal on GitHub.
+//! Winland's own updates, from the newest stable release of
+//! eirkkk/Winalnd on GitHub.
 //!
 //! The check reads the release feed and picks the fixed-name `Winland.apk`
 //! (see `core::update_sources::app_update`). The APK is downloaded into the
@@ -7,10 +7,10 @@
 //! handed to Android's PackageInstaller by `AppUpdateInstaller.kt`, which
 //! also confirms the package name, a higher version code and a signing
 //! certificate shared with the installed app before Android's own checks.
-//! Android shows its confirmation and replaces the app; Portal's process
+//! Android shows its confirmation and replaces the app; Winland's process
 //! ends there.
 //!
-//! The release APK is the Stable package, so Portal Debug never updates
+//! The release APK is the Stable package, so Winland Debug never updates
 //! from it. A debug build can be pointed at a test feed by writing a feed
 //! URL to `files/app-update-feed` (debug builds only).
 
@@ -36,7 +36,7 @@ fn updates_dir() -> PathBuf {
 
 /// The feed and the prefix every asset must come from.
 fn feed() -> Option<(String, String)> {
-    if !cfg!(feature = "portal-debug") {
+    if !cfg!(feature = "winland-debug") {
         return Some((APP_RELEASE_API.to_owned(), APP_DOWNLOAD_PREFIX.to_owned()));
     }
     let url = fs::read_to_string(Path::new(APP_FILES_ROOT).join("app-update-feed")).ok()?;
@@ -137,10 +137,10 @@ pub fn download(
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InstallOutcome {
-    /// Android replaced the app (Portal's process normally ends first).
+    /// Android replaced the app (Winland's process normally ends first).
     Installed,
     Cancelled,
-    /// Portal may not install apps yet ("Install unknown apps").
+    /// Winland may not install apps yet ("Install unknown apps").
     NeedsPermission,
     Failed(String),
 }
@@ -184,7 +184,7 @@ pub fn install(apk: &Path) -> InstallOutcome {
     }
     let android_app = crate::android::utils::application_context::get_application_context().android_app;
     if !crate::android::utils::compose_overlay::request_app_install(&android_app, apk) {
-        return InstallOutcome::Failed("Portal could not start Android's installer".to_owned());
+        return InstallOutcome::Failed("Winland could not start Android's installer".to_owned());
     }
     let Ok(slot) = lock.lock() else {
         return InstallOutcome::Failed("the install result was lost".to_owned());

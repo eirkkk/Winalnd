@@ -1,7 +1,7 @@
-# Portal's Anland libkwin, built from source on ARM64.
+# Winland's Anland libkwin, built from source on ARM64.
 #
-# Adapted from Portal's kwin-anland-arm64.yml workflow: builds
-# libkwin.so.6.3.6 with portal/patches/kwin/anland-6.3.6/build.sh inside
+# Adapted from the upstream kwin-anland-arm64.yml workflow: builds
+# libkwin.so.6.3.6 with upstream/patches/kwin/anland-6.3.6/build.sh inside
 # a digest-pinned Debian 13 (trixie) container on a native ARM64 runner,
 # and uploads the library, the exact patched source tree and their
 # SHA-256 sums. The source tarball is the GPL corresponding source for
@@ -27,13 +27,13 @@ on:
           - baseline
   pull_request:
     paths:
-      - portal/patches/kwin/anland-6.3.6/**
+      - upstream/patches/kwin/anland-6.3.6/**
       - .github/workflows/kwin-anland-arm64.yml
   push:
     branches:
       - main
     paths:
-      - portal/patches/kwin/anland-6.3.6/**
+      - upstream/patches/kwin/anland-6.3.6/**
       - .github/workflows/kwin-anland-arm64.yml
 
 permissions:
@@ -63,16 +63,16 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Build
-        run: portal/patches/kwin/anland-6.3.6/build.sh portal out "${{ github.event.inputs.variant || 'portal' }}"
+        run: upstream/patches/kwin/anland-6.3.6/build.sh portal out "${{ github.event.inputs.variant || 'portal' }}"
 
       - name: Compare with the binaries in the assets
         if: ${{ (github.event.inputs.variant || 'portal') == 'portal' }}
         run: |
           echo "built libkwin:        $(sha256sum < out/libkwin.so.6.3.6)"
-          echo "shipped libkwin:      $(sha256sum < portal/assets/kwin-anland-arm64/libkwin.so.6.3.6)"
+          echo "shipped libkwin:      $(sha256sum < upstream/assets/kwin-anland-arm64/libkwin.so.6.3.6)"
           echo "built kwin_wayland:   $(sha256sum < out/kwin_wayland)"
-          if [ -f portal/assets/kwin-anland-arm64/kwin_wayland ]; then
-            echo "shipped kwin_wayland: $(sha256sum < portal/assets/kwin-anland-arm64/kwin_wayland)"
+          if [ -f upstream/assets/kwin-anland-arm64/kwin_wayland ]; then
+            echo "shipped kwin_wayland: $(sha256sum < upstream/assets/kwin-anland-arm64/kwin_wayland)"
           fi
 
       - uses: actions/upload-artifact@v7

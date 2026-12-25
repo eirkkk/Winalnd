@@ -241,7 +241,7 @@ impl SurfaceControlCursor {
         }
         let api = unsafe { Api::load() }
             .ok_or_else(|| "Android 16 SurfaceControl release-fence API unavailable".to_string())?;
-        let name = CString::new("Portal hardware cursor").unwrap();
+        let name = CString::new("Winland hardware cursor").unwrap();
         let surface =
             NonNull::new(unsafe { (api.create_from_window)(native_window, name.as_ptr()) })
                 .ok_or_else(|| "ASurfaceControl_createFromWindow failed".to_string())?;
@@ -608,7 +608,7 @@ impl Drop for CursorBuffer {
             unsafe { libc::close(fence) };
         }
         // The framework owns its own reference while a submitted buffer is in
-        // flight; releasing Portal's pool reference is lifecycle-safe.
+        // flight; releasing Winland's pool reference is lifecycle-safe.
         unsafe { (self.release_buffer)(self.raw.as_ptr()) };
     }
 }

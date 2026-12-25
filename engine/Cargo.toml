@@ -14,13 +14,13 @@ crate-type = ["lib", "cdylib"]
 # by default: it links libpipewire-0.3, so it needs an Android PipeWire sysroot
 # that the normal APK build does not. See scripts/build-pipewire-aaudio-sink.sh.
 [[bin]]
-name = "localdesktop_pipewire_aaudio_sink"
-path = "src/bin/localdesktop_pipewire_aaudio_sink.rs"
+name = "winland_pipewire_aaudio_sink"
+path = "src/bin/winland_pipewire_aaudio_sink.rs"
 required-features = ["pipewire-sink"]
 
 [[bin]]
-name = "localdesktop_pipewire_capture"
-path = "src/bin/localdesktop_pipewire_capture.rs"
+name = "winland_pipewire_capture"
+path = "src/bin/winland_pipewire_capture.rs"
 required-features = ["pipewire-sink"]
 
 [features]

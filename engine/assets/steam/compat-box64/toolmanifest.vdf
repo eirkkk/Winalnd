@@ -1,5 +1,5 @@
 "manifest"
 {
   "version" "2"
-  "commandline" "/portal-box64 %verb% --"
+  "commandline" "/winland-box64 %verb% --"
 }

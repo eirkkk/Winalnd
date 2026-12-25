@@ -1,0 +1,17 @@
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Winland"
+            }
+        ],
+        "Description": "Fits the xdg-desktop-portal Screencast selection dialog inside portrait phone-sized outputs so its Share button stays reachable.",
+        "EnabledByDefault": true,
+        "Id": "winland-screencast-dialog-fit",
+        "License": "GPL-3.0-or-later",
+        "Name": "Screencast dialog fit"
+    },
+    "X-Plasma-API": "javascript",
+    "X-Plasma-MainScript": "code/main.js"
+}

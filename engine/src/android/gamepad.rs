@@ -1,7 +1,7 @@
 //! Android game controllers as guest evdev pads.
 //!
 //! Android gives apps neither `/dev/input` nor `/dev/uinput`, so each pad
-//! is a raw pseudo-terminal: Portal holds the master and writes
+//! is a raw pseudo-terminal: Winland holds the master and writes
 //! `struct input_event` records to it, and `/dev/input/eventN` in the guest
 //! (a bind of `fake-input/input`) links to the slave. PRoot answers the
 //! evdev ioctls for every pty registered in `fake-input/desc`
@@ -67,7 +67,7 @@ fn hub() -> &'static Mutex<Hub> {
     HUB.get_or_init(|| Mutex::new(Hub::default()))
 }
 
-/// Remove pads a previous Portal process left behind: their ptys died
+/// Remove pads a previous Winland process left behind: their ptys died
 /// with it, so the links dangle.
 fn clear_stale() {
     for dir in [input_dir(), registry_dir()] {

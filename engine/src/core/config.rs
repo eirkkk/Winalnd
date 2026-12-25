@@ -11,16 +11,16 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Render at the Android surface's native resolution; KDE UI scale is independent.
 pub const DESKTOP_RENDER_LINEAR_SCALE: f64 = 1.0;
 
-#[cfg(all(not(test), feature = "portal-debug"))]
+#[cfg(all(not(test), feature = "winland-debug"))]
 pub const APP_FILES_ROOT: &str = "/data/data/com.winland.server/files";
-#[cfg(all(not(test), not(feature = "portal-debug")))]
+#[cfg(all(not(test), not(feature = "winland-debug")))]
 pub const APP_FILES_ROOT: &str = "/data/data/com.winland.server/files";
 #[cfg(test)]
 pub const APP_FILES_ROOT: &str = "/data/local/tmp";
 
-#[cfg(all(not(test), feature = "portal-debug"))]
+#[cfg(all(not(test), feature = "winland-debug"))]
 pub const PRODUCTION_FS_ROOT: &str = "/data/data/com.winland.server/files/rootfs_ubuntu";
-#[cfg(all(not(test), not(feature = "portal-debug")))]
+#[cfg(all(not(test), not(feature = "winland-debug")))]
 pub const PRODUCTION_FS_ROOT: &str = "/data/data/com.winland.server/files/rootfs_ubuntu";
 #[cfg(test)]
 pub const PRODUCTION_FS_ROOT: &str = "/data/local/tmp/rootfs_ubuntu";
@@ -66,7 +66,7 @@ pub fn production_fs_root() -> &'static Path {
     path
 }
 
-/// Whether Android gave Portal the app data directory its paths are built on.
+/// Whether Android gave Winland the app data directory its paths are built on.
 ///
 /// `APP_FILES_ROOT`, the rootfs and the guest's host-path aliases are fixed at
 /// `/data/data/<package>/files`, which is the primary Android user's storage
@@ -96,7 +96,7 @@ pub const PULSE_GUEST_SERVER: &str = "unix:/tmp/pulse/native";
 /// If a key exists multiple time, the first entry is applied
 /// If a `try_` config exsists multiple time, the last entry is applied
 /// But in general, it is **invalid** to have duplicated config keys inside a TOML file
-pub const CONFIG_FILE: &str = "/etc/localdesktop/localdesktop.toml";
+pub const CONFIG_FILE: &str = "/etc/winland/winland.toml";
 
 #[derive(Debug, Serialize, Deserialize, Default, Clone)]
 pub struct LocalConfig {
@@ -144,7 +144,7 @@ fn default_install() -> String {
 }
 /// Direct the desktop session to the compositor and the host PipeWire socket.
 fn default_launch() -> String {
-    format!("export PIPEWIRE_RUNTIME_DIR={PIPEWIRE_GUEST_RUNTIME_DIR} PULSE_SERVER={PULSE_GUEST_SERVER}; XDG_RUNTIME_DIR={DESKTOP_RUNTIME_DIR} WAYLAND_DISPLAY=/tmp/wayland-0 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE /usr/local/bin/startplasma-localdesktop 2>&1")
+    format!("export PIPEWIRE_RUNTIME_DIR={PIPEWIRE_GUEST_RUNTIME_DIR} PULSE_SERVER={PULSE_GUEST_SERVER}; XDG_RUNTIME_DIR={DESKTOP_RUNTIME_DIR} WAYLAND_DISPLAY=/tmp/wayland-0 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE /usr/local/bin/startplasma-winland 2>&1")
         .to_string()
 }
 
@@ -236,7 +236,7 @@ pub fn parse_config(full_config_path: String) -> LocalConfig {
     if let Ok(mut config) = toml::from_str::<LocalConfig>(&content) {
         // Migrate only the legacy built-in XFCE launch path. User-defined sessions that do not
         // reference the legacy wrapper remain untouched.
-        if config.command.launch.contains("startxfce4-localdesktop") {
+        if config.command.launch.contains("startxfce4-winland") {
             config.command = CommandConfig::default();
         }
         return config;
@@ -285,9 +285,9 @@ mod tests {
     fn with_config_file(content: &str, f: impl Fn(String)) {
         let dir = tempdir().unwrap();
         let base_dir = dir.path().to_str().unwrap();
-        let path = format!("{}/etc/localdesktop", base_dir);
+        let path = format!("{}/etc/winland", base_dir);
         fs::create_dir_all(&path).unwrap();
-        let file_path = format!("{}/localdesktop.toml", path);
+        let file_path = format!("{}/winland.toml", path);
         fs::write(&file_path, content).unwrap();
         f(file_path)
     }
@@ -371,7 +371,7 @@ mod tests {
         assert!(config.check.contains("kwin"));
         assert!(config.check.contains("kscreen"));
         assert_eq!(config.install, "true");
-        assert!(config.launch.contains("startplasma-localdesktop"));
+        assert!(config.launch.contains("startplasma-winland"));
         assert!(config.launch.contains("WAYLAND_DISPLAY=/tmp/wayland-0"));
         assert!(config.launch.contains("XDG_RUNTIME_DIR=/run/user/1000"));
         assert_eq!(UserConfig::default().username, DESKTOP_USER);
@@ -393,11 +393,11 @@ mod tests {
                 [command]
                 check = "pacman -Q xfce4-session"
                 install = "pacman -S xfce4"
-                launch = "XDG_CURRENT_DESKTOP=XFCE /usr/local/bin/startxfce4-localdesktop"
+                launch = "XDG_CURRENT_DESKTOP=XFCE /usr/local/bin/startxfce4-winland"
             "#,
             |full_config_path| {
                 let config = parse_config(full_config_path);
-                assert!(config.command.launch.contains("startplasma-localdesktop"));
+                assert!(config.command.launch.contains("startplasma-winland"));
                 assert!(!config.command.install.contains("xfce"));
             },
         );

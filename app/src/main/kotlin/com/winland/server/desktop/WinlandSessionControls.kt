@@ -1,6 +1,6 @@
 package com.winland.server.desktop
 
-/** JNI bridge for Portal's keyboard / session-control entry points. */
+/** JNI bridge for Winland's keyboard / session-control entry points. */
 object WinlandSessionControls {
     /** Bits for the bar's one-shot modifiers, mirrored from WinlandDesktopActivity. */
     const val MOD_CTRL = 1
@@ -35,10 +35,10 @@ object WinlandSessionControls {
     @JvmStatic external fun nativeUtilityKeyboard(active: Boolean)
     @JvmStatic external fun nativeUtilityKeyboardInput(): Boolean
 
-    // Called by Portal's original Java bridge classes (WinlandSoftKeyboardBridge and
+    // Called by Winland's original Java bridge classes (WinlandSoftKeyboardBridge and
     // WinlandKeyboardAccessibilityService) — keep the exact signatures.
     @JvmStatic fun refreshTextInput() {}
-    @JvmStatic fun showPortalKeyboard(): Boolean = false
+    @JvmStatic fun showWinlandKeyboard(): Boolean = false
     @JvmStatic fun isUtilityVisible(): Boolean = false
     @JvmStatic fun onShortcut(event: android.view.KeyEvent): Boolean = false
 }

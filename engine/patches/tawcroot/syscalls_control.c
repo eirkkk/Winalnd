@@ -388,7 +388,7 @@ static long handle_alarm(const tawcroot_syscall_args *args, ucontext_t *uc)
 
 /* A fresh, empty directory standing in for a tmpfs: <parent of the
  * root>/.tawcroot-tmpfs/<pid>-<n>, outside the guest's view so no guest
- * path aliases it. Portal clears the directory at session start. */
+ * path aliases it. Winland clears the directory at session start. */
 static long make_tmpfs_dir(char *out, size_t cap, unsigned mode)
 {
 	static unsigned seq;

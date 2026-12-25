@@ -1,4 +1,4 @@
-//! Android stylus samples in the terms of the Anland Portal Stylus
+//! Android stylus samples in the terms of the Anland Winland Stylus
 //! (`patches/kwin/anland-6.3.6/0003`), which feeds KWin's zwp_tablet_v2 tool.
 
 /// Hovering within range, or touching. Mirrors KWin's `protocol.h`.

@@ -11,7 +11,7 @@ import android.app.Activity
  * corresponding desktop features are implemented.
  */
 
-object WinlandPortalReport {
+object WinlandWinlandReport {
     @JvmStatic external fun nativeSummary(): String?
     @JvmStatic fun hardwareCodecs(): String = ""
 }
@@ -45,7 +45,7 @@ object WinlandComposeOverlay {
         complete: Boolean, d: String?, e: String?, f: String?
     ) {}
     @JvmStatic fun show(activity: android.app.Activity) {
-        // Winland draws its own control bar, not Portal's setup veil. Report
+        // Winland draws its own control bar, not Winland's setup veil. Report
         // the overlay as removed so the native state machine returns to
         // Hidden; otherwise `compose_overlay::input_is_blocked()` stays true
         // and drops every touch/mouse/wheel event before it reaches KWin.

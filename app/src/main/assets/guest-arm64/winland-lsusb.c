@@ -27,7 +27,7 @@
 #include <unistd.h>
 
 #define BROKER_NAME "winland.server.usb"
-#define DEV_LIST "/usr/local/lib/portal/usb-devices.txt"
+#define DEV_LIST "/usr/local/lib/winland/usb-devices.txt"
 #define USB_DEVPATH "/dev/bus/usb/"
 
 /* libusb ABI declarations (the guest has no libusb-1.0 headers). */

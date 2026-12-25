@@ -1,4 +1,4 @@
-//! Keep Portal's descriptors out of the helpers it starts.
+//! Keep Winland's descriptors out of the helpers it starts.
 
 use std::os::unix::process::CommandExt;
 use std::process::Command;
@@ -11,7 +11,7 @@ const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
 /// Android hands the app its SurfaceView buffers and GPU handles without
 /// close-on-exec. A helper that inherits them pins that memory for as long as
 /// it runs, long after the surface is gone. Only for helpers that take nothing
-/// but stdio from Portal.
+/// but stdio from Winland.
 pub fn close_inherited_fds(command: &mut Command) {
     // SAFETY: the closure only makes async-signal-safe system calls.
     unsafe {

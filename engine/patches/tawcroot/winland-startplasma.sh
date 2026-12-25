@@ -1,0 +1,387 @@
+#!/bin/bash
+# Classic/non-systemd Plasma startup used inside the Android PRoot guest.
+# `plasma-dbus-run-session-if-needed` is intentionally not used here: it may
+# delegate to a per-user systemd instance, which cannot own a stable user bus
+# in this environment.
+set -o pipefail
+
+export PIPEWIRE_RUNTIME_DIR=/tmp
+export PULSE_SERVER=unix:/tmp/pulse/native
+# KWin publishes the compositor socket at /tmp/wayland-0 (a host path bound
+# into the guest), so WAYLAND_DISPLAY must use that absolute path; the runtime
+# dir is the uid-1000 private dir. $XDG_RUNTIME_DIR/wayland-0 would point
+# outside the guest rootfs and break socket creation.
+export XDG_RUNTIME_DIR=/run/user/1000
+export WAYLAND_DISPLAY=/tmp/wayland-0
+export XDG_SESSION_TYPE=wayland
+export XDG_SESSION_DESKTOP=plasma
+export XDG_SESSION_CLASS=user
+export XDG_CURRENT_DESKTOP=KDE
+export XDG_CONFIG_DIRS=/etc/xdg
+# Flatpak's exports first, as its systemd environment generator does on a
+# native session (there is no systemd here): the launcher and Discover's
+# "Launch" find installed Flatpak apps only through XDG_DATA_DIRS.
+export XDG_DATA_DIRS="${XDG_DATA_HOME:-${HOME:-/home/desktop}/.local/share}/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share"
+export XDG_MENU_PREFIX=plasma-
+export DESKTOP_SESSION=plasma
+export KDE_FULL_SESSION=true
+export KDE_SESSION_VERSION=6
+export KDE_USE_SYSTEMD=0
+export PLASMA_USE_SYSTEMD=0
+export QT_WAYLAND_SHELL_INTEGRATION=xdg-shell
+# Shared policy for Qt/X11 editable-focus reporting and native Qt 6 Wayland
+# input. Synced on every launch, so existing installs receive the fix too.
+. /usr/local/lib/winland/input-method-env.sh
+# No udev in the guest: SDL (Steam, Proton, games) then finds Winland's
+# game pads by scanning and watching /dev/input.
+export SDL_JOYSTICK_DISABLE_UDEV=1
+# Flatpak runs bubblewrap through Winland's front-end, which fits its device
+# binds to Android (see /usr/local/lib/winland/winland-flatpak-bwrap).
+if [ -x /usr/local/lib/winland/winland-flatpak-bwrap ] && command -v python3 >/dev/null; then
+    export FLATPAK_BWRAP=/usr/local/lib/winland/winland-flatpak-bwrap
+fi
+# Firefox 147+ keeps a new profile in ~/.config/mozilla but switches to
+# ~/.mozilla/firefox once that exists (Debian's firefox-esr creates it), which
+# looks like every setting was lost. Keep every Firefox on ~/.mozilla.
+export MOZ_LEGACY_HOME=1
+export LOCALDESKTOP_DIAGNOSTICS=${LOCALDESKTOP_DIAGNOSTICS:-0}
+if [ "$LOCALDESKTOP_DIAGNOSTICS" != 1 ]; then
+    export QT_LOGGING_RULES="*.debug=false;*.info=false${QT_LOGGING_RULES:+;$QT_LOGGING_RULES}"
+fi
+export SHELL=/bin/bash
+# Winland's audio daemons listen in /tmp. Clients that rebuild their
+# environment (env -i, sudo -u, some launchers) look in XDG_RUNTIME_DIR.
+# XDG_RUNTIME_DIR must be owned by the session uid (1000) with 0700, otherwise
+# KWin refuses to create its Wayland socket there. The host-side copy is
+# app-uid owned (mode 755), so fix ownership from inside the fake-root guest.
+if [ ! -d "$XDG_RUNTIME_DIR" ]; then mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null || true; fi
+# Drop stale endpoints before KWin binds: after a distro switch the rootfs
+# still holds the previous session's dead socket and Plasma aborts on it.
+rm -f /tmp/wayland-0 /tmp/wayland-0.lock \
+      "$XDG_RUNTIME_DIR/wayland-0" "$XDG_RUNTIME_DIR/wayland-0.lock" 2>/dev/null || true
+chown 1000:1000 "$XDG_RUNTIME_DIR" 2>/dev/null || true
+chmod 0700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
+# Link the compositor socket into the private runtime dir. Shells that re-read
+# /etc/profile.d keep this same path, so Wayland clients agree after login.
+ln -sfn /tmp/wayland-0 "$XDG_RUNTIME_DIR/wayland-0" 2>/dev/null
+mkdir -p "$XDG_RUNTIME_DIR/pulse" 2>/dev/null
+ln -sfn /tmp/pulse/native "$XDG_RUNTIME_DIR/pulse/native" 2>/dev/null
+for socket in pipewire-0 pipewire-0-manager; do
+    ln -sfn "/tmp/$socket" "$XDG_RUNTIME_DIR/$socket" 2>/dev/null
+done
+# Debugger capture is opt-in.  Running every KWin instance under gdb changes
+# startup timing and ptrace is commonly denied by Android's sandbox.
+export LOCALDESKTOP_GDB_BACKTRACE=${LOCALDESKTOP_GDB_BACKTRACE:-@GDB_BACKTRACE@}
+# Keep a protocol trace in the bounded guest session log when startup needs
+# diagnosis. Set WAYLAND_DEBUG=1 explicitly when tracing protocols.
+export WAYLAND_DEBUG=${WAYLAND_DEBUG:-0}
+
+# Project Anland: the host exports ANLAND_SOCKET for GPU sessions. KWin then
+# selects its Anland backend (see the kwin_wayland wrapper) and must NOT use
+# Smithay's wayland-0: it serves its own clients on wayland-1, exactly like
+# the nested QPainter KWin does today.
+if [ -n "${ANLAND_SOCKET:-}" ]; then
+    export WAYLAND_DISPLAY=wayland-1
+    # Qt 5.15/6 select Wayland from XDG_SESSION_TYPE/WAYLAND_DISPLAY and
+    # retain their compiled XCB fallback. Older/bundled Qt selects its own
+    # supported backend: Qt 5.9 treats "wayland;xcb" as one plugin name.
+    # Leave QT_QPA_PLATFORM alone so explicit application/user choices survive.
+    export QT_LOGGING_RULES="kwin_core.debug=true;kwin_backend_anland.debug=true;kwin_scene_opengl.debug=true${QT_LOGGING_RULES:+;$QT_LOGGING_RULES}"
+    # DRM render-node shim for the whole session, not just KWin. The app
+    # sandbox denies /dev/dri, so libdrm clients (Chromium/Electron bundle
+    # their own) otherwise find no render node and fall back to software
+    # compositing. Winland binds a fake /dev/dri and sysfs entry into the guest
+    # (see src/core/drm_nodes.rs); the shim answers the open and the DRM
+    # version query on top of it. Quiet unless DRMSHIM_VERBOSE is set.
+    if [ -r /usr/local/lib/winland/drmshim.so ]; then
+        case ":${LD_PRELOAD:-}:" in
+            *:/usr/local/lib/winland/drmshim.so:*) ;;
+            *) export LD_PRELOAD="/usr/local/lib/winland/drmshim.so${LD_PRELOAD:+:$LD_PRELOAD}" ;;
+        esac
+    fi
+fi
+# Clean stack below main() for every process: the loader's leftovers broke
+# Steam's steam-launch-wrapper (uninitialised path buffer) once three
+# libraries were preloaded (assets/guest-arm64/winland-stackclean.c).
+if [ -r /usr/local/lib/winland/winland-stackclean.so ]; then
+    case ":${LD_PRELOAD:-}:" in
+        *:/usr/local/lib/winland/winland-stackclean.so:*) ;;
+        *) export LD_PRELOAD="/usr/local/lib/winland/winland-stackclean.so${LD_PRELOAD:+:$LD_PRELOAD}" ;;
+    esac
+fi
+# Rootless USB: guest open()/stat()/access() on /dev/bus/usb/BBB/DDD are
+# answered from the host's already-open usbfs fd over the abstract socket.
+if [ -r /usr/local/lib/winland/libwinland-usb.so ]; then
+    case ":${LD_PRELOAD:-}:" in
+        *:/usr/local/lib/winland/libwinland-usb.so:*) ;;
+        *) export LD_PRELOAD="/usr/local/lib/winland/libwinland-usb.so${LD_PRELOAD:+:$LD_PRELOAD}" ;;
+    esac
+fi
+# Winland cameras for /dev/videoN apps: loads PipeWire's V4L2 emulation only
+# when a process opens a camera (assets/guest-arm64/winland-v4l2-recipe.txt).
+# First in line, ahead of drmshim, whose raw-syscall open does not chain.
+if [ -r /usr/local/lib/winland/winland-v4l2.so ]; then
+    case ":${LD_PRELOAD:-}:" in
+        *:/usr/local/lib/winland/winland-v4l2.so:*) ;;
+        *) export LD_PRELOAD="/usr/local/lib/winland/winland-v4l2.so${LD_PRELOAD:+:$LD_PRELOAD}" ;;
+    esac
+fi
+# Qt Widgets animations at the display rate instead of Qt's fixed 60 Hz
+# tick (assets/guest-arm64/qt-anim-rate.c); inert in non-Qt processes.
+if [ -r /usr/local/lib/winland/qt-anim-rate.so ]; then
+    case ":${LD_PRELOAD:-}:" in
+        *:/usr/local/lib/winland/qt-anim-rate.so:*) ;;
+        *) export LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD:}/usr/local/lib/winland/qt-anim-rate.so" ;;
+    esac
+fi
+
+state_dir=/var/lib/winland/session
+mkdir -p "$state_dir"
+ready_marker="$state_dir/plasma-ready"
+failure_marker="$state_dir/plasma-failed"
+crash_marker="$state_dir/kwin-crash"
+session_log="$state_dir/plasma.log"
+attempt_id="$(date +%s)-$$"
+export LOCALDESKTOP_ATTEMPT_ID="$attempt_id"
+rm -f "$ready_marker" "$failure_marker" "$crash_marker"
+
+started=$(date +%s)
+printf 'stage=launch timestamp=%s attempt=%s mode=classic-dbus-run-session\n' \
+    "$started" "$attempt_id" > "$session_log"
+printf 'stage=environment timestamp=%s wayland_debug=%s gdb_backtrace=%s\n' \
+    "$(date +%s)" "$WAYLAND_DEBUG" "$LOCALDESKTOP_GDB_BACKTRACE" >> "$session_log"
+printf 'stage=backend compositor=kwin_wayland session=plasma-wayland launcher=%s\n' \
+    "/usr/local/bin/startplasma-winland" >> "$session_log"
+
+# Package versions make a crash archive actionable without dumping the full
+# guest package database. Keep this allowlist limited to the components that
+# own the startup path and record a clear unavailable value on partial images.
+for package in kwin-wayland plasma-workspace plasma-desktop qt6-wayland; do
+    if command -v dpkg-query >/dev/null 2>&1; then
+        version=$(dpkg-query -W "$package" 2>/dev/null || true)
+    else
+        version="unavailable"
+    fi
+    printf 'package %s=%q\n' "$package" "${version:-unavailable}" >> "$session_log"
+done
+
+# Keep the diagnostic archive useful even if WAYLAND_DEBUG produces a very
+# verbose session. Only the launch-relevant values are persisted.
+for name in HOME USER LOGNAME WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_SESSION_TYPE XDG_SESSION_DESKTOP \
+    XDG_CURRENT_DESKTOP DESKTOP_SESSION KDE_FULL_SESSION KDE_SESSION_VERSION \
+    KDE_USE_SYSTEMD PLASMA_USE_SYSTEMD QT_IM_MODULE QT_IM_MODULES \
+    WAYLAND_DEBUG LOCALDESKTOP_CLIPBOARD_HOST LOCALDESKTOP_CLIPBOARD_PORT \
+    ANLAND_SOCKET ANLAND ANLAND_NO_DRM_DEVICE MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER \
+    FD_FORCE_KGSL FD_KGSL_ENABLE_DMABUF ANLAND_SKIP_IMPLICIT_SYNC_WAIT \
+    ANLAND_DISABLE_AUDIO KWIN_WAYLAND_EMULATE_TABLET QT_XCB_TABLET_LEGACY_COORDINATES; do
+    eval "value=\${$name-}"
+    printf 'env %s=%q\n' "$name" "$value" >> "$session_log"
+done
+
+trim_log() {
+    local path="$1"
+    local max_bytes=8388608
+    [ -f "$path" ] || return 0
+    local size
+    size=$(wc -c < "$path" 2>/dev/null || echo 0)
+    if [ "$size" -gt "$max_bytes" ]; then
+        # Keep the inode: running children retain append descriptors to it.
+        # Renaming here would leave them writing an unlinked, unbounded file.
+        if tail -c 4194304 "$path" > "$path.trim" 2>/dev/null; then
+            : > "$path"
+            cat "$path.trim" >> "$path"
+            rm -f "$path.trim"
+        fi
+    fi
+}
+
+signal_tree() {
+    local pid="$1"
+    local signal="$2"
+    [ "$pid" -gt 1 ] 2>/dev/null || return 0
+    for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+        signal_tree "$child" "$signal"
+    done
+    kill -"$signal" "$pid" 2>/dev/null || true
+}
+
+reap_session() {
+    signal_tree "$session_pid" TERM
+    for _ in $(seq 1 20); do
+        kill -0 "$session_pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    # dbus-run-session can wait on a misbehaving child. Escalate only through
+    # the same process tree, then reap the session leader without an unbounded
+    # wait that would strand the setup WebView.
+    if kill -0 "$session_pid" 2>/dev/null; then
+        signal_tree "$session_pid" KILL
+    fi
+    wait "$session_pid" 2>/dev/null || true
+}
+
+start_clipboard_bridge() {
+    [ -x /usr/local/bin/winland-clipboard-sync ] || return 0
+    if [ -z "${LOCALDESKTOP_CLIPBOARD_PORT:-}" ] || [ -z "${LOCALDESKTOP_CLIPBOARD_TOKEN:-}" ]; then
+        printf 'stage=clipboard-bridge status=disabled reason=broker-environment-missing\n' >> "$session_log"
+        return 0
+    fi
+
+    # KWin is the outer client's compositor and exposes the Plasma clipboard
+    # on its own inner socket. Start the existing helper only after that
+    # socket exists; it reconnects across KWin restarts while this session is
+    # alive. The helper's process is a child of this launcher and is reaped by
+    # the same bounded session cleanup path.
+    # KWin's wrapper takes the first free wayland-N in the per-user runtime
+    # directory (Anland's host socket lives in /tmp), so discover the name.
+    (
+        while kill -0 "$session_pid" 2>/dev/null; do
+            for inner_socket in "$XDG_RUNTIME_DIR"/wayland-[0-9]*; do
+                [ -S "$inner_socket" ] || continue
+                printf 'stage=clipboard-bridge status=connecting socket=%s\n' "$inner_socket"
+                WAYLAND_DISPLAY="${inner_socket##*/}" \
+                    XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+                    /usr/local/bin/winland-clipboard-sync
+                break 2
+            done
+            sleep 1
+        done
+    ) >> "$session_log" 2>&1 &
+    clipboard_bridge_pid=$!
+    printf 'stage=clipboard-bridge status=starting pid=%s runtime_dir=%s\n' \
+        "$clipboard_bridge_pid" "$XDG_RUNTIME_DIR" >> "$session_log"
+}
+
+# LANG is only the default. startplasma-wayland applies the Region & Language
+# settings (plasma-localerc) as per-category LC_* variables, which an exported
+# LC_ALL would override for every program in the session.
+export LANG=en_GB.UTF-8
+
+# The Android audio owner starts asynchronously before this launcher. Wait
+# briefly for its Pulse endpoint before Plasma's startup notification is
+# dispatched; bounded at ~3s so a slow audio owner cannot stall cold start
+# (Plasma proceeds without audio and logs it).
+audio_connects() {
+    python3 -c 'import socket, sys; s=socket.socket(socket.AF_UNIX); s.settimeout(0.2); s.connect(sys.argv[1]); s.close()' /tmp/pulse/native >/dev/null 2>&1
+}
+audio_ready=0
+for _ in $(seq 1 30); do
+    if [ -S /tmp/pulse/native ] && audio_connects; then
+        audio_ready=1
+        break
+    fi
+    sleep 0.1
+done
+if [ "$audio_ready" -ne 1 ]; then
+    printf 'stage=audio-unavailable action=retry-portal\n' >> "$session_log"
+fi
+
+# A normal dbus-run-session owns the bus for the complete Plasma process tree;
+# no user systemd daemon is started in PRoot.
+dbus-run-session -- /usr/bin/startplasma-wayland >> "$session_log" 2>&1 &
+session_pid=$!
+printf 'stage=session-start pid=%s timestamp=%s\n' "$session_pid" "$(date +%s)" >> "$session_log"
+clipboard_bridge_pid=''
+start_clipboard_bridge
+(
+    while kill -0 "$session_pid" 2>/dev/null; do
+        sleep 30
+        trim_log "$session_log"
+        trim_log "$state_dir/kwin.log"
+        trim_log "$state_dir/kwin-backtrace.log"
+    done
+) &
+log_monitor_pid=$!
+trap 'kill "$log_monitor_pid" 2>/dev/null || true' EXIT
+
+# Android may keep Winland without a window (screen off, background). No frame
+# can prove readiness then, so those seconds must not count to the timeout.
+display_paused="$state_dir/display-paused"
+ready=0
+waited=0
+while [ "$waited" -lt 120 ]; do
+    if [ -s "$crash_marker" ] && grep -Fq "attempt=$attempt_id" "$crash_marker"; then
+        break
+    fi
+    # This marker is written only after the Android host has dispatched a
+    # client, observed a committed surface buffer, rendered it and completed
+    # the EGL swap. It is the readiness contract; process liveness is not.
+    if [ -s "$ready_marker" ]; then
+        ready=1
+        printf 'stage=ready timestamp=%s evidence=%s\n' "$(date +%s)" "$(cat "$ready_marker")" >> "$session_log"
+        break
+    fi
+    if ! kill -0 "$session_pid" 2>/dev/null; then
+        break
+    fi
+    sleep 1
+    if [ ! -e "$display_paused" ]; then
+        waited=$((waited + 1))
+    fi
+done
+
+if [ "$ready" -ne 1 ]; then
+    kill "$log_monitor_pid" 2>/dev/null || true
+    runtime=$(( $(date +%s) - started ))
+    reason=startup-timeout-or-exit
+    if [ -s "$crash_marker" ] && grep -Fq "attempt=$attempt_id" "$crash_marker"; then
+        reason=kwin-crash
+    fi
+    printf 'reason=%s runtime=%s pid=%s attempt=%s timestamp=%s\n' \
+        "$reason" "$runtime" "$session_pid" "$attempt_id" "$(date +%s)" > "$failure_marker"
+    printf 'stage=failed reason=%s runtime=%s\n' "$reason" "$runtime" >> "$session_log"
+    reap_session
+    trim_log "$session_log"
+    exec /usr/local/bin/start-winland-recovery
+fi
+
+# Log out, Restart and Shut down all end ksmserver, but the rest of the
+# session never follows: KWin crashes once Xwayland is gone and KCrash's
+# drkonqi waits forever with no display, while the shell supervisor keeps
+# respawning plasmashell. Once ksmserver is gone, end the whole session so
+# Winland can close instead of showing a frozen desktop.
+logout_marker="$state_dir/plasma-logout"
+rm -f "$logout_marker"
+# Spawning pgrep and sleep every second for the whole session costs two
+# execs a second under PRoot, so wait on ksmserver's PID with tail instead,
+# which only wakes in-process, and look again once it is gone.
+(
+    seen=0
+    while kill -0 "$session_pid" 2>/dev/null; do
+        ksmserver_pid=$(pgrep -o -x ksmserver 2>/dev/null)
+        if [ -n "$ksmserver_pid" ]; then
+            seen=1
+            tail -s 2 --pid="$ksmserver_pid" -f /dev/null 2>/dev/null || sleep 2
+            sleep 1
+        elif [ "$seen" -eq 1 ]; then
+            printf 'stage=logout timestamp=%s\n' "$(date +%s)" >> "$session_log"
+            date +%s > "$logout_marker"
+            reap_session
+            break
+        else
+            sleep 2
+        fi
+    done
+) &
+logout_watch_pid=$!
+
+wait "$session_pid"
+status=$?
+kill "$log_monitor_pid" "$logout_watch_pid" 2>/dev/null || true
+runtime=$(( $(date +%s) - started ))
+printf 'stage=exit status=%s runtime=%s timestamp=%s\n' "$status" "$runtime" "$(date +%s)" >> "$session_log"
+trim_log "$session_log"
+
+# The user ended the session: a clean exit tells Winland to close.
+if [ -s "$logout_marker" ]; then
+    [ -z "$clipboard_bridge_pid" ] || signal_tree "$clipboard_bridge_pid" TERM
+    exit 0
+fi
+
+if [ "$status" -ne 0 ] || [ "$runtime" -lt 30 ]; then
+    printf 'reason=session-exit status=%s runtime=%s attempt=%s timestamp=%s\n' \
+        "$status" "$runtime" "$attempt_id" "$(date +%s)" > "$failure_marker"
+    exec /usr/local/bin/start-winland-recovery
+fi
+
+exit 0

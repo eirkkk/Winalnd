@@ -1,7 +1,7 @@
 use crate::core::runtime::LinuxRuntime;
 
 /// Persist host window geometry for guest-side scripts: the recovery
-/// session's output mode and `localdesktop-output-scale`, which gives each
+/// session's output mode and `winland-output-scale`, which gives each
 /// screen size (a foldable's cover and inner screens) its own Plasma scale.
 ///
 /// The file lives in the proot-visible `/tmp` directory and is replaced
@@ -12,10 +12,10 @@ pub fn write_guest_output_state(width: i32, height: i32, scale: i32, density_dpi
     }
 
     let runtime = crate::android::runtime::proot::PRootRuntime::active();
-    let path = runtime.rootfs_path().join("tmp/localdesktop-output");
+    let path = runtime.rootfs_path().join("tmp/winland-output");
     let content = format!(
-        "LOCALDESKTOP_OUTPUT_MODE={width}x{height}\nLOCALDESKTOP_OUTPUT_SCALE={scale}\n\
-         LOCALDESKTOP_OUTPUT_DENSITY={density_dpi}\n"
+        "WINLAND_OUTPUT_MODE={width}x{height}\nWINLAND_OUTPUT_SCALE={scale}\n\
+         WINLAND_OUTPUT_DENSITY={density_dpi}\n"
     );
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);

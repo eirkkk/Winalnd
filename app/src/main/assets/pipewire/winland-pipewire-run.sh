@@ -2,7 +2,7 @@
 # winland-pipewire-run.sh — run the Android-native PipeWire stack that feeds
 # the guest desktop's audio and cameras.
 #
-# Ported from Portal's `pipewire_standalone_aaudio.rs` orchestration and
+# Ported from Winland's `pipewire_standalone_aaudio.rs` orchestration and
 # rewritten as a shell script so it needs no Rust rebuild to tweak.
 #
 # Layout (all paths are given by the app through the environment):
@@ -48,7 +48,7 @@ alive() {
 }
 
 find_bin() {
-    # Portal packages the daemons as flat `lib*_exec.so` files: Android only
+    # Winland packages the daemons as flat `lib*_exec.so` files: Android only
     # extracts *.so from the APK into nativeLibraryDir, and that is the one
     # directory the app may execute from without a world-readable prefix.
     case "$1" in

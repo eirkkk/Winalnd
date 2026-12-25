@@ -1,29 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- System splash (Android 12+; older releases fall back to the charcoal
-         windowBackground starting window). The splash shows only the Portal
+         windowBackground starting window). The splash shows only the Winland
          mark on flat charcoal: no launcher squircle, no contrasting shape.
          The mark artwork carries enough transparent padding that the
          platform's circular splash mask never clips ink. -->
-    <style name="PortalSplashTheme" parent="Theme.SplashScreen">
-        <item name="windowSplashScreenBackground">@color/portal_charcoal</item>
-        <item name="windowSplashScreenAnimatedIcon">@drawable/portal_splash_mark</item>
-        <item name="postSplashScreenTheme">@style/PortalMainTheme</item>
+    <style name="WinlandSplashTheme" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/winland_charcoal</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/winland_splash_mark</item>
+        <item name="postSplashScreenTheme">@style/WinlandMainTheme</item>
     </style>
 
     <!-- Stable fullscreen host theme: charcoal from the first pixel so no
          white/black flash can appear before, during or after the splash.
-         The parent MUST stay an AppCompat theme: PortalActivity is a
+         The parent MUST stay an AppCompat theme: WinlandActivity is a
          GameActivity (an AppCompatActivity), which rejects platform themes
          at runtime. Fullscreen geometry itself is owned at runtime by
-         PortalActivity via the modern edge-to-edge/insets path (no legacy
+         WinlandActivity via the modern edge-to-edge/insets path (no legacy
          windowFullscreen flag, which would conflict with it); bars use
          transient-swipe behaviour so they overlay rather than resize the
          content. -->
-    <style name="PortalMainTheme" parent="Theme.AppCompat.NoActionBar">
-        <item name="android:windowBackground">@color/portal_charcoal</item>
-        <item name="android:statusBarColor">@color/portal_charcoal</item>
-        <item name="android:navigationBarColor">@color/portal_charcoal</item>
+    <style name="WinlandMainTheme" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/winland_charcoal</item>
+        <item name="android:statusBarColor">@color/winland_charcoal</item>
+        <item name="android:navigationBarColor">@color/winland_charcoal</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
 </resources>

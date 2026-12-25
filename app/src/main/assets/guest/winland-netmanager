@@ -111,7 +111,7 @@ def connectivity(state):
         return 1
     if state.get("validated"):
         return 4
-    return 2 if state.get("captivePortal") else 3
+    return 2 if state.get("captive_portal") else 3
 
 
 def metered(state):

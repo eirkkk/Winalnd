@@ -1,4 +1,4 @@
-//! Project Anland wire protocol (Portal-native Rust).
+//! Project Anland wire protocol (Winland-native Rust).
 //!
 //! Byte-compatible reimplementation of `third_party/anland/common/protocol.h`
 //! (SuperTurtleDev/anland, `legacy`). Only the frame steady-state subset is
@@ -52,16 +52,16 @@ pub const INPUT_TYPE_CLIPBOARD: u32 = 8;
 pub const INPUT_TYPE_TEXT_INPUT: u32 = 9;
 /// Touchpad finger-source smooth scroll (buffer-px delta). The rebuilt KWin
 /// backend emits these with PointerAxisSource::Finger (kinetic scrolling)
-/// and applies the Portal Touchpad kcminputrc settings (factor/direction).
+/// and applies the Winland Touchpad kcminputrc settings (factor/direction).
 /// Unlike INPUT_TYPE_POINTER_AXIS there is no discrete component.
 pub const INPUT_TYPE_POINTER_AXIS_FINGER: u32 = 13;
 /// Terminates an active finger scroll stream (zero-delta event preserving
 /// the finger source, like the nested backend's axisStopped handler).
 pub const INPUT_TYPE_POINTER_AXIS_STOP: u32 = 14;
-/// Portal Stylus: latches tilt and hover distance for the next
+/// Winland Stylus: latches tilt and hover distance for the next
 /// `INPUT_TYPE_TABLET_TOOL`.
 pub const INPUT_TYPE_TABLET_TOOL_AXES: u32 = 15;
-/// Portal Stylus: commits one pen sample (position, pressure, state flags from
+/// Winland Stylus: commits one pen sample (position, pressure, state flags from
 /// `core::stylus`).
 pub const INPUT_TYPE_TABLET_TOOL: u32 = 16;
 /// Touchpad pinch: phase (`PINCH_*`) and the scale since its start, which KWin

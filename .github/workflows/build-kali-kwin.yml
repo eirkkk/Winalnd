@@ -1,6 +1,6 @@
 # Kali Anland KWin packages, built from source on ARM64 with Docker.
 #
-# Adapted from Portal's kwin-anland-arm64.yml workflow pattern (native
+# Adapted from the upstream kwin-anland-arm64.yml workflow pattern (native
 # ARM64 runner, containerised distro userspace, build script shipped in
 # the repo, artifact-only results), with one change: instead of running
 # the job inside a stock distro container, we build the cached builder

@@ -17,7 +17,7 @@ import java.io.File
  * Copies shared text/files into the active guest's
  * ~/Downloads/Shared so they are waiting in Dolphin. No session needs
  * to be running; the files land in the rootfs directly. Adapted from
- * Portal's share handling (GPL-3.0, Retrorerr/Portal contributors).
+ * Upstream share handling (GPL-3.0, upstream contributors).
  */
 class WinlandShareActivity : Activity() {
 

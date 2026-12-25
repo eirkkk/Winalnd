@@ -1,4 +1,4 @@
-// Portal (Debian 13, Plasma 6.3) version of ../../files/panel-layout.js — see apply-portal.sh
+// Winland (Debian 13, Plasma 6.3) version of ../../files/panel-layout.js — see apply-winland.sh
 //   qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$(cat panel-layout.js)"
 // @BAR@, @FONT@, @HOME@ are substituted by apply.sh.
 const BAR = @BAR@;
@@ -64,7 +64,7 @@ const notif = p.addWidget("org.kde.plasma.notifications");
 const tray = p.addWidget("org.kde.plasma.systemtray");
 tray.currentConfigGroup = ["General"];   // Plasma 6.7: the tray is itself a containment; config lives here
 // everything a laptop needs stays reachable behind the arrow; only these three are always visible
-// Portal: no battery / NetworkManager / bluetooth inside PRoot (Android owns those); keep the useful ones
+// Winland: no battery / NetworkManager / bluetooth inside PRoot (Android owns those); keep the useful ones
 const trayItems = ["org.kde.plasma.clipboard", "org.kde.plasma.keyboardlayout", "org.kde.plasma.devicenotifier",
   "org.kde.plasma.manage-inputmethod", "org.kde.kscreen"];
 // app status icons shown when they're active (the rest of the apps below stay behind the arrow)

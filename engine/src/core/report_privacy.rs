@@ -1,7 +1,7 @@
 //! Diagnostics archives end up attached to public issues, and the guest log
 //! carries whatever desktop apps print. Strip what identifies the person or
 //! what they were doing, and keep what identifies the bug: package names,
-//! system paths, versions, errors and Portal's own download hosts.
+//! system paths, versions, errors and Winland's own download hosts.
 
 use regex::{Captures, Regex};
 use reqwest::Url;
@@ -24,7 +24,7 @@ fn patterns() -> &'static Patterns {
     static PATTERNS: OnceLock<Patterns> = OnceLock::new();
     PATTERNS.get_or_init(|| Patterns {
         url: Regex::new(r#"(?i)\b[a-z][a-z0-9+.-]*://[^\s"<>\\]+"#).unwrap(),
-        text_input_context: Regex::new(r"(?m)(Portal text-input-v2: other request: SetSurroundingText\b)[^\r\n]*")
+        text_input_context: Regex::new(r"(?m)(Winland text-input-v2: other request: SetSurroundingText\b)[^\r\n]*")
             .unwrap(),
         email: Regex::new(r"[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}").unwrap(),
         mac: Regex::new(r"(?i)\b[0-9a-f]{2}(?::[0-9a-f]{2}){5}\b").unwrap(),
@@ -46,15 +46,15 @@ fn patterns() -> &'static Patterns {
 }
 
 fn kept_path(host: &str, path: &str) -> bool {
-    let portal_repo = |prefix: &str| {
+    let winland_repo = |prefix: &str| {
         path == prefix
             || path
                 .strip_prefix(prefix)
                 .is_some_and(|rest| rest.starts_with('/'))
     };
     match host {
-        "github.com" | "raw.githubusercontent.com" => portal_repo("/Retrorerr/Portal"),
-        "api.github.com" => portal_repo("/repos/Retrorerr/Portal"),
+        "github.com" | "raw.githubusercontent.com" => winland_repo("/eirkkk/Winalnd"),
+        "api.github.com" => winland_repo("/repos/eirkkk/Winalnd"),
         host => ["debian.org", "flathub.org"].into_iter().any(|domain| {
             host == domain
                 || host
@@ -119,7 +119,7 @@ fn is_address(text: &str, start: usize, end: usize) -> bool {
 /// look the logs over.
 pub fn scrub(text: &str) -> String {
     let patterns = patterns();
-    // Older Portal builds logged full text-input requests at info level.
+    // Older Winland builds logged full text-input requests at info level.
     let text = patterns.text_input_context.replace_all(text, "$1 <text>");
     let text = patterns
         .url

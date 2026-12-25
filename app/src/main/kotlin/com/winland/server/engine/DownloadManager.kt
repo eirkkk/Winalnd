@@ -35,7 +35,7 @@ object DownloadManager {
 
             val isGzip = header[0] == 0x1f.toByte() && header[1] == 0x8b.toByte()
             val isXz = header[0] == 0xFD.toByte() && header[1] == 0x37.toByte() && header[2] == 0x7A.toByte()
-            // Portal's Debian runtime ships as .tar.zst (28 B5 2F FD). Without
+            // Winland's Debian runtime ships as .tar.zst (28 B5 2F FD). Without
             // this check the download is deleted as "invalid" right after the
             // full ~945 MB transfer, so extraction never even starts.
             val isZstd = header[0] == 0x28.toByte() && header[1] == 0xB5.toByte()

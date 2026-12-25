@@ -44,7 +44,7 @@ object ProotManager {
     /**
      * Whether proot runs with seccomp acceleration disabled
      * (`PROOT_NO_SECCOMP=1`, default false = the fast seccomp-filtered path,
-     * which is what Portal uses). Enable in Settings only to work around a
+     * which is what Winland uses). Enable in Settings only to work around a
      * device whose sandbox refuses proot's filter — proot falls back to
      * ptrace-only by itself when the filter cannot be installed, so the fast
      * path is safe by default. Restart the desktop to take effect.
@@ -120,7 +120,7 @@ object ProotManager {
     /**
      * Deploy the DRM render-node shim into the guest. It lets libdrm/Mesa
      * use the fake /dev/dri/renderD128 backed by /dev/kgsl-3d0 (see
-     * assets/gpu/drmshim.c from Portal's Anland path). Without it libdrm
+     * assets/gpu/drmshim.c from Winland's Anland path). Without it libdrm
      * reports no devices and GPU clients such as Chromium abort.
      */
     fun deployGpuShim(context: Context, rootfsDir: String) {

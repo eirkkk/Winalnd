@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build Portal's Android-native PipeWire clients (AAudio sink + mic/camera
-# capture) from the Portal engine now living in native/.
+# Build Winland's Android-native PipeWire clients (AAudio sink + mic/camera
+# capture) from the Winland engine now living in native/.
 #
 #   BIN=sink    -> libwinland-pipewire-aaudio-sink.so
 #   BIN=capture -> libwinland-pipewire-capture.so
@@ -15,8 +15,8 @@ API="${API:-30}"
 ABI="${ABI:-arm64-v8a}"
 
 case "${BIN:-sink}" in
-  sink)    BIN_NAME="localdesktop_pipewire_aaudio_sink"; OUT_NAME="libwinland-pipewire-aaudio-sink.so" ;;
-  capture) BIN_NAME="localdesktop_pipewire_capture";     OUT_NAME="libwinland-pipewire-capture.so" ;;
+  sink)    BIN_NAME="winland_pipewire_aaudio_sink"; OUT_NAME="libwinland-pipewire-aaudio-sink.so" ;;
+  capture) BIN_NAME="winland_pipewire_capture";     OUT_NAME="libwinland-pipewire-capture.so" ;;
   *) echo "BIN must be sink or capture" >&2; exit 2 ;;
 esac
 OUT="$ROOT/app/src/main/jniLibs/$ABI/$OUT_NAME"

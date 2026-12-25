@@ -146,7 +146,7 @@ object WinlandBatteryBridge {
         write(base, "BAT0/energy_full", DESIGN_ENERGY_UWH.toString())
         write(base, "BAT0/energy_full_design", DESIGN_ENERGY_UWH.toString())
         write(base, "BAT0/energy_now", energyNow.toString())
-        // Portal 3.2.1 (#24): report real charge/discharge power so UPower's
+        // Winland 3.2.1 (#24): report real charge/discharge power so UPower's
         // EnergyRate is meaningful. power_now (µW) = |current (µA)| * voltage (µV) / 1e6.
         val powerNowUw = (kotlin.math.abs(currentUaRaw.toLong()) * voltage / 1_000_000L).toInt()
         write(base, "BAT0/current_now", currentUaRaw.toString())

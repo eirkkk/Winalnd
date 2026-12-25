@@ -1,10 +1,10 @@
-# Portal's VA layer (the termuxva hardware video decode driver), built from
+# Winland's VA layer (the termuxva hardware video decode driver), built from
 # source on ARM64.
 #
-# Adapted from Portal's va-layer-arm64.yml workflow: builds the driver
-# with portal/patches/mesa/va-layer-r1/build.sh inside a digest-pinned
+# Adapted from the upstream va-layer-arm64.yml workflow: builds the driver
+# with upstream/patches/mesa/va-layer-r1/build.sh inside a digest-pinned
 # Debian 13 (trixie) container on a native ARM64 runner: lfdevs' r1 tag
-# plus Portal's patch. Uploads the driver, its gzip release asset and
+# plus the upstream patch. Uploads the driver, its gzip release asset and
 # SHA256SUMS.
 #
 # permissions: contents:read. No secrets, releases or pushes.
@@ -15,14 +15,14 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - portal/patches/mesa/va-layer-r1/**
+      - upstream/patches/mesa/va-layer-r1/**
       - .github/workflows/va-layer-arm64.yml
   push:
     branches:
       - main
       - feat/hardware-video-acceleration
     paths:
-      - portal/patches/mesa/va-layer-r1/**
+      - upstream/patches/mesa/va-layer-r1/**
       - .github/workflows/va-layer-arm64.yml
 
 permissions:
@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Build
-        run: SRC="$PWD/mesa" OUT="$PWD/out" bash portal/patches/mesa/va-layer-r1/build.sh
+        run: SRC="$PWD/mesa" OUT="$PWD/out" bash upstream/patches/mesa/va-layer-r1/build.sh
 
       - uses: actions/upload-artifact@v7
         with:

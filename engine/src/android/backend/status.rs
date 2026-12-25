@@ -39,7 +39,7 @@ pub fn request_action(action: RecoveryAction) {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ErrorVariant {
     None,
-    /// The device, or the Android user profile Portal runs in, cannot run the guest.
+    /// The device, or the Android user profile Winland runs in, cannot run the guest.
     Unsupported(String),
     /// Setup failed after the installer had a safe retryable state. The Compose installer shows
     /// it with its Retry action; it is distinct from a launched-Plasma runtime failure.

@@ -1,4 +1,4 @@
-//! HTTP for Portal's updater: GitHub API reads, HEAD probes and verified
+//! HTTP for Winland's updater: GitHub API reads, HEAD probes and verified
 //! downloads.
 //!
 //! A download lands in `<name>.part`, resumes from it with a Range request
@@ -29,7 +29,7 @@ const HARD_ATTEMPTS: u32 = 3;
 const MAX_JSON_BYTES: usize = 4 * 1024 * 1024;
 
 fn user_agent() -> String {
-    format!("Portal/{VERSION} (+https://github.com/Retrorerr/Portal)")
+    format!("Winland/{VERSION} (+https://github.com/eirkkk/Winalnd)")
 }
 
 pub fn client() -> anyhow::Result<reqwest::blocking::Client> {
@@ -53,7 +53,7 @@ fn check_status(response: reqwest::blocking::Response, url: &str) -> anyhow::Res
             .get("x-ratelimit-remaining")
             .is_some_and(|remaining| remaining == "0");
     if rate_limited || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        anyhow::bail!("GitHub's rate limit was reached; Portal checks again later");
+        anyhow::bail!("GitHub's rate limit was reached; Winland checks again later");
     }
     // Keep reqwest's error in the chain so 5xx counts as transient.
     let error = response.error_for_status().err();

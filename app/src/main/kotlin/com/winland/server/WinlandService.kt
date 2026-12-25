@@ -104,6 +104,7 @@ class WinlandService : LifecycleService() {
         traceLifecycle("onCreate") {
             super.onCreate()
             Log.i(TAG, "WinlandService Created")
+            RemovableDrives.start(this, android.os.Handler(android.os.Looper.getMainLooper()))
             val activeDistroId = bootDistroId()
             val anland = CompositorMode.isAnlandReady(this)
             val ok = try {

@@ -31,6 +31,7 @@ stop() {
 	done
 	# Its name is longer than the 15 characters pkill -x compares.
 	pkill -f /usr/libexec/flatpak-system-helper 2>/dev/null
+	pkill -f '/usr/local/lib/portal/portal-udisks.py' 2>/dev/null || true
 	rm -f "$pidfile" "$socket"
 }
 
@@ -61,6 +62,14 @@ start() {
 	# /run outlives sessions here; a previous bus left its pid and socket.
 	stop
 	mkdir -p /run/dbus
+	# Winland's Android-backed D-Bus shims live in a private service dir. The
+	# default system bus only scans the standard dirs, so make them activatable
+	# there before it starts (there is no systemd to do this for us).
+	if [ -d /usr/share/winland/system-services ]; then
+		mkdir -p /usr/share/dbus-1/system-services
+		cp -f /usr/share/winland/system-services/*.service \
+			/usr/share/dbus-1/system-services/ 2>/dev/null || true
+	fi
 	dbus-daemon --system --nofork --nopidfile </dev/null >/dev/null 2>&1 &
 	echo $! >"$pidfile"
 	i=0
@@ -68,6 +77,31 @@ start() {
 		sleep 0.1
 		i=$((i + 1))
 	done
+	# Android's system bus is rootless, so D-Bus refuses service activation
+	# ("Cannot do system-bus activation with no user"). Start the Winland
+	# shims directly; if a copy is already running, the new one simply fails
+	# to own the name and exits.
+	for shim in winland-netmanager winland-bluez; do
+		[ -x "/usr/local/bin/$shim" ] || continue
+		nohup "/usr/local/bin/$shim" >/dev/null 2>&1 </dev/null &
+	done
+	# UPower 1.91 cannot enumerate a power supply without udev and only
+	# reports a 0% DisplayDevice. Expose the Android-backed BAT0/AC tree
+	# through the small Winland UPower provider instead. The stock upowerd
+	# must not race for the system bus name.
+	if [ -x /usr/local/bin/winland-upower-shim ]; then
+		pkill -x upowerd 2>/dev/null
+		pkill -f '/usr/local/bin/winland-upower-shim' 2>/dev/null
+		setsid /usr/local/bin/winland-upower-shim \
+			>/tmp/winland-upower-shim.log 2>&1 </dev/null &
+	fi
+	# USB/SD drives (Portal portal-udisks via portal-bus): publishes the
+	# drives Android has mounted (run/portal/drives.json) on the system bus.
+	if [ -x /usr/local/lib/portal/portal-bus ] && [ -f /usr/local/lib/portal/portal-udisks.py ]; then
+		setsid /usr/local/lib/portal/portal-bus \
+			/usr/local/lib/portal/portal-udisks.py \
+			>/tmp/portal-udisks.log 2>&1 </dev/null &
+	fi
 	probe_bwrap
 	refresh_ld_cache
 	refresh_desktop_cache

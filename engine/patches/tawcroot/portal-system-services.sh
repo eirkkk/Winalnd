@@ -31,6 +31,7 @@ stop() {
 	done
 	# Its name is longer than the 15 characters pkill -x compares.
 	pkill -f /usr/libexec/flatpak-system-helper 2>/dev/null
+	pkill -f '/usr/local/lib/portal/portal-udisks.py' 2>/dev/null || true
 	rm -f "$pidfile" "$socket"
 }
 
@@ -93,6 +94,13 @@ start() {
 		pkill -f '/usr/local/bin/winland-upower-shim' 2>/dev/null
 		setsid /usr/local/bin/winland-upower-shim \
 			>/tmp/winland-upower-shim.log 2>&1 </dev/null &
+	fi
+	# USB/SD drives (Portal portal-udisks via portal-bus): publishes the
+	# drives Android has mounted (run/portal/drives.json) on the system bus.
+	if [ -x /usr/local/lib/portal/portal-bus ] && [ -f /usr/local/lib/portal/portal-udisks.py ]; then
+		setsid /usr/local/lib/portal/portal-bus \
+			/usr/local/lib/portal/portal-udisks.py \
+			>/tmp/portal-udisks.log 2>&1 </dev/null &
 	fi
 	probe_bwrap
 	refresh_ld_cache

@@ -364,6 +364,18 @@ pub fn launch() {
                 "/external_storage",
             ));
         }
+        // Removable drives (Portal): Android's volume parents bind under
+        // /run/portal/drives; portal-udisks publishes each mounted drive
+        // from the parent matching its path. Skipped when absent.
+        for (host, guest) in [
+            ("/storage", "/run/portal/drives/storage"),
+            ("/mnt/media_rw", "/run/portal/drives/mnt/media_rw"),
+        ] {
+            let host_path = std::path::Path::new(host);
+            if host_path.is_dir() {
+                extra_binds.push(crate::core::runtime::BindMount::new(host_path, guest));
+            }
+        }
         // Abstract AF_UNIX listener owned by ScreenInhibition in PortalActivity.
         extra_env.push((
             "PORTAL_SCREEN_INHIBIT_SOCKET".into(),

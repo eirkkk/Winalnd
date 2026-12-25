@@ -80,6 +80,14 @@ const KWIN_WRAPPER: &str = include_str!("../../../assets/localdesktop-kwin-wrapp
 /// renderer at sync time (the guest env exports ANLAND=1 in both
 /// session templates, so it cannot discriminate); KIO workers and
 /// dialogs inherit the selected platform and stay usable.
+/// Winland Camera: small GTK3 viewer over the PipeWire camera
+/// nodes (see assets/winland-camera.py). Plasma Camera needs a
+/// libcamera pipeline handler for this SoC (none exists) and GNOME
+/// Snapshot needs the portal Camera interface, which our
+/// xdg-desktop-portal-kde build does not implement; both entries
+/// are hidden below and this is the working camera app.
+const WINLAND_CAMERA_SCRIPT: &str = include_str!("../../../assets/winland-camera.py");
+
 const DOLPHIN_WRAPPER_WAYLAND: &str = r#"#!/bin/sh
 export QT_QPA_PLATFORM=wayland
 exec /usr/bin/dolphin "$@"
@@ -101,6 +109,21 @@ const KWIN_SCRIPT_BORDERLESS_FULLSCREEN: [(&str, &str); 2] = [
         "contents/code/main.js",
         include_str!(
             "../../../assets/kwin-scripts/portal-borderless-fullscreen/contents/code/main.js"
+        ),
+    ),
+];
+/// KWin script: fit the portal Screencast selection dialog inside
+/// portrait outputs so its Share button stays reachable (see the
+/// script header). Enabled by default like the borderless script.
+const KWIN_SCRIPT_SCREENCAST_DIALOG_FIT: [(&str, &str); 2] = [
+    (
+        "metadata.json",
+        include_str!("../../../assets/kwin-scripts/portal-screencast-dialog-fit/metadata.json"),
+    ),
+    (
+        "contents/code/main.js",
+        include_str!(
+            "../../../assets/kwin-scripts/portal-screencast-dialog-fit/contents/code/main.js"
         ),
     ),
 ];
@@ -260,6 +283,18 @@ const CLIPBOARD_SYNC: &str = include_str!("../../../assets/localdesktop-clipboar
 const CLIPBOARD_PUSH: &str = include_str!("../../../assets/localdesktop-clipboard-push.sh");
 const WL_COPY_BINARY: &[u8] = include_bytes!("../../../assets/guest-arm64/wl-copy");
 const WL_PASTE_BINARY: &[u8] = include_bytes!("../../../assets/guest-arm64/wl-paste");
+/// hostnamectl/localectl/timedatectl shim (from Portal): these tools
+/// refuse to ask their D-Bus daemons unless systemd booted the system.
+/// The shim answers `hostnamectl status` from hostnamed directly and
+/// otherwise re-execs the real tool inside a bwrap view where
+/// /run/systemd/system exists. GPL-3.0, Retrorerr/Portal contributors.
+const PORTAL_SYSTEMD_CLIENT: &str = include_str!("../../../assets/portal-systemd-client.py");
+/// USB/SD drives on the guest system bus (Portal): portal-udisks publishes
+/// Android-mounted drives from run/portal/drives.json (tawcroot reads the
+/// mounts table it writes). GPL-3.0, Retrorerr/Portal contributors.
+const PORTAL_UDISKS: &str = include_str!("../../../assets/portal-udisks.py");
+const PORTAL_OBJECTS: &str = include_str!("../../../assets/portal_objects.py");
+const PORTAL_BUS: &str = include_str!("../../../assets/portal-bus.py");
 const KWIN_LIBRARY: CompressedPayload = compressed_payload!("kwin-debian-arm64/libkwin.so.6.3.6");
 /// Project Anland unified KWin library: on-device build of Debian KWin 6.3.6
 /// with the Anland backend plus the Portal Touchpad port (NaturalScroll /
@@ -1511,6 +1546,22 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
             }
         }
     }
+    let kwin_script_fit =
+        fs_root.join("usr/share/kwin/scripts/portal-screencast-dialog-fit");
+    for (name, contents) in KWIN_SCRIPT_SCREENCAST_DIALOG_FIT {
+        let path = kwin_script_fit.join(name);
+        let current = fs::read_to_string(&path)
+            .map(|old| old == contents)
+            .unwrap_or(false);
+        if !current {
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Err(error) = fs::write(&path, contents) {
+                log::warn!("KWin script {} not installed: {error}", path.display());
+            }
+        }
+    }
     let recovery_launcher = RECOVERY_LAUNCHER.replace("@UI_SCALE@", &ui_scale.to_string());
     write_executable(
         &fs_root.join("usr/local/bin/start-localdesktop-recovery"),
@@ -2172,8 +2223,38 @@ fn sync_upower_shim(fs_root: &Path) {
 }
 
 /// Also run at every session start, like `sync_bwrap_shim`.
+/// Portal system-bus shims that must land on every launch, like the
+/// UPower provider: the systemd-client commands and the UDisks drives
+/// service (started by portal-system-services from these paths).
+fn sync_portal_system_shims(fs_root: &Path) {
+    for name in ["hostnamectl", "localectl", "timedatectl"] {
+        write_executable(
+            &fs_root.join("usr/local/bin").join(name),
+            PORTAL_SYSTEMD_CLIENT,
+        );
+    }
+    // USB/SD drives (Portal): service scripts + bind mountpoints under
+    // /run/portal/drives (host parents bound in launch.rs).
+    write_executable(
+        &fs_root.join("usr/local/lib/portal/portal-udisks.py"),
+        PORTAL_UDISKS,
+    );
+    write_executable(
+        &fs_root.join("usr/local/lib/portal/python/portal_objects.py"),
+        PORTAL_OBJECTS,
+    );
+    write_executable(&fs_root.join("usr/local/lib/portal/portal-bus"), PORTAL_BUS);
+    for relative in [
+        "run/portal/drives/storage",
+        "run/portal/drives/mnt/media_rw",
+    ] {
+        let _ = fs::create_dir_all(fs_root.join(relative));
+    }
+}
+
 fn sync_system_services(fs_root: &Path) {
     sync_upower_shim(fs_root);
+    sync_portal_system_shims(fs_root);
     for (relative, contents) in [
         (
             "etc/polkit-1/rules.d/49-portal-admin.rules",
@@ -2361,6 +2442,12 @@ fn install_camera_bridge(fs_root: &Path) {
             include_bytes!("../../../assets/guest-arm64/pipewire-copyright"),
         );
     }
+    // The working camera app: a small GTK3 viewer over the same
+    // PipeWire nodes (see WINLAND_CAMERA_SCRIPT).
+    write_executable(
+        &fs_root.join("usr/local/bin/winland-camera"),
+        WINLAND_CAMERA_SCRIPT,
+    );
 }
 
 fn write_guest_binary(path: &Path, contents: &[u8]) {
@@ -3258,6 +3345,53 @@ fn sync_desktop_file_manager_config(fs_root: &Path) {
             }
         }
 
+        // Plasma Camera (libcamera-based) can never find a camera
+        // in this stack: libcamera has no pipeline handler for the
+        // host SoC camera subsystem, whose nodes also refuse to
+        // open before their media pipeline is configured, and the
+        // guest has no /dev/video* for it to enumerate. GNOME
+        // Snapshot fares no better: it drives the xdg-desktop-portal
+        // Camera interface, which our portal-kde build does not
+        // implement, so its enumeration stays empty too. Hide both
+        // entries; the working camera app below (PipeWire nodes
+        // directly) is named Camera instead.
+        for hidden in ["org.kde.plasma.camera", "org.gnome.Snapshot"] {
+            let src = fs_root
+                .join("usr/share/applications")
+                .join(format!("{hidden}.desktop"));
+            if let Ok(text) = fs::read_to_string(&src) {
+                let mut out = String::with_capacity(text.len() + 32);
+                let mut inserted = false;
+                for line in text.lines() {
+                    if line.starts_with("NoDisplay=")
+                        && !matches!(line.trim(), "NoDisplay=true")
+                    {
+                        continue;
+                    }
+                    out.push_str(line);
+                    out.push('\n');
+                    if line.trim() == "[Desktop Entry]" && !inserted {
+                        out.push_str("NoDisplay=true\n");
+                        inserted = true;
+                    }
+                }
+                if inserted {
+                    let apps = home.join(".local/share/applications");
+                    let _ = fs::create_dir_all(&apps);
+                    let _ = fs::write(apps.join(format!("{hidden}.desktop")), out);
+                }
+            }
+        }
+
+        // Winland Camera desktop entry (the app itself is installed
+        // system-wide by sync_portal_runtime_assets).
+        let cam_apps = home.join(".local/share/applications");
+        let _ = fs::create_dir_all(&cam_apps);
+        let _ = fs::write(
+            cam_apps.join("org.winland.camera.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Camera\n             GenericName=Camera\nExec=winland-camera\nIcon=camera-photo\n             Categories=Graphics;Utility;\nTerminal=false\nStartupNotify=true\n",
+        );
+
         // Keep phone storage reachable without making Dolphin's first window
         // stat the Android bind through a Places entry. The bind can be slow
         // to enumerate on a cold login; a normal home-folder symlink opens it
@@ -3480,6 +3614,7 @@ pub fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) {
     // Cheap, idempotent, and required before the system-services script runs:
     // do not put this behind the first-run marker.
     sync_upower_shim(fs_root);
+    sync_portal_system_shims(fs_root);
     // Small, idempotent Dolphin/X11 and Places guards. They must run on every
     // launch because a committed desktop no longer receives the first-run
     // defaults pass, and because Dolphin rewrites its own cache/session.

@@ -708,7 +708,7 @@ static unsigned long fd_object_nlink(int fd, unsigned int mode,
 	return tawcroot_link_count_for_stat(tok);
 }
 
-/* Decorate uid/gid (and, with a record, mode) to the fake-owner view.
+/* Decorate uid/gid to the fake-owner view.
  * The policy lives in fakeown.c; here we just relay kernel values and
  * stamp the caller's override into `struct stat` layout. */
 static void fakeown_stat_decorate(struct stat *st,
@@ -730,17 +730,13 @@ static void fakeown_stat_decorate(struct stat *st,
 		ctx.sys_owner = 0;
 		ctx.fd_check  = fd_fallback;
 	}
-	unsigned int nu, ng, nm;
+	unsigned int nu, ng;
 	tawcroot_fakeown_decorate(&ctx, (unsigned int)st->st_uid,
 				  (unsigned int)st->st_gid,
 				  (unsigned int)(st->st_mode & 07777),
-				  &nu, &ng, &nm);
+				  &nu, &ng);
 	st->st_uid = (__typeof__(st->st_uid))nu;
 	st->st_gid = (__typeof__(st->st_gid))ng;
-	if (nm != FAKEOWN_MODE_KEEP)
-		st->st_mode = (__typeof__(st->st_mode))((st->st_mode &
-							 ~07777) |
-							(nm & 07777));
 }
 
 /* Shared tail for the stat-shaped handlers: on kernel success,
@@ -759,25 +755,25 @@ static long finish_stat(long rv, struct stat *local, struct stat *guest_out,
 	return ce < 0 ? ce : 0;
 }
 
-/* Synthesize stat metadata for the guest rootfs backing filesystem's
- * block device when Android's SELinux denies getattr on `/dev/block/...`.
+/* Synthesize stat metadata for a mounted filesystem's block device when
+ * Android's SELinux denies getattr on `/dev/block/...`.
  *
  * Linux storage monitors (`QStorageInfo` + `Storage::resolveToPhysicalDisks`
  * in Caelestia, `lsblk`, etc.) stat the device path named in
  * `/proc/self/mountinfo` for the active volume and check `S_ISBLK(st_mode)`
- * + `st_rdev` before looking up `/sys/dev/block/<major>:<minor>`. On a
+ * + `st_rdev` before looking up `/sys/dev/block/<major>:<minor>`; GVfs pairs
+ * a removable drive's mount with its UDisks2 device the same way. On a
  * desktop Linux host, non-root users can stat `/dev/nvme0n1p2` (mode 0660)
  * while open() returns EACCES; on Android, SELinux blocks even stat().
  *
  * Only fires AFTER the real stat/translate returned EACCES/ENOENT and ONLY
- * when `guest_path` starts with `/dev/block/` and matches the mountinfo
- * source for the rootfs's real `st_dev`. Streams `/proc/self/mountinfo`
+ * when `guest_path` starts with `/dev/block/` and is the source of a mount
+ * on a real device (major not 0). Streams `/proc/self/mountinfo`
  * through the caller's scratch buffer to handle long Android mount tables
  * within the SIGSYS stack frame budget. */
 static int match_mountinfo_blkdev_line(const char *line, const char *line_end,
-				       unsigned int target_maj,
-				       unsigned int target_min,
-				       const char *guest_path, size_t gpath_len)
+				       const char *guest_path, size_t gpath_len,
+				       unsigned long long *rdev)
 {
 	/* Fields: id parent maj:min root mountpoint opts ... - fstype source */
 	const char *c = line;
@@ -808,7 +804,7 @@ static int match_mountinfo_blkdev_line(const char *line, const char *line_end,
 		min = min * 10u + (unsigned int)(*m - '0');
 		m++;
 	}
-	if (m != mend || maj != target_maj || min != target_min) return 0;
+	if (m != mend || !maj) return 0;
 
 	/* Advance past mountpoint and optional fields to "-" separator. */
 	while (c < line_end) {
@@ -824,26 +820,21 @@ static int match_mountinfo_blkdev_line(const char *line, const char *line_end,
 			const char *src = c;
 			while (c < line_end && *c != ' ' && *c != '\t') c++;
 			size_t slen = (size_t)(c - src);
-			return slen == gpath_len && memcmp(src, guest_path, slen) == 0;
+			if (slen != gpath_len || memcmp(src, guest_path, slen) != 0)
+				return 0;
+			*rdev = TAWC_MKDEV(maj, min);
+			return 1;
 		}
 	}
 	return 0;
 }
 
-static int stat_root_block_dev(const char *guest_path, char *buf,
+static int stat_mounted_block_dev(const char *guest_path, char *buf,
 			       size_t buf_cap, struct stat *st)
 {
 	if (!guest_path || !tawc_starts_with(guest_path, "/dev/block/") ||
-	    buf_cap < 128 || tawcroot_rootfs_fd < 0)
+	    buf_cap < 128)
 		return 0;
-
-	struct stat root_st;
-	if (TAWC_RAW(TAWC_SYS_fstat, tawcroot_rootfs_fd, (long)&root_st,
-		     0, 0, 0, 0) != 0)
-		return 0;
-	unsigned long long d = (unsigned long long)root_st.st_dev;
-	unsigned int target_maj = (unsigned int)(((d >> 8) & 0xfff) | ((d >> 32) & ~0xfffULL));
-	unsigned int target_min = (unsigned int)((d & 0xff) | ((d >> 12) & ~0xffULL));
 
 	long fd = TAWC_RAW(TAWC_SYS_openat, AT_FDCWD,
 			   (long)"/proc/self/mountinfo",
@@ -853,14 +844,14 @@ static int stat_root_block_dev(const char *guest_path, char *buf,
 	size_t gpath_len = tawc_strlen(guest_path);
 	size_t carry = 0;
 	int found = 0;
+	unsigned long long rdev = 0;
 	while (!found) {
 		long n = TAWC_RAW(TAWC_SYS_read, fd, (long)(buf + carry),
 				  (long)(buf_cap - 1 - carry), 0, 0, 0);
 		if (n <= 0) {
 			if (carry > 0 &&
 			    match_mountinfo_blkdev_line(buf, buf + carry,
-							target_maj, target_min,
-							guest_path, gpath_len))
+							guest_path, gpath_len, &rdev))
 				found = 1;
 			break;
 		}
@@ -871,9 +862,8 @@ static int stat_root_block_dev(const char *guest_path, char *buf,
 			const char *nl = p;
 			while (nl < end && *nl != '\n') nl++;
 			if (nl == end) break;
-			if (match_mountinfo_blkdev_line(p, nl,
-							target_maj, target_min,
-							guest_path, gpath_len)) {
+			if (match_mountinfo_blkdev_line(p, nl, guest_path,
+							gpath_len, &rdev)) {
 				found = 1;
 				break;
 			}
@@ -894,7 +884,7 @@ static int stat_root_block_dev(const char *guest_path, char *buf,
 	memset(st, 0, sizeof *st);
 	st->st_mode = S_IFBLK | 0660;
 	st->st_nlink = 1;
-	st->st_rdev = TAWC_MKDEV(target_maj, target_min);
+	st->st_rdev = rdev;
 	st->st_blksize = 4096;
 	return 1;
 }
@@ -1013,7 +1003,7 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 				 TAWCROOT_PATH_INTENT_READ, &t);
 	if (e) {
 		if ((e == TAWC_EACCES || e == TAWC_ENOENT) &&
-		    stat_root_block_dev(scratch->buf[0], scratch->buf[2],
+		    stat_mounted_block_dev(scratch->buf[0], scratch->buf[2],
 					TAWCROOT_PATH_SCRATCH_SIZE, &local))
 			return finish_stat(0, &local, out, NULL, -1, NULL);
 		return e;
@@ -1029,7 +1019,7 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 	long rv = TAWC_RAW(TAWC_SYS_fstatat, t.fd, (long)resolved,
 			   (long)&local, rv_flags, 0, 0);
 	if ((rv == TAWC_EACCES || rv == TAWC_ENOENT) &&
-	    stat_root_block_dev(scratch->buf[0], scratch->buf[2],
+	    stat_mounted_block_dev(scratch->buf[0], scratch->buf[2],
 				TAWCROOT_PATH_SCRATCH_SIZE, &local))
 		return finish_stat(0, &local, out, NULL, -1, NULL);
 	/* A namespace the kernel lacks but the emulation provides: lstat
@@ -1483,7 +1473,8 @@ static long handle_readlinkat(const tawcroot_syscall_args *args,
 	 * legitimately point outside the view, and "socket:[...]" isn't
 	 * a path at all. buf[0] holds the kernel result and buf[1] the
 	 * dead translated path; buf[2] is free for the guest rewrite. */
-	if (link_cls == TAWCROOT_PROC_LINK_FD && n > 0 &&
+	if ((link_cls == TAWCROOT_PROC_LINK_FD ||
+	     link_cls == TAWCROOT_PROC_LINK_CWD_OTHER) && n > 0 &&
 	    readlink_scratch[0] == '/') {
 		char *guest = scratch->buf[2];
 		/* The guest name this process opened the fd by, if kept: a
@@ -1844,6 +1835,19 @@ static long handle_fchmodat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	return rv;
 }
 
+/* Is the path's last component "." (1) or ".." (2)? The kernel refuses to
+ * remove or rename either, and the fold would turn them into a real name. */
+static int last_is_dots(const char *p)
+{
+	size_t n = 0;
+	while (p[n]) n++;
+	while (n > 0 && p[n - 1] == '/') n--;
+	size_t end = n;
+	while (n > 0 && p[n - 1] == '.') n--;
+	if (n > 0 && p[n - 1] != '/') return 0;
+	return end - n <= 2 ? (int)(end - n) : 0;
+}
+
 /* unlinkat with /dev/shm intercept. Routes /dev/shm/<name> through the
  * in-handler emulation; everything else through the standard
  * translate-and-pass-through path. */
@@ -1875,6 +1879,10 @@ static long handle_unlinkat(const tawcroot_syscall_args *args, ucontext_t *uc)
 				 TAWCROOT_PATH_PARENT_REMOVE,
 				 TAWCROOT_PATH_INTENT_WRITE, &t);
 	if (e) return e;
+	int dots = last_is_dots(scratch->buf[0]);
+	if (dots)
+		return !(flag & AT_REMOVEDIR) ? TAWC_EISDIR
+			: dots == 1 ? TAWC_EINVAL : TAWC_ENOTEMPTY;
 	/* Path resolved to the rootfs/bind root itself: match kernel
 	 * errno for operating on "/". rmdir("/") → EBUSY, unlink("/") →
 	 * EISDIR (not the EINVAL an empty t.path would otherwise yield). */
@@ -1890,8 +1898,11 @@ static long handle_unlinkat(const tawcroot_syscall_args *args, ucontext_t *uc)
 		char tok[TAWCROOT_LINK_TOKEN_MAX];
 		if (tawcroot_link_leaf_token(t.fd, t.path, tok,
 					     sizeof tok) == 1 &&
-		    tawcroot_linkstore_state() == TAWCROOT_STORE_READY)
-			return tawcroot_link_del(tok, t.fd, t.path);
+		    tawcroot_linkstore_state() == TAWCROOT_STORE_READY) {
+			long rv = tawcroot_link_del(tok, t.fd, t.path);
+			if (rv == 0) (void)tawcroot_fakeown_drop(t.fd, t.path);
+			return rv;
+		}
 	}
 	if (!(flag & AT_REMOVEDIR) &&
 	    tawcroot_path_bind_unlink_guard(t.fd, t.path))
@@ -1903,12 +1914,8 @@ static long handle_unlinkat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	    tawcroot_fakeown_clear_dir(t.fd, t.path) == 1)
 		rv = TAWC_RAW(TAWC_SYS_unlinkat, t.fd, (long)t.path, flag,
 			      0, 0, 0);
-	if (rv == 0 && !(flag & AT_REMOVEDIR)) {
-		/* The record belongs to the name: unlinking the file
-		 * retires the record with it. (Dir records don't exist;
-		 * AT_REMOVEDIR skips regardless.) */
-		(void)tawcroot_fakeown_drop(t.fd, t.path);
-	}
+	/* The record belongs to the name and goes with it. */
+	if (rv == 0) (void)tawcroot_fakeown_drop(t.fd, t.path);
 	return rv;
 }
 
@@ -1995,6 +2002,67 @@ static int unpriv_chown_ok(const struct stat *st, unsigned int uid,
 	return 0;
 }
 
+/* A daemon's or group's id, not root's or a person's (login.defs). */
+static int is_system_account_id(unsigned int id)
+{
+	return (id > 0 && id < 1000) || id > 60000;
+}
+
+/* Remember the owner a permitted chown gave `dirfd:rel`, so later stats
+ * report it. `st` is the kernel's own stat; -1 keeps the id the guest
+ * sees. Android's shared storage gets no record: it has one owner, and
+ * the record would be a stray file among the user's own. */
+static void chown_record(int dirfd, const char *rel, const struct stat *st,
+			 const struct stat *view, unsigned int uid,
+			 unsigned int gid)
+{
+	if (!S_ISREG(st->st_mode) && !S_ISDIR(st->st_mode)) return;
+	if (tawcroot_is_shared_storage_group((unsigned int)st->st_gid)) return;
+	if (uid == (unsigned int)-1) uid = (unsigned int)view->st_uid;
+	if (gid == (unsigned int)-1) gid = (unsigned int)view->st_gid;
+	if (S_ISDIR(st->st_mode) && !is_system_account_id(uid) &&
+	    !is_system_account_id(gid)) {
+		/* The identity view gets these right by itself. */
+		(void)tawcroot_fakeown_drop(dirfd, rel);
+		return;
+	}
+	(void)tawcroot_fakeown_record(dirfd, rel, (unsigned int)st->st_mode,
+				      uid, gid);
+}
+
+/* chown_record for an open file: records live beside the name, so find
+ * the name and make sure it still is this file. A new file that keeps
+ * the ids the guest sees (most of a package's) is left alone. */
+static void chown_record_fd(int fd, unsigned int uid, unsigned int gid)
+{
+	struct stat st, named;
+	if (TAWC_RAW(TAWC_SYS_fstat, fd, (long)&st, 0, 0, 0, 0) != 0 ||
+	    (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)))
+		return;
+	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+	char *host = scratch->buf[0];
+	long n = tawcroot_proc_fd_to_host_path(fd, host,
+					       TAWCROOT_PATH_SCRATCH_SIZE);
+	if (n <= 1 || host[0] != '/' ||
+	    TAWC_RAW(TAWC_SYS_fstatat, AT_FDCWD, (long)host, (long)&named,
+		     AT_SYMLINK_NOFOLLOW, 0, 0) != 0 ||
+	    named.st_dev != st.st_dev || named.st_ino != st.st_ino)
+		return;
+	const struct fs_path t = { AT_FDCWD, 0, 0, 0, host };
+	struct stat view = st;
+	struct fakeown_rec rec;
+	if (tawcroot_fakeown_lookup(t.fd, t.path, &rec) == 1) {
+		view.st_uid = rec.uid;
+		view.st_gid = rec.gid;
+	} else {
+		fakeown_stat_decorate(&view, NULL, fd, NULL);
+	}
+	if ((uid == (unsigned int)-1 || uid == (unsigned int)view.st_uid) &&
+	    (gid == (unsigned int)-1 || gid == (unsigned int)view.st_gid))
+		return;
+	chown_record(t.fd, t.path, &st, &view, uid, gid);
+}
+
 /* fchownat: translate path, validate it exists, then fake success
  * (Android untrusted_app uid can't chown; the on-disk file stays
  * app-owned and the guest sees what it expected — proot `-0`). The
@@ -2025,7 +2093,10 @@ static long handle_fchownat(const tawcroot_syscall_args *args, ucontext_t *uc)
 			struct stat probe;
 			long rv = TAWC_RAW(TAWC_SYS_fstatat, dirfd, (long)"",
 					   (long)&probe, AT_EMPTY_PATH, 0, 0);
-			return rv < 0 ? rv : 0;
+			if (rv < 0) return rv;
+			chown_record_fd(dirfd, (unsigned int)args->c,
+					(unsigned int)args->d);
+			return 0;
 		}
 	}
 	if (!gpath) return TAWC_EFAULT;
@@ -2065,34 +2136,26 @@ static long handle_fchownat(const tawcroot_syscall_args *args, ucontext_t *uc)
 		if (TAWC_RAW(TAWC_SYS_fstatat, t.fd, (long)p, (long)&cur,
 			     sflags, 0, 0) != 0)
 			return rv;
-		fakeown_stat_decorate(&cur, &t, -1, NULL);
+		struct stat view = cur;
+		fakeown_stat_decorate(&view, &t, -1, NULL);
 		unsigned int u = (unsigned int)args->c;
 		unsigned int g = (unsigned int)args->d;
-		if (!unpriv_chown_ok(&cur, u, g)) return rv;
-		if (S_ISREG(cur.st_mode) && !t.is_root &&
-		    g != (unsigned int)-1 && g != (unsigned int)cur.st_gid)
-			(void)tawcroot_fakeown_record(
-				t.fd, t.path, (unsigned int)cur.st_mode,
-				(unsigned int)cur.st_uid, g);
+		if (!unpriv_chown_ok(&view, u, g)) return rv;
+		if (!t.is_root &&
+		    g != (unsigned int)-1 && g != (unsigned int)view.st_gid)
+			chown_record(t.fd, t.path, &cur, &view, u, g);
 		return 0;
 	}
 	struct stat probe;
 	long rv = TAWC_RAW(TAWC_SYS_fstatat, t.fd, (long)p,
 			   (long)&probe, sflags, 0, 0);
-	if (rv == 0 && S_ISREG(probe.st_mode) && !t.is_root) {
-		/* Persist the would-be owner (and guest-visible mode)
-		 * so future statx/newfstatat calls in this session —
-		 * and proot sessions reading the same rootfs — report
-		 * it. Kernel-wise nothing changed (untrusted_app can't
-		 * chown); the record is the only durable effect. -1
-		 * request fields keep the kernel's current value. */
-		unsigned int u = (args->c == (unsigned int)-1)
-			? (unsigned int)probe.st_uid : (unsigned int)args->c;
-		unsigned int g = (args->d == (unsigned int)-1)
-			? (unsigned int)probe.st_gid : (unsigned int)args->d;
-		(void)tawcroot_fakeown_record(t.fd, t.path,
-					      (unsigned int)probe.st_mode,
-					      u, g);
+	if (rv == 0 && !t.is_root) {
+		/* Kernel-wise nothing changed (untrusted_app can't
+		 * chown); the record is the only durable effect. */
+		struct stat view = probe;
+		fakeown_stat_decorate(&view, &t, -1, NULL);
+		chown_record(t.fd, t.path, &probe, &view,
+			     (unsigned int)args->c, (unsigned int)args->d);
 	}
 	return rv < 0 ? rv : 0;  /* exists → fake-root no-op */
 }
@@ -2156,6 +2219,7 @@ static long handle_fchown(const tawcroot_syscall_args *args, ucontext_t *uc)
 	}
 	long r = tawc_fcntl(fd, F_GETFD, 0);
 	if (r < 0) return r;  /* -EBADF for a bad/closed fd */
+	chown_record_fd(fd, (unsigned int)args->b, (unsigned int)args->c);
 	return 0;
 }
 
@@ -2406,19 +2470,13 @@ static long finish_statx(long rv, struct statx *local,
 		ctx.sys_owner = 0;
 		ctx.fd_check  = fd_fallback;
 	}
-	unsigned int nu, ng, nm;
+	unsigned int nu, ng;
 	tawcroot_fakeown_decorate(&ctx, (unsigned int)local->stx_uid,
 				  (unsigned int)local->stx_gid,
 				  (unsigned int)(local->stx_mode & 07777),
-				  &nu, &ng, &nm);
+				  &nu, &ng);
 	local->stx_uid = (__typeof__(local->stx_uid))nu;
 	local->stx_gid = (__typeof__(local->stx_gid))ng;
-	/* stx_mode is STATX_MODE-masked: the kernel only filled it (and
-	 * only guests that asked read it) when the bit survived, so a
-	 * record-mode override applies only on already-valid modes. */
-	if (nm != FAKEOWN_MODE_KEEP && (local->stx_mask & STATX_MODE))
-		local->stx_mode = (__typeof__(local->stx_mode))
-			((local->stx_mode & ~07777) | (nm & 07777));
 	local->stx_mask |= STATX_UID | STATX_GID;
 	long ce = tawc_copy_to_guest(guest_out, local, sizeof *local);
 	return ce < 0 ? ce : 0;
@@ -2533,7 +2591,7 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 	if (e) {
 		if (e == TAWC_EACCES || e == TAWC_ENOENT) {
 			struct stat blk_st;
-			if (stat_root_block_dev(scratch->buf[0], scratch->buf[2],
+			if (stat_mounted_block_dev(scratch->buf[0], scratch->buf[2],
 						TAWCROOT_PATH_SCRATCH_SIZE, &blk_st)) {
 				tawcroot_stat_to_statx(&blk_st, &local);
 				return finish_statx(0, &local, out, NULL, -1, NULL);
@@ -2550,7 +2608,7 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 			   rv_flags, mask, &local);
 	if (rv == TAWC_EACCES || rv == TAWC_ENOENT) {
 		struct stat blk_st;
-		if (stat_root_block_dev(scratch->buf[0], scratch->buf[2],
+		if (stat_mounted_block_dev(scratch->buf[0], scratch->buf[2],
 					TAWCROOT_PATH_SCRATCH_SIZE, &blk_st)) {
 			tawcroot_stat_to_statx(&blk_st, &local);
 			return finish_statx(0, &local, out, NULL, -1, NULL);
@@ -2937,6 +2995,17 @@ static long linkat_empty_path(struct tawcroot_path_scratch *scratch,
  *      out of link/, dangling the whole cluster.
  *   3. Otherwise host linkat first; only EACCES/EPERM engages the
  *      emulation, and a directory source keeps the kernel's EPERM. */
+/* Both names of a file have one owner; the record is kept per name. */
+static long link_done(long rv, const struct fs_path *told,
+		      const struct fs_path *tnew)
+{
+	struct fakeown_rec rec;
+	if (rv == 0 && tawcroot_fakeown_lookup(told->fd, told->path, &rec) == 1)
+		(void)tawcroot_fakeown_record(tnew->fd, tnew->path, rec.mode,
+					      rec.uid, rec.gid);
+	return rv;
+}
+
 static long handle_linkat(const tawcroot_syscall_args *args, ucontext_t *uc)
 {
 	(void)uc;
@@ -3056,14 +3125,16 @@ static long handle_linkat(const tawcroot_syscall_args *args, ucontext_t *uc)
 			if (!ready) return TAWC_EPERM;
 			/* Store tokens never land in external/shared binds. */
 			if (fs_path_in_external_bind(&tnew)) return TAWC_EXDEV;
-			return tawcroot_link_add(add_tok, tnew.fd, tnew.path);
+			return link_done(tawcroot_link_add(add_tok, tnew.fd,
+							   tnew.path),
+					 &told, &tnew);
 		}
 	}
 
 	long rv = TAWC_RAW(TAWC_SYS_linkat, told.fd, (long)told.path,
 			   tnew.fd, (long)tnew.path, flags, 0);
 	if (rv == 0 || (rv != TAWC_EACCES && rv != TAWC_EPERM))
-		return rv;
+		return link_done(rv, &told, &tnew);
 
 	/* link(2) on a directory is the kernel's own EPERM,
 	 * indistinguishable from an SELinux denial by errno alone —
@@ -3110,7 +3181,7 @@ static long handle_linkat(const tawcroot_syscall_args *args, ucontext_t *uc)
 		if (nrv == TAWC_EXDEV || nrv == TAWC_EPERM)
 			return link_fallback_v1(told.fd, told.path,
 						tnew.fd, tnew.path, rv);
-		return nrv;
+		return link_done(nrv, &told, &tnew);
 	}
 	case TAWCROOT_STORE_DEGRADED:
 		return rv;  /* newer store: raw EPERM, zero corruption */
@@ -3146,7 +3217,9 @@ static long do_renameat(int olddirfd, const char *oldpath,
 			       TAWCROOT_PATH_PARENT_CREATE,
 			       TAWCROOT_PATH_INTENT_WRITE, &tnew);
 	if (e2) return e2;
-	if (told.is_root || tnew.is_root) return TAWC_EINVAL;
+	if (told.is_root || last_is_dots(scratch->buf[0])) return TAWC_EBUSY;
+	if (tnew.is_root || last_is_dots(scratch->buf[2]))
+		return rflags & RENAME_NOREPLACE ? TAWC_EEXIST : TAWC_EBUSY;
 
 	/* Hardlink emulation. Only the plain-replace shape needs work:
 	 *  - both names resolve to the same token → POSIX same-inode
@@ -3169,10 +3242,16 @@ static long do_renameat(int olddirfd, const char *oldpath,
 			    tawc_streq(otok, ntok))
 				return 0;
 			if (tawcroot_linkstore_state()
-			    == TAWCROOT_STORE_READY)
-				return tawcroot_link_clobber(
+			    == TAWCROOT_STORE_READY) {
+				long rv = tawcroot_link_clobber(
 					told.fd, told.path,
 					tnew.fd, tnew.path, rflags);
+				if (rv == 0)
+					(void)tawcroot_fakeown_move(
+						told.fd, told.path,
+						tnew.fd, tnew.path, rflags);
+				return rv;
+			}
 			/* Non-READY store: plain rename below — the
 			 * clobbered object leaks (overcount, safe). */
 		}

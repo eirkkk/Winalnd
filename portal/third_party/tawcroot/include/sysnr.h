@@ -14,7 +14,9 @@
 # define TAWC_SYS_close          57
 # define TAWC_SYS_getpid        172
 # define TAWC_SYS_waitid         95
+# define TAWC_SYS_ptrace        117
 # define TAWC_SYS_uname         160
+# define TAWC_SYS_sethostname   161
 # define TAWC_SYS_getppid       173
 # define TAWC_SYS_getuid        174
 # define TAWC_SYS_geteuid       175
@@ -144,17 +146,20 @@
 /* close_range emulation (handle_close_range): unshare(CLONE_FILES) for
  * CLOSE_RANGE_UNSHARE, and prlimit64 for the no-/proc fallback loop. */
 # define TAWC_SYS_prlimit64       261
+# define TAWC_SYS_setrlimit       164
 #elif defined(__x86_64__)
 # define TAWC_SYS_set_robust_list  273
 # define TAWC_SYS_get_robust_list  274
 # define TAWC_SYS_tgkill           234
 # define TAWC_SYS_waitid        247
+# define TAWC_SYS_ptrace        101
 # define TAWC_SYS_read            0
 # define TAWC_SYS_write           1
 # define TAWC_SYS_close           3
 # define TAWC_SYS_getpid         39
 # define TAWC_SYS_clone          56
 # define TAWC_SYS_uname          63
+# define TAWC_SYS_sethostname   170
 # define TAWC_SYS_getppid       110
 # define TAWC_SYS_getuid        102
 # define TAWC_SYS_geteuid       107
@@ -342,6 +347,7 @@
 /* close_range emulation (handle_close_range): unshare(CLONE_FILES) for
  * CLOSE_RANGE_UNSHARE, and prlimit64 for the no-/proc fallback loop. */
 # define TAWC_SYS_prlimit64       302
+# define TAWC_SYS_setrlimit       160
 #else
 # error "unsupported arch"
 #endif

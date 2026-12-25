@@ -42,8 +42,8 @@ struct prepare_scratch {
 };
 
 /* Validate an exec-probe fd the way execve(2) would validate the file:
- * directories are EISDIR, non-regular files and files with no execute
- * bit at all are EACCES. The O_RDONLY open alone passes for mode-644
+ * directories, other non-regular files and files with no execute bit
+ * at all are EACCES. The O_RDONLY open alone passes for mode-644
  * files and directories, and by the time the loader discovers the
  * problem (post-execveat) the calling program is already gone — `bash
  * -c /etc` must get a clean error, not a destroyed shell. */
@@ -52,7 +52,6 @@ static long probe_check_executable(int fd, unsigned *mode)
 	struct stat st;
 	long sr = TAWC_RAW(TAWC_SYS_fstat, fd, (long)&st, 0, 0, 0, 0);
 	if (sr < 0) return sr;
-	if (S_ISDIR(st.st_mode)) return TAWC_EISDIR;
 	if (!S_ISREG(st.st_mode)) return TAWC_EACCES;
 	if ((st.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) == 0)
 		return TAWC_EACCES;
@@ -190,18 +189,14 @@ static long prepare(const char *path, int argc,
 					path, sfx, sizeof scratch->executable_path,
 					TAWCROOT_PATH_FOLLOW, TAWCROOT_PATH_INTENT_READ);
 				if (!tr.err) {
-					struct fakeown_path_ctx fctx;
-					unsigned int duid, dgid, mout;
-					fctx.dirfd = tr.base_fd;
-					fctx.rel = sfx;
-					fctx.sys_owner = (tr.sys_owner == 1);
-					fctx.fd_check = -1;
-					fctx.fd_host = NULL;
-					fctx.fd_host_len = 0;
-					tawcroot_fakeown_decorate(&fctx, 0, 0,
-						mode & 07777, &duid, &dgid, &mout);
-					if (mout != FAKEOWN_MODE_KEEP)
-						vmode = mout;
+					/* Adapted to Portal's newer fakeown API:
+					 * decorate() no longer returns a mode;
+					 * the record lookup is the same source
+					 * the old mode_out came from. */
+					struct fakeown_rec rec;
+					if (tawcroot_fakeown_lookup(tr.base_fd, sfx,
+								    &rec) == 1)
+						vmode = rec.mode;
 				}
 				setid_mode = vmode & 06000;
 			}

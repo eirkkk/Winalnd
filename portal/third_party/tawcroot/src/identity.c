@@ -26,13 +26,11 @@
  * is shared) — same bounded-failure stance as the chroot globals.
  *
  * Syscall semantics follow the kernel's (kernel/sys.c), applied to the
- * virtual state, including CAP_SETUID/CAP_SETGID across a uid drop:
- * the two ID bits are tracked in g_effective/g_permitted below (never
- * installed in the kernel) so a KEEPCAPS-retained capability can be
- * made effective again with capset, exactly as setpriv does.
+ * virtual state, including CAP_SETUID/CAP_SETGID across a uid drop.
  * On every e[ug]id change, fs[ug]id follows, as the kernel does.
  */
 
+#include <linux/capability.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -56,16 +54,14 @@ static uint32_t      g_ident_seq;  /* even=stable, odd=writing */
 static tawc_identity g_ident;      /* protected by g_ident_seq */
 
 /* These two bits authorize changes to guest IDs only. They are never
- * installed in the kernel. Exec starts with the new image's identity
- * (load() re-seeds them). Evolved from wmww/tawc + Portal's cap model. */
-#define TAWC_ID_CAPS ((1u << 6) | (1u << 7))  /* CAP_SETGID | CAP_SETUID */
-static uint32_t g_effective, g_permitted;
-static int      g_keepcaps;
+ * installed in the kernel. exec starts with the new image's identity. */
+#define ID_CAPS ((1u << CAP_SETUID) | (1u << CAP_SETGID))
+static _Atomic uint32_t g_effective, g_permitted;
+static int g_keepcaps;
 
 static int can_set_id(int is_gid)
 {
-	uint32_t eff = __atomic_load_n(&g_effective, __ATOMIC_RELAXED);
-	return (eff >> (is_gid ? 6 : 7)) & 1;
+	return (g_effective >> (is_gid ? CAP_SETGID : CAP_SETUID)) & 1;
 }
 
 /* (uid_t)-1: "keep" in the setre*id/setres*id families, invalid in
@@ -134,22 +130,21 @@ static void ident_writer_release(uint32_t s, const tawc_identity *next)
 
 void tawcroot_identity_capget(uint32_t *effective, uint32_t *permitted)
 {
-	*effective = __atomic_load_n(&g_effective, __ATOMIC_RELAXED);
-	*permitted = __atomic_load_n(&g_permitted, __ATOMIC_RELAXED);
+	*effective = g_effective;
+	*permitted = g_permitted;
 }
 
 long tawcroot_identity_capset(uint32_t effective, uint32_t permitted)
 {
-	effective &= TAWC_ID_CAPS;
-	permitted &= TAWC_ID_CAPS;
+	effective &= ID_CAPS;
+	permitted &= ID_CAPS;
 	uint32_t seq = ident_writer_acquire();
 	long rv = 0;
-	uint32_t cur_perm = __atomic_load_n(&g_permitted, __ATOMIC_RELAXED);
-	if ((effective & ~permitted) || (permitted & ~cur_perm)) {
+	if ((effective & ~permitted) || (permitted & ~g_permitted)) {
 		rv = TAWC_EPERM;
 	} else {
-		__atomic_store_n(&g_permitted, permitted, __ATOMIC_RELAXED);
-		__atomic_store_n(&g_effective, effective, __ATOMIC_RELAXED);
+		g_effective = effective;
+		g_permitted = permitted;
 	}
 	ident_writer_release(seq, &g_ident);
 	return rv;
@@ -161,10 +156,8 @@ void tawcroot_identity_load(const tawc_identity *in)
 	if (id.ngroups > TAWC_IDENTITY_NGROUPS)
 		id.ngroups = TAWC_IDENTITY_NGROUPS;
 	uint32_t s = ident_writer_acquire();
-	uint32_t eff = id.euid == 0 ? TAWC_ID_CAPS : 0;
-	uint32_t perm = id.ruid == 0 ? TAWC_ID_CAPS : eff;
-	__atomic_store_n(&g_effective, eff, __ATOMIC_RELAXED);
-	__atomic_store_n(&g_permitted, perm, __ATOMIC_RELAXED);
+	g_effective = id.euid == 0 ? ID_CAPS : 0;
+	g_permitted = id.ruid == 0 ? ID_CAPS : g_effective;
 	ident_writer_release(s, &id);
 }
 
@@ -216,9 +209,8 @@ uint32_t tawcroot_identity_euid(void)
 /* ----- set*id rule engine ----------------------------------------- */
 
 /* The uid and gid families follow identical rules over their own
- * (r, e, s, fs) quad. A view of pointers into a local copy lets one
- * rule implementation serve both; privilege is the effective
- * CAP_SETUID/CAP_SETGID bit for the family. */
+ * (r, e, s, fs) quad. A view of pointers into a local copy
+ * lets one rule implementation serve both. */
 struct id_view {
 	uint32_t *r, *e, *s, *fs;
 };
@@ -236,22 +228,15 @@ static struct id_view gid_view(tawc_identity *id)
 }
 
 /* KEEPCAPS preserves the permitted set only. The caller must explicitly
- * make a retained bit effective again with capset before changing IDs.
- * Called instead of ident_writer_release by the set*id rules, with the
- * writer lock held and g_ident still holding the pre-change ids. */
+ * make a retained bit effective again with capset before changing IDs. */
 static void publish_ids(uint32_t seq, const tawc_identity *id)
 {
 	if (g_ident.euid == 0 && id->euid != 0)
-		__atomic_store_n(&g_effective, 0, __ATOMIC_RELAXED);
+		g_effective = 0;
 	if (g_ident.euid != 0 && id->euid == 0)
-		__atomic_store_n(&g_effective,
-				 __atomic_load_n(&g_permitted,
-						 __ATOMIC_RELAXED),
-				 __ATOMIC_RELAXED);
-	if (!g_keepcaps && id->ruid && id->euid && id->suid) {
-		__atomic_store_n(&g_effective, 0, __ATOMIC_RELAXED);
-		__atomic_store_n(&g_permitted, 0, __ATOMIC_RELAXED);
-	}
+		g_effective = g_permitted;
+	if (!g_keepcaps && id->ruid && id->euid && id->suid)
+		g_effective = g_permitted = 0;
 	ident_writer_release(seq, id);
 }
 
@@ -362,8 +347,7 @@ static long do_setfsid(uint32_t v, int is_gid)
  * the kernel would answer root, and so does this. The calls only shed
  * privileges the process never really had. A uid change that leaves
  * no root id keeps the fake capabilities only under KEEPCAPS, as the
- * kernel's permanent-drop rule does. Per process: exec starts over.
- * (g_keepcaps itself is declared with the ID-cap state above.) */
+ * kernel's permanent-drop rule does. Per process: exec starts over. */
 static int g_caps_kept;
 
 static int any_root_uid(void)
@@ -381,11 +365,13 @@ int tawcroot_identity_fake_caps(void)
 void tawcroot_identity_set_keepcaps(int keep) { g_keepcaps = keep != 0; }
 int tawcroot_identity_keepcaps(void) { return g_keepcaps; }
 
-/* Guest-intended no_new_privs shadow. The setter copies the live
- * identity under the writer claim (readers spin on the odd seq, and
- * the handler context is the only writer, so the direct copy cannot
- * tear). Reset/load travel with the identity snapshot, so the value
- * survives guest execve exactly like the kernel flag would. */
+/* Guest-intended no_new_privs shadow (Winland). Tawcroot must set the
+ * real kernel flag for its own seccomp filter, so the real flag is
+ * always 1; this shadow records what the guest itself requested and
+ * is what PR_GET_NO_NEW_PRIVS reports (without it, setuid helpers
+ * such as sudo refuse to run). The setter copies the live identity
+ * under the writer claim; reset/load travel with the identity
+ * snapshot, so the value survives guest execve like the kernel flag. */
 void tawcroot_identity_set_no_new_privs(int on)
 {
 	uint32_t s = ident_writer_acquire();

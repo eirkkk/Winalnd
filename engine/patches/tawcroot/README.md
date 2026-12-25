@@ -56,3 +56,33 @@ Note: `native/assets` is a symlink to `../portal/assets`, which lives in
 the untracked `portal/` tree. On a clean checkout these paths do not exist;
 restore the `portal/` staging tree first (or vendor these two files into
 the locations above).
+
+## Portal tawcroot sync (2026-12-24)
+
+The staging tree under `portal/third_party/tawcroot/` was advanced from
+the 9ed18fd baseline to Portal `main` as of 2026-12-24 by a per-file
+three-way merge (base 9ed18fd / Winland / Portal main) covering
+Portal's 32 tawcroot commits in that window (filter charging rework,
+crash-report freeze, huge-reservation relocation, fakeown owners +
+rtnl network discovery, symlink/`..` resolve rework, bind-anchor
+exec carry, SysV shm counting, mount table, identity caps retention,
+script-interpreter parents, Flatpak documents/USB drives/hostname
+support files). GPL-3.0 attribution: Retrorerr/Portal contributors.
+
+Winland-local pieces deliberately kept on top of the merged tree:
+
+- `syscalls_control.c`: pidfd_open/waitid(P_PIDFD) emulation block
+  and the union of includes + Portal's `handle_mmap`/`handle_rttime_limit`/
+  `handle_ptrace` block (brace restored at the merge seam).
+- `syscalls_control.c` + `identity.c/h`: `PR_GET_NO_NEW_PRIVS` guest
+  shadow (`tawcroot_identity_{set_,}no_new_privs`, struct field kept).
+- `syscalls_exec.c`: Winland Chromium-family `--no-sandbox` exec policy.
+- `path_fold.c`/`path_orchestrate.c`/`path.h`: local
+  `tawcroot_path_fold_preserve_dotdot` kept for the memo-rewrite
+  re-fold call site (Portal superseded it in the resolver).
+- `exec_handler.c`: ELF setuid probe adapted to Portal's newer
+  fakeown API (`tawcroot_fakeown_lookup` record mode replaces the
+  removed `mode_out`/`FAKEOWN_MODE_KEEP` decorate output).
+
+This `syscalls_control.c` copy is kept byte-identical to the staging
+tree's file, as before.

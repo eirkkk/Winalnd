@@ -149,13 +149,15 @@ PROD_C := \
     $(SRC_T)/src/rescue.c \
     $(SRC_T)/src/path.c \
     $(SRC_T)/src/path_scratch.c \
+    $(SRC_T)/src/drives.c \
+    $(SRC_T)/src/hostname.c \
+    $(SRC_T)/src/documents.c \
     $(SRC_T)/src/path_fold.c \
     $(SRC_T)/src/path_orchestrate.c \
     $(SRC_T)/src/path_resolve.c \
     $(SRC_T)/src/proc_rewrite.c \
     $(SRC_T)/src/proc_shadow.c \
     $(SRC_T)/src/identity.c \
-    $(SRC_T)/src/uts.c \
     $(SRC_T)/src/id_beacon.c \
     $(SRC_T)/src/fakeown.c \
     $(SRC_T)/src/syscalls_fs.c \

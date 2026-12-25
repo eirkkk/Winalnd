@@ -24,6 +24,8 @@
 #include <linux/seccomp.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/ptrace.h>
+#include <sys/wait.h>
 #include "path.h"
 #include "path_scratch.h"
 #include "io.h"
@@ -783,9 +785,112 @@ static long handle_pidfd_send_signal(const tawcroot_syscall_args *args,
 			args->c, args->d, 0, 0);
 }
 
+#define TAWC_MAP_FIXED           0x10L
+#define TAWC_MAP_FIXED_NOREPLACE 0x100000L
+#define TAWC_VA39_END            (1L << 39)
+#define TAWC_RESERVE_STEP        (4L << 30)
+
+/* The filter traps only mappings of 4 GiB or more whose address hint lies
+ * past a 39-bit address space, which is what Android kernels give apps.
+ *
+ * Desktop programs assume 48 bits. V8 reserves part of its 1 TiB sandbox at
+ * such a hint and later maps every shared buffer above the reservation. The
+ * kernel ignores a hint it cannot meet and places the reservation at the top,
+ * so only the sliver between it and the mmap base is left for those buffers
+ * and they start failing after a few hundred megabytes.
+ *
+ * Put such a reservation in the lowest hole that holds it instead: the caller
+ * has already accepted any address, and the space above stays usable. */
+static long handle_mmap(const tawcroot_syscall_args *args, ucontext_t *uc)
+{
+	(void)uc;
+	const long len = args->b, flags = args->d;
+	const long at = TAWC_RAW(TAWC_SYS_mmap, args->a, len, args->c, flags,
+				 args->e, args->f);
+
+	/* A failure, an exact answer, real memory, and a kernel with a larger
+	 * address space all keep the kernel's own answer. */
+	if (at < 0 || at == args->a || at >= TAWC_VA39_END || args->c != 0 ||
+	    (flags & (TAWC_MAP_FIXED | TAWC_MAP_FIXED_NOREPLACE)))
+		return at;
+
+	/* The reservation itself may cover the hole it should move down in. */
+	if (TAWC_RAW(TAWC_SYS_munmap, at, len, 0, 0, 0, 0) < 0) return at;
+	for (long low = TAWC_RESERVE_STEP; low < at; low += TAWC_RESERVE_STEP) {
+		const long got = TAWC_RAW(TAWC_SYS_mmap, low, len, args->c,
+					  flags | TAWC_MAP_FIXED_NOREPLACE,
+					  args->e, args->f);
+		if (got == low) return got;
+		/* Kernels before 4.17 take the flag for a plain hint. */
+		if (got >= 0) (void)TAWC_RAW(TAWC_SYS_munmap, got, len, 0, 0, 0, 0);
+	}
+	return TAWC_RAW(TAWC_SYS_mmap, args->a, len, args->c, flags, args->e,
+			args->f);
+}
+
+/* Accept RLIMIT_RTTIME without applying it. Android gives apps no realtime
+ * priority, so a guest thread is only ever in the realtime class when the
+ * kernel lends it that, for holding a lock a realtime kernel thread waits
+ * for, as the GPU driver's do. That time still counts, and once it exceeds
+ * the limit the kernel SIGKILLs the whole process. PipeWire's module-rt and
+ * OpenAL set the limit from the realtime portal, which has no RTKit behind
+ * it here and reports 0; larger budgets only run out later. The filter
+ * traps only this resource. */
+static long handle_rttime_limit(const tawcroot_syscall_args *args, ucontext_t *uc)
+{
+	(void)uc;
+	const int prlimit = args->nr == TAWC_SYS_prlimit64;
+	const long wanted = prlimit ? args->c : args->b;
+	uint64_t limit[2];
+
+	if (wanted || !prlimit) {
+		if (tawc_copy_from_guest(limit, sizeof limit,
+					 (void *)(uintptr_t)wanted) < 0)
+			return TAWC_EFAULT;
+		if (limit[0] > limit[1]) return TAWC_EINVAL;
+	}
+	if (!prlimit) return 0;
+	return TAWC_RAW(TAWC_SYS_prlimit64, args->a, args->b, 0, args->d, 0, 0);
+}
+
+/* PTRACE_ATTACH stops a thread with SIGSTOP, but the first stop it reports is
+ * for whatever signal comes first, and here that is often the SIGSYS of a
+ * trapped syscall. Debuggers cope. Crash reporters that pause their own
+ * process to describe it (Breakpad before 2023, as in Steam and many games)
+ * take the first stop for the SIGSTOP: once they detach, the SIGSYS is lost
+ * and the SIGSTOP that is still to come freezes the whole process for good.
+ * So hand on what comes first, and return with the SIGSTOP next to be read.
+ * The filter traps only this request. */
+static long handle_ptrace(const tawcroot_syscall_args *args, ucontext_t *uc)
+{
+	(void)uc;
+	const long result = TAWC_RAW(TAWC_SYS_ptrace, args->a, args->b, args->c,
+				     args->d, 0, 0);
+	if (result) return result;
+	for (;;) {
+		siginfo_t info;
+		info.si_code = 0;
+		const long waited = TAWC_RAW(TAWC_SYS_waitid, P_PID, args->b, (long)&info,
+					     WSTOPPED | WEXITED | WNOWAIT | __WALL, 0, 0);
+		if (waited == TAWC_EINTR) continue;
+		/* The caller's own wait reports a thread that ended meanwhile. */
+		if (waited || info.si_code != CLD_TRAPPED || info.si_status == SIGSTOP)
+			return 0;
+		if (TAWC_RAW(TAWC_SYS_waitid, P_PID, args->b, (long)&info,
+			     WSTOPPED | WNOHANG | __WALL, 0, 0) ||
+		    TAWC_RAW(TAWC_SYS_ptrace, PTRACE_CONT, args->b, 0,
+			     info.si_status & 0x7f, 0, 0))
+			return 0;
+	}
+}
+
 void tawcroot_control_register(void)
 {
+	tawcroot_dispatch_install(TAWC_SYS_ptrace, handle_ptrace);
+	tawcroot_dispatch_install(TAWC_SYS_setrlimit, handle_rttime_limit);
+	tawcroot_dispatch_install(TAWC_SYS_prlimit64, handle_rttime_limit);
 	tawcroot_dispatch_install(TAWC_SYS_mprotect, handle_mprotect);
+	tawcroot_dispatch_install(TAWC_SYS_mmap, handle_mmap);
 	tawcroot_dispatch_install(TAWC_SYS_set_robust_list, handle_set_robust_list);
 	tawcroot_dispatch_install(TAWC_SYS_get_robust_list, handle_get_robust_list);
 	/* pidfd: emulate waitid(P_PIDFD) on incomplete kernels instead of

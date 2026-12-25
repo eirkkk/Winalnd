@@ -12,11 +12,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-
-/* Decoration "keep the kernel's mode" marker for fakeown's mode output
- * field. A record's mode rides a different layout (struct stat mode vs
- * statx mode vs legacy), so callers translate the override locally. */
-#define FAKEOWN_MODE_KEEP 0xFFFFFFFFu
+#include "io.h"
 
 /* dirfd + dirfd-relative path of a translated target. `dirfd < 0` or a
  * NULL/empty `rel` disables record lookup (fd-only calls like fstat
@@ -46,6 +42,11 @@ static inline int tawcroot_fakeown_rel_is_system(const char *rel)
 	if (!rel) return 0;
 	while (*rel == '/') rel++;
 	if (rel[0] == '\0') return 1;
+	/* System-created runtime directories are root owned. Keep these
+	 * exact: user runtime trees and individual locks have other owners. */
+	if (tawc_streq(rel, "run") || tawc_streq(rel, "run/user") ||
+	    tawc_streq(rel, "run/lock"))
+		return 1;
 	static const char *const roots[] = {
 		"usr", "bin", "sbin", "lib", "lib64",
 		"etc", "opt", "boot", "root",
@@ -62,7 +63,7 @@ static inline int tawcroot_fakeown_rel_is_system(const char *rel)
 
 /* The parsed record file: one bare octal line, then two decimal lines. */
 struct fakeown_rec {
-	unsigned int mode;   /* permission bits as %o ("644", "4755") */
+	unsigned int mode;   /* as of the chown, %o ("644"); for PRoot only */
 	unsigned int uid;
 	unsigned int gid;
 };
@@ -72,10 +73,14 @@ struct fakeown_rec {
 uint32_t tawcroot_owner_host_uid(void);
 
 /* Persist a fake chown/chmod of `dirfd:rel` as the record sibling.
- * Files only at the call sites (PRoot stores no dir records). */
+ * Call sites go through chown_record (syscalls_fs.c), which decides
+ * which chowns need one. */
 long tawcroot_fakeown_record(int dirfd, const char *rel,
 			     unsigned int mode, unsigned int uid,
 			     unsigned int gid);
+
+/* Is `gid` one Android gives files on storage shared between apps? */
+int tawcroot_is_shared_storage_group(unsigned int gid);
 
 /* Read the record if present. Returns 1 + fills rec, or 0 (absent or
  * unreadable — "nothing recorded" is indistinguishable from absent). */
@@ -108,10 +113,8 @@ int tawcroot_fakeown_name_is_meta(const char *name, size_t len);
 long tawcroot_fakeown_guard_leaf(const char *rel);
 
 /* Decoration policy. Fills uid/gid outputs unconditionally (kernel
- * values when nothing applies); *mode_out is either FAKEOWN_MODE_KEEP
- * (kernel mode stays) or the record's bare permission bits. */
+ * values when nothing applies). The kernel's mode stands. */
 void tawcroot_fakeown_decorate(const struct fakeown_path_ctx *ctx,
 			       unsigned int disk_uid, unsigned int disk_gid,
 			       unsigned int disk_mode,
-			       unsigned int *uid_out, unsigned int *gid_out,
-			       unsigned int *mode_out);
+			       unsigned int *uid_out, unsigned int *gid_out);

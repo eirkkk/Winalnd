@@ -5,10 +5,10 @@
  * Algorithm: walk the suffix component-by-component left-to-right. For
  * each non-leaf component (or all components in FOLLOW mode), ask the
  * oracle "is this prefix a symlink?" via readlink. If yes, splice the
- * target into the path, re-fold preserving `..`, and restart the walk
- * from the beginning. If no, continue. A `..` component pops the
- * previous RESOLVED component in kernel order (wmww/tawc path_walk);
- * it is never folded textually before the walk.
+ * target into the path, re-fold to collapse any `..`/`.` from the
+ * target, and restart the walk from the beginning. If no, continue.
+ * A `..` after a name the walk has not verified yet stays in the path
+ * and is taken when the walk reaches it.
  *
  * Restarting after each splice is O(N²) in the path-length sense but
  * N is tiny (PATH_MAX = 4096 with usually <10 components), and the
@@ -147,6 +147,23 @@ long tawcroot_path_resolve_symlinks(char *suf, size_t cap,
 	return tawcroot_path_resolve_symlinks_tok(suf, cap, mode, oracle, 0);
 }
 
+static int is_dotdot(const char *s, size_t len)
+{
+	return len == 2 && s[0] == '.' && s[1] == '.';
+}
+
+static int has_dotdot(const char *s)
+{
+	while (*s) {
+		while (*s == '/') s++;
+		const char *e = s;
+		while (*e && *e != '/') e++;
+		if (is_dotdot(s, (size_t)(e - s))) return 1;
+		s = e;
+	}
+	return 0;
+}
+
 /* Length of the longest component-boundary prefix `suf` shares with
  * `trusted` (both in folded form, no leading '/'). */
 static size_t trusted_prefix(const char *suf, size_t suf_len,
@@ -181,7 +198,9 @@ long tawcroot_path_resolve_symlinks_trusted(char *suf, size_t cap,
 	if (!oracle || !oracle->readlink) return TAWC_EINVAL;
 	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
 
-	for (int hops = 0; hops < TAWC_SYMLOOP_MAX; hops++) {
+	/* The pass after the last allowed hop may still find nothing left to
+	 * follow; only a symlink too many is ELOOP. */
+	for (int hops = 0; hops <= TAWC_SYMLOOP_MAX; hops++) {
 		size_t suf_len = rstrlen(suf);
 		if (suf_len == 0) return 0;        /* root, nothing to resolve */
 
@@ -200,45 +219,32 @@ long tawcroot_path_resolve_symlinks_trusted(char *suf, size_t cap,
 			while (i < suf_len && suf[i] != '/') i++;
 			size_t comp_end = i;
 
-			/* `..` pops the previous RESOLVED component, in
-			 * kernel order — never folded textually before
-			 * the walk (that resolves /lib/../x to /x when
-			 * lib -> usr/lib). Everything before comp_start
-			 * has been walked (or is in the trusted kernel-
-			 * resolved prefix), so a textual pop of the last
-			 * component here IS the resolved pop. At depth
-			 * zero it clamps at the root. Handled in every
-			 * mode so a suffix handed downstream never holds
-			 * a leading `..` that could escape the rootfs or
-			 * a bind src on the host. (wmww/tawc path_walk.) */
-			if (comp_end - comp_start == 2 &&
-			    suf[comp_start] == '.' && suf[comp_start + 1] == '.') {
-				char *tmp = scratch->buf[1];
-				size_t keep = comp_start;
-				while (keep > 0 && suf[keep - 1] == '/') keep--;
-				if (keep > 0) {
-					size_t prev = keep;
-					while (prev > 0 && suf[prev - 1] != '/') prev--;
-					keep = prev;
-					while (keep > 0 && suf[keep - 1] == '/') keep--;
-				}
-				size_t rem = comp_end;
-				while (rem < suf_len && suf[rem] == '/') rem++;
-				size_t rem_len = suf_len - rem;
-				size_t pos = keep + ((keep && rem_len) ? 1 : 0) + rem_len;
-				if (pos >= TAWCROOT_PATH_SCRATCH_SIZE || pos + 1 > cap)
-					return TAWC_ENAMETOOLONG;
-				memcpy(tmp, suf, keep);
-				size_t at = keep;
-				if (keep && rem_len) tmp[at++] = '/';
-				if (rem_len) {
-					memcpy(tmp + at, suf + rem, rem_len);
-					at += rem_len;
-				}
-				tmp[at] = 0;
-				memcpy(suf, tmp, at + 1);
-				walked_symlink = 1;
-				break;   /* restart on the popped suffix */
+			/* Everything before a `..` has been walked, so what
+			 * it leaves is the real parent. "<dir>/." asks
+			 * whether that is a directory at all. */
+			if (is_dotdot(suf + comp_start, comp_end - comp_start)) {
+				char *target = scratch->buf[0];
+				suf[comp_start + 1] = 0;
+				long n = comp_start == 0 ? TAWC_EINVAL
+					: oracle->readlink(oracle->ctx, suf, target,
+							   TAWCROOT_PATH_SCRATCH_SIZE);
+				suf[comp_start + 1] = '.';
+				if (n < 0 && n != TAWC_EINVAL) return n;
+				size_t parent = comp_start;
+				while (parent > 0 && suf[parent - 1] == '/') parent--;
+				while (parent > 0 && suf[parent - 1] != '/') parent--;
+				size_t rest = comp_end;
+				while (suf[rest] == '/') rest++;
+				size_t k = 0;
+				do suf[parent + k] = suf[rest + k];
+				while (suf[rest + k++]);
+				suf_len = parent + k - 1;
+				if (suf_len == parent)
+					while (suf_len > 0 && suf[suf_len - 1] == '/')
+						suf[--suf_len] = 0;
+				trusted_end = 0;
+				i = parent < suf_len ? parent : suf_len;
+				continue;
 			}
 
 			int is_leaf = (comp_end >= suf_len);
@@ -277,7 +283,7 @@ long tawcroot_path_resolve_symlinks_trusted(char *suf, size_t cap,
 				/* Component missing: stop with the resolved
 				 * prefix; the downstream syscall produces the
 				 * kernel-native error. */
-				return 0;
+				return has_dotdot(suf + comp_end) ? TAWC_ENOENT : 0;
 			}
 			if (n < 0) {
 				/* Any other errno (-EACCES, -EIO, ...) is fatal:
@@ -340,8 +346,9 @@ long tawcroot_path_resolve_symlinks_trusted(char *suf, size_t cap,
 							st, (size_t)sn, tmp,
 							TAWCROOT_PATH_SCRATCH_SIZE);
 						if (sr < 0) return sr;
-						long fr2 = tawcroot_path_fold_preserve_dotdot(
-							tmp, suf, cap);
+						long fr2 = tawcroot_path_fold_for_walk(
+							tmp, st[0] == '/' ? 0 : comp_start,
+							suf, cap);
 						if (fr2 < 0) return fr2;
 						walked_symlink = 1;
 						break;
@@ -374,7 +381,8 @@ long tawcroot_path_resolve_symlinks_trusted(char *suf, size_t cap,
 						TAWCROOT_PATH_SCRATCH_SIZE);
 			if (sr < 0) return sr;
 
-			long fr = tawcroot_path_fold_preserve_dotdot(tmp, suf, cap);
+			long fr = tawcroot_path_fold_for_walk(
+				tmp, target[0] == '/' ? 0 : comp_start, suf, cap);
 			if (fr < 0) return fr;
 
 			walked_symlink = 1;

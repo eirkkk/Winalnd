@@ -313,13 +313,23 @@ void tawcroot_path_memoize_well_known(void);
  * `path_resolve.c` can re-fold after splicing a symlink target. */
 long tawcroot_path_fold_absolute(const char *path, char *out, size_t out_cap);
 
-/* Walk-preserving fold for path translation: collapses `.` (except a
- * trailing one) and duplicate slashes but KEEPS `..` components so the
- * symlink walk pops them against resolved directories in kernel
- * order. The clamping fold above remains for non-translation callers
- * that compare folded forms (chroot root, fd-name memo, umount). */
+/* The same fold, told that the path's first `canon` bytes (after the leading
+ * '/') hold no symlink. Returns 1 when a `..` stepped back over a name beyond
+ * them, where the lexical answer is wrong if that name is a symlink. */
+/* Winland-local: walk-preserving fold used by the memo-rewrite
+ * re-fold in path_orchestrate.c (keeps `..` for the kernel-order
+ * walk). Portal's fold_from/fold_for_walk below supersede it in the
+ * resolver, but this call site remains ours. */
 long tawcroot_path_fold_preserve_dotdot(const char *path, char *out,
 					size_t out_cap);
+
+long tawcroot_path_fold_from(const char *path, size_t canon, char *out,
+			     size_t out_cap);
+
+/* The same fold, but a `..` after a name beyond `canon` stays in the output
+ * for tawcroot_path_resolve_symlinks* to take from the real directory. */
+long tawcroot_path_fold_for_walk(const char *path, size_t canon, char *out,
+				 size_t out_cap);
 
 /* Read the canonical kernel-side host path of `fd` via /proc/self/fd/<fd>.
  * Writes a NUL-terminated string into `out`, strips trailing slashes

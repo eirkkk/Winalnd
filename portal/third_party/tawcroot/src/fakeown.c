@@ -11,14 +11,15 @@
  *
  * holding three bare lines — the guest-visible mode as bare octal
  * ("644", "4755"), then uid, then gid — one per line, trailing
- * newline. Directory chowns are NOT recorded (spectra-verified: a
- * dir-rechown inside proot left no sibling); directory owners fall out
- * of the identity-view rule below, which is why
- * localdesktop-prepare-login's root chown of /home/desktop plus a
- * runuser-stat validation passes in production without any record.
+ * newline. PRoot recorded no directory chowns. This engine records those
+ * that give a directory to a system account (avahi, postgres, sshd...):
+ * daemons check the owner of their own directory and refuse to start.
+ * Every other directory owner falls out of the identity-view rule below,
+ * which is why localdesktop-prepare-login's root chown of /home/desktop
+ * plus a runuser-stat validation passes without any record.
  *
  * Decoration policy (proot fork, observed on-device):
- *   1. record present            → record's uid/gid (+mode), honored
+ *   1. record present            → record's uid/gid, honored
  *                                  for EVERY calling identity (probe:
  *                                  root-stat saw 1000 on a file the
  *                                  desktop session had chown'ed)
@@ -31,10 +32,14 @@
  *                                  read 0:0 under root and 1000:1000
  *                                  via `runuser -u desktop` — exactly
  *                                  the production prepare-login flow
- *   3. setgid/uid file under a dropped identity, or any other inode
+ *   3. a file on Android's shared storage or a removable drive
+ *                                → the caller's, the way a desktop mounts a
+ *                                  FAT drive for whoever plugged it in.
+ *                                  Android itself decides who may write.
+ *   4. setgid/uid file under a dropped identity, or any other inode
  *                                  under a fake-root caller
  *                                → 0:0 (vanilla `proot -0` view)
- *   4. otherwise                 → kernel values untouched (dropped
+ *   5. otherwise                 → kernel values untouched (dropped
  *                                  identity + foreign owner)
  *
  * Meta files are engine-internal and must be invisible to the guest
@@ -44,9 +49,9 @@
  * path resolver.
  *
  * Composition: the hardlink emulation's stat fixups rewrite nlink
- * only; fakeown owns uid/gid/mode. chmod is NOT stored (the kernel
- * chmod on an app-owned inode really succeeds; a record's mode is
- * captured fresh at chown time, matching the probe). Records ride
+ * only; fakeown owns uid/gid. The mode is always the file's own: chmod
+ * on an app-owned inode really succeeds, while the mode a record holds
+ * dates from its chown, before any later chmod. Records ride
  * dirfd-relative names, so writes/read/moves target the SAME handling
  * the kernel uses for the underlying file — cross-directory moves go
  * through the dirfd offsets, not an absolute path in our buffers.
@@ -86,26 +91,28 @@ uint32_t tawcroot_owner_host_uid(void)
 	return g_host_uid;
 }
 
-/* Split a dirfd-relative rel into (dirname length, leaf pointer).
- * Returns the dirname length (0 = dirfd itself), or -ENOENT for the
- * root-denotation shapes ("", "x/") that name no leaf. */
-static long fakeown_split(const char *rel, const char **leaf_out)
+/* Split a dirfd-relative rel into (dirname length, leaf pointer, leaf
+ * length). "a/b/" names the directory b. Returns the dirname length
+ * (0 = dirfd itself), or -ENOENT when rel names no leaf ("", "/"). */
+static long fakeown_split(const char *rel, const char **leaf_out,
+			  size_t *leaf_len)
 {
-	const char *slash = NULL;
-	for (const char *p = rel; *p; p++)
-		if (*p == '/') slash = p;
-	const char *leaf = slash ? slash + 1 : rel;
-	if (*leaf == '\0') return TAWC_ENOENT;
-	*leaf_out = leaf;
-	return (long)(leaf - rel);
+	size_t end = tawc_strlen(rel);
+	while (end > 0 && rel[end - 1] == '/') end--;
+	size_t start = end;
+	while (start > 0 && rel[start - 1] != '/') start--;
+	if (start == end) return TAWC_ENOENT;
+	*leaf_out = rel + start;
+	*leaf_len = end - start;
+	return (long)start;
 }
 
 /* "<dirname>.proot-meta-file.<leaf>.meta", relative to dirfd. */
 static long fakeown_meta_name(const char *rel, const char *leaf,
-			      long dirlen, char *out, size_t cap)
+			      size_t leaf_len, long dirlen, char *out,
+			      size_t cap)
 {
-	size_t pos      = 0;
-	size_t leaf_len = tawc_strlen(leaf);
+	size_t pos = 0;
 	if ((size_t)dirlen >= cap || leaf_len > FAKEOWN_META_LEAF_MAX)
 		return TAWC_ENAMETOOLONG;
 	if (dirlen > 0) {
@@ -164,11 +171,12 @@ long tawcroot_fakeown_record(int dirfd, const char *rel,
 {
 	if (!rel) return 0;
 	const char *leaf = NULL;
-	long dirlen = fakeown_split(rel, &leaf);
+	size_t leaf_len = 0;
+	long dirlen = fakeown_split(rel, &leaf, &leaf_len);
 	if (dirlen < 0) return dirlen;
 	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
 	char *meta = scratch->buf[0];
-	long rc = fakeown_meta_name(rel, leaf, dirlen, meta,
+	long rc = fakeown_meta_name(rel, leaf, leaf_len, dirlen, meta,
 				    TAWCROOT_PATH_SCRATCH_SIZE);
 	if (rc) return rc;
 
@@ -207,11 +215,12 @@ long tawcroot_fakeown_lookup(int dirfd, const char *rel,
 {
 	if (!rel) return 0;
 	const char *leaf = NULL;
-	long dirlen = fakeown_split(rel, &leaf);
+	size_t leaf_len = 0;
+	long dirlen = fakeown_split(rel, &leaf, &leaf_len);
 	if (dirlen < 0) return 0;
 	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
 	char *meta = scratch->buf[0];
-	if (fakeown_meta_name(rel, leaf, dirlen, meta,
+	if (fakeown_meta_name(rel, leaf, leaf_len, dirlen, meta,
 			      TAWCROOT_PATH_SCRATCH_SIZE))
 		return 0;
 
@@ -244,6 +253,10 @@ long tawcroot_fakeown_lookup(int dirfd, const char *rel,
 	rec->mode = fakeown_scan_field(&p, 8);
 	rec->uid  = fakeown_scan_field(&p, 10);
 	rec->gid  = fakeown_scan_field(&p, 10);
+	/* Older builds recorded the app's own uid for an id chown left
+	 * unchanged. No guest has that id; root ran the chown. */
+	if (rec->uid == tawcroot_owner_host_uid()) rec->uid = 0;
+	if (rec->gid == tawcroot_owner_host_uid()) rec->gid = 0;
 	return 1;
 }
 
@@ -251,11 +264,12 @@ long tawcroot_fakeown_drop(int dirfd, const char *rel)
 {
 	if (!rel) return 0;
 	const char *leaf = NULL;
-	long dirlen = fakeown_split(rel, &leaf);
+	size_t leaf_len = 0;
+	long dirlen = fakeown_split(rel, &leaf, &leaf_len);
 	if (dirlen < 0) return 0;
 	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
 	char *meta = scratch->buf[0];
-	if (fakeown_meta_name(rel, leaf, dirlen, meta,
+	if (fakeown_meta_name(rel, leaf, leaf_len, dirlen, meta,
 			      TAWCROOT_PATH_SCRATCH_SIZE))
 		return 0;
 	(void)TAWC_RAW(TAWC_SYS_unlinkat, dirfd, (long)meta, 0, 0, 0, 0);
@@ -267,6 +281,7 @@ long tawcroot_fakeown_move(int olddirfd, const char *oldrel,
 			   unsigned int rflags)
 {
 	if (!oldrel || !newrel) return 0;
+	if (olddirfd == newdirfd && tawc_streq(oldrel, newrel)) return 0;
 	struct fakeown_rec ro, rn;
 	int ho = tawcroot_fakeown_lookup(olddirfd, oldrel, &ro);
 	int hn = tawcroot_fakeown_lookup(newdirfd, newrel, &rn);
@@ -376,22 +391,34 @@ long tawcroot_fakeown_guard_leaf(const char *rel)
 	return 0;
 }
 
+/* The groups Android gives files on storage shared between apps. */
+int tawcroot_is_shared_storage_group(unsigned int gid)
+{
+	return gid == 1015 /* sdcard_rw */ || gid == 1023 /* media_rw */ ||
+	       gid == 1077 /* external_storage */ || gid == 1078 /* ext_data_rw */ ||
+	       gid == 1079 /* ext_obb_rw */;
+}
+
 void tawcroot_fakeown_decorate(const struct fakeown_path_ctx *ctx,
 			       unsigned int disk_uid, unsigned int disk_gid,
 			       unsigned int disk_mode,
-			       unsigned int *uid_out, unsigned int *gid_out,
-			       unsigned int *mode_out)
+			       unsigned int *uid_out, unsigned int *gid_out)
 {
-	*mode_out = FAKEOWN_MODE_KEEP;
 	struct fakeown_rec rec;
 	if (ctx && ctx->dirfd >= 0 && ctx->rel && ctx->rel[0] != '\0' &&
 	    tawcroot_fakeown_lookup(ctx->dirfd, ctx->rel, &rec) == 1) {
-		*uid_out  = rec.uid;
-		*gid_out  = rec.gid;
-		*mode_out = rec.mode;  /* record also pins guest mode */
+		*uid_out = rec.uid;
+		*gid_out = rec.gid;
 		return;
 	}
 
+	uint32_t euid, egid;
+	tawcroot_identity_effective_ids(&euid, &egid);
+	if (tawcroot_is_shared_storage_group(disk_gid)) {
+		*uid_out = euid;
+		*gid_out = egid;
+		return;
+	}
 	if (disk_mode & 06000) {
 		/* Setuid/setgid safety rule for dropped callers
 		 * (pre-existing behaviour, preserved verbatim). */
@@ -399,8 +426,6 @@ void tawcroot_fakeown_decorate(const struct fakeown_path_ctx *ctx,
 		*gid_out = 0;
 		return;
 	}
-	uint32_t euid, egid;
-	tawcroot_identity_effective_ids(&euid, &egid);
 	if (euid == 0) {
 		*uid_out = 0;
 		*gid_out = 0;

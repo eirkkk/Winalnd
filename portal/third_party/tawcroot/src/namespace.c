@@ -319,6 +319,7 @@ static long clone_namespace(const tawcroot_syscall_args *a, ucontext_t *uc)
         tawcroot_namespace.pid_pending = 0;
         if (flags & CLONE_NEWNET) tawcroot_namespace.net = 1;
         if (flags & CLONE_NEWNS) tawcroot_namespace.mnt = 1;
+        if (flags & CLONE_NEWUTS) tawcroot_namespace.uts = 1;
         if ((flags & CLONE_NEWUSER) && new_user() < 0) tawc_exit_group(125);
         if (a->b) {
 #if defined(__aarch64__)
@@ -344,6 +345,7 @@ static long unshare_namespace(const tawcroot_syscall_args *a, ucontext_t *uc)
     if (!result && (flags & CLONE_NEWPID)) tawcroot_namespace.pid_pending = 1;
     if (!result && (flags & CLONE_NEWNET)) tawcroot_namespace.net = 1;
     if (!result && (flags & CLONE_NEWNS)) tawcroot_namespace.mnt = 1;
+    if (!result && (flags & CLONE_NEWUTS)) tawcroot_namespace.uts = 1;
     if (!result && (flags & CLONE_FS)) tawcroot_fs_detach();
     if (!result && (flags & CLONE_NEWUSER)) result = charge_user();
     if (!result && (flags & CLONE_NEWUSER)) result = new_user();
@@ -371,7 +373,7 @@ static long namespace_cap(const tawcroot_syscall_args *a, ucontext_t *uc)
          * capability word (common to all three Linux ABI versions).
          * Leave version probes and queries about other tasks alone. */
         struct __user_cap_header_struct self;
-        if (!a->a || tawc_copy_from_guest(&self, sizeof self, (void *)a->a) < 0 ||
+        if (!a->b || tawc_copy_from_guest(&self, sizeof self, (void *)a->a) < 0 ||
             (self.pid && self.pid != tawc_getpid())) return rv;
         struct __user_cap_data_struct data;
         if (tawc_copy_from_guest(&data, sizeof data, (void *)a->b) < 0) return TAWC_EFAULT;

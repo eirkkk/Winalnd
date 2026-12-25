@@ -43,7 +43,7 @@ jobs:
       tag: ${{ steps.pick.outputs.tag }}
       version: ${{ steps.pick.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Pick the Mesa tag
         id: pick
@@ -95,7 +95,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends git ca-certificates xz-utils
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: actions/download-artifact@v7
         with:
@@ -121,7 +121,7 @@ jobs:
       matrix:
         branch: ['24.08', '25.08', '26.08']
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: actions/download-artifact@v7
         with:
@@ -151,7 +151,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: actions/download-artifact@v7
         with:

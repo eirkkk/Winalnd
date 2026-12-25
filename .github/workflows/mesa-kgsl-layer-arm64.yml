@@ -85,7 +85,7 @@ jobs:
     timeout-minutes: 150
     container:
       # Same digest-pinned trixie image as the libkwin workflow.
-      image: debian:trixie@sha256:f324c7ff54321e8c588493a20244965938ce0aa50bbd1022d38010e9ffc4b1
+      image: debian:trixie@sha256:f324c7ff54321e8d9c588493a20244965938ce0aa50bbd1022d38010e9ffc4b1
     defaults:
       run:
         shell: bash

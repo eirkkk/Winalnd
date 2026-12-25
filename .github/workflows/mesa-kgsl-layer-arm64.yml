@@ -54,7 +54,7 @@ jobs:
         run: |
           set -euo pipefail
           . upstream/patches/mesa/source.env
-          release=mesa-${DRIVER_VERSION%-*}-devel-portal-${DRIVER_VERSION#*-}
+          release=mesa-${DRIVER_VERSION%-*}-devel-winland-${DRIVER_VERSION#*-}
           if [[ $PUBLISH == true ]] && gh release view "$release" >/dev/null 2>&1; then
             echo "::error::$release is already published; move the date in upstream/patches/mesa/source.env"
             exit 1

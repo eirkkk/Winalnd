@@ -12,7 +12,7 @@ import java.util.zip.GZIPInputStream
 import com.winland.server.utils.getUnifiedFilesDir
 
 /**
- * Hardware GL/Vulkan for the guest: Portal's pinned Mesa with the KGSL winsys.
+ * Hardware GL/Vulkan for the guest: Winland's pinned Mesa with the KGSL winsys.
  *
  * Why the distro's Mesa cannot do it: Debian/Ubuntu Mesa ships freedreno only
  * for the `[drm]` winsys. Android exposes the Adreno GPU as `/dev/kgsl-3d0`
@@ -20,7 +20,7 @@ import com.winland.server.utils.getUnifiedFilesDir
  * GL/Vulkan client falls back to llvmpipe — the guest composites, but
  * `glmark2`, `vkmark` and WebGL all run on the CPU and report llvmpipe/softpipe.
  *
- * Portal solves this with a rebuilt Mesa 26.3 that carries the kgsl winsys
+ * Winland solves this with a rebuilt Mesa 26.3 that carries the kgsl winsys
  * (plus implicit-sync and BO-lifetime patches). The tree is overlaid onto the
  * guest's stock library paths by the session's binds ([binds]); the session
  * environment then selects it with `MESA_LOADER_DRIVER_OVERRIDE=kgsl`,
@@ -35,19 +35,19 @@ class MesaKgslLayer(private val context: Context) {
     companion object {
         private const val TAG = "MesaKgslLayer"
 
-        /** Mirrored Portal `mesa-27.0.0-devel-portal-20261227` release asset.
+        /** Mirrored Winland `mesa-27.0.0-devel-winland-20261227` release asset.
          *  MIRROR REQUIRED before shipping: upload the asset to the Winland
          *  release above first (provisioning fails closed otherwise). */
         const val LAYER_VERSION = "27.0.0-20261227"
         const val LAYER_URL =
-            "https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261227/" +
+            "https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-winland-20261227/" +
                 "mesa-for-android-container_27.0.0-20261227_debian_trixie_arm64.tar.gz"
-        const val LAYER_COMPRESSED_BYTES = 14_854_886L
+        const val LAYER_COMPRESSED_BYTES = 14854869L
         const val LAYER_SHA256 =
-            "5f4f2f1fdb23982aa3c3bd24e54aefd3de807fea5bdd0ce00fb49700d4c4639a"
+            "725a435d7a0bd2186ac6f16bc507a6f3756d7acb6f6f450dad11321e11e4085c"
 
         private const val LAYER_DIR = "mesa-kgsl-layer"
-        private const val TURNIP_DIR = "portal-turnip"
+        private const val TURNIP_DIR = "winland-turnip"
         private const val MARKER = "mesa-kgsl-layer.complete"
         private const val LIB_REL = "usr/lib/aarch64-linux-gnu"
 
@@ -79,7 +79,7 @@ class MesaKgslLayer(private val context: Context) {
     fun layerDir(): File = File(context.filesDir, LAYER_DIR)
 
     /**
-     * Portal's patched Turnip (KGSL priority 12, Xwayland wait-fences). When
+     * Winland's patched Turnip (KGSL priority 12, Xwayland wait-fences). When
      * installed it replaces the vanilla libvulkan_freedreno.so of the layer —
      * this is what makes vkmark/ANL GPU work reach hardware speed instead of
      * stalling behind the compositor.
@@ -226,10 +226,10 @@ class MesaKgslLayer(private val context: Context) {
             temporary.writeText(markerLine())
             if (!temporary.renameTo(markerFile())) {
                 markerFile().writeText(markerLine())
-                // Portal's Rust core revalidates this internal identity before
+                // Winland's Rust core revalidates this internal identity before
                 // accepting the staged layer; without it every launch spends
                 // ~2 minutes re-downloading the same archive.
-                File(layerDir(), ".portal-mesa-identity").writeText(markerLine())
+                File(layerDir(), ".winland-mesa-identity").writeText(markerLine())
                 temporary.delete()
             }
             Log.i(TAG, "gallium core: ${core.name}")

@@ -194,11 +194,11 @@ fi
 echo "INFO: Installing GPU drivers (Anland Mesa for Ubuntu resolute)..."
 # Pin 26.3: the 27.0.0 resolute build fails to create the KGSL screen on
 # this device (eglInitialize 0x3001); 26.3 is the version proven here.
-# Portal's pinned 26.3 KGSL layer. The old lfdevs resolute asset is gone;
-# Portal's 20261222 release ships the matching Debian trixie arm64 tree and
+# Winland's pinned 26.3 KGSL layer. The old lfdevs resolute asset is gone;
+# Winland's 20261222 release ships the matching Debian trixie arm64 tree and
 # is the same build the app binds for the session.
-GPU_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261227/mesa-for-android-container_27.0.0-20261227_debian_trixie_arm64.tar.gz"
-GPU_SHA="5f4f2f1fdb23982aa3c3bd24e54aefd3de807fea5bdd0ce00fb49700d4c4639a"
+GPU_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-winland-20261227/mesa-for-android-container_27.0.0-20261227_debian_trixie_arm64.tar.gz"
+GPU_SHA="725a435d7a0bd2186ac6f16bc507a6f3756d7acb6f6f450dad11321e11e4085c"
 GPU_TAR="/tmp/anland-mesa.tar.gz"
 GPU_STAMP=/usr/local/lib/winland/mesa-gpu.sha
 # Do not trust DESKTOP_READY here: a previous run could have marked the
@@ -513,7 +513,7 @@ fi
 apt-get update || echo "WARN: apt-get update failed after Chromium PPA step; continuing"
 apt-get -yq install chromium || apt-get -yq install chromium-browser || true
 
-# --- Browser launch mechanics (ported from Portal) -------------------------
+# --- Browser launch mechanics (ported from Winland) -------------------------
 # Chromium's own sandbox needs user and PID namespaces. The kernel here lacks
 # them, and the guest engine emulates them rather than providing them, so
 # /proc/self/ns/user is missing and Chromium refuses to start unless
@@ -573,7 +573,7 @@ chmod 0644 /etc/chromium.d/90-winland-wayland-ime
 # Opt-in helper that derives per-user desktop entries for Chromium/Electron
 # apps, adding --no-sandbox / --enable-wayland-ime where they are needed. It is
 # never run from session startup: that would recreate entries users deleted.
-cat > /usr/local/bin/localdesktop-no-sandbox-entries <<'EOF_ENTRIES'
+cat > /usr/local/bin/winland-no-sandbox-entries <<'EOF_ENTRIES'
 #!/bin/sh
 target_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 mkdir -p "$target_dir" || exit 1
@@ -618,8 +618,6 @@ for src in /usr/share/applications/*.desktop /usr/local/share/applications/*.des
                 sub(/^Exec=[^ ]+/, "& --no-sandbox")
             if (index($0, "wayland-ime") == 0)
                 sub(/^Exec=[^ ]+/, "& --enable-wayland-ime --wayland-text-input-version=3")
-            if (index($0, "--disable-features=") == 0)
-                sub(/^Exec=[^ ]+/, "& --disable-features=GlobalShortcutsPortal")
         }
         { print }
     ' "$src" > "$tmp" || ! chmod 0644 "$tmp" || ! mv -n "$tmp" "$dst"; then
@@ -629,7 +627,7 @@ for src in /usr/share/applications/*.desktop /usr/local/share/applications/*.des
     rm -f "$tmp"
 done
 EOF_ENTRIES
-chmod 0755 /usr/local/bin/localdesktop-no-sandbox-entries
+chmod 0755 /usr/local/bin/winland-no-sandbox-entries
 
 echo "INFO: Installing multimedia codecs for browser video (YouTube)..."
 echo "      Chromium needs system ffmpeg / libavcodec-extra for H.264/AAC."
@@ -684,7 +682,7 @@ if ! id "$DESKTOP_USER" >/dev/null 2>&1; then
 else
     echo "INFO: desktop user '$DESKTOP_USER' already exists"
 fi
-# Portal's pre-launch check calls getpwnam("desktop"): keep a uid-1000 alias.
+# Winland's pre-launch check calls getpwnam("desktop"): keep a uid-1000 alias.
 grep -q '^desktop:' /etc/passwd || printf 'desktop:x:1000:1000:desktop:/home/desktop:/bin/bash\n' >> /etc/passwd
 grep -q '^desktop:' /etc/group || printf 'desktop:x:1000:\n' >> /etc/group
 [ -d /home/desktop ] || mkdir -p /home/desktop 2>/dev/null || true
@@ -1070,7 +1068,7 @@ def connectivity(state):
         return 1
     if state.get("validated"):
         return 4
-    return 2 if state.get("captivePortal") else 3
+    return 2 if state.get("captive_portal") else 3
 
 
 def metered(state):
@@ -1806,11 +1804,11 @@ fi
 
 echo "INFO: audio/camera guest clients ready"
 
-# Portal's Rust engine only promotes a rootfs it can prove is an installed
+# Winland's Rust engine only promotes a rootfs it can prove is an installed
 # runtime. The Debian image ships these markers; the bare ubuntu-base tarball
 # does not, so write them after all packages succeed.
-PORTAL_VERSION="ubuntu26-arm64-$(date +%Y.%m.%d)"
-PORTAL_DIGEST=$(sha256sum /etc/os-release | awk '{print $1}')
+WINLAND_VERSION="ubuntu26-arm64-$(date +%Y.%m.%d)"
+WINLAND_DIGEST=$(sha256sum /etc/os-release | awk '{print $1}')
 # lfdevs' Anland KWin for resolute links a few Debian-trixie sonames that
 # Ubuntu 26.04 does not expose by default.
 if [ -f /usr/lib/aarch64-linux-gnu/libPlasmaActivities.so.6.6.4 ] \
@@ -1823,7 +1821,7 @@ if ! ldconfig -p 2>/dev/null | grep -q 'libdisplay-info.so.2'; then
       && dpkg -i /tmp/libdisplay-info2.deb >/dev/null 2>&1 || true
 fi
 mkdir -p /etc
-printf '%s\n' "$PORTAL_VERSION" > /etc/portal-runtime-version
-printf '%s\n%s\nportal-installation-v1\n' "$PORTAL_VERSION" "$PORTAL_DIGEST" > /.portal-runtime-complete
-chmod 0644 /etc/portal-runtime-version /.portal-runtime-complete
-echo "INFO: Portal runtime markers written ($PORTAL_VERSION)"
+printf '%s\n' "$WINLAND_VERSION" > /etc/winland-runtime-version
+printf '%s\n%s\nwinland-installation-v1\n' "$WINLAND_VERSION" "$WINLAND_DIGEST" > /.winland-runtime-complete
+chmod 0644 /etc/winland-runtime-version /.winland-runtime-complete
+echo "INFO: Winland runtime markers written ($WINLAND_VERSION)"

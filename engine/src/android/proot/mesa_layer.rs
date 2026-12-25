@@ -3,7 +3,7 @@
 //! Stock Debian Mesa has no kgsl winsys at all (its freedreno winsys
 //! backends are `[drm]` only), so without this layer no GBM device can ever
 //! be created in the sandbox and KWin's Anland backend exits. The layer
-//! (lfdevs Mesa 26.3 with the kgsl winsys, plus Portal's patches) is overlaid onto the guest by
+//! (lfdevs Mesa 26.3 with the kgsl winsys, plus Winland's patches) is overlaid onto the guest by
 //! `session_binds`, which skips absent files — so this provisioning is what
 //! makes hardware sessions possible. Downloaded once (marker-gated),
 //! verified (size + SHA-256, fail closed), subset-extracted with symlinks
@@ -23,7 +23,7 @@
 //! (`validate_layer_dir`), derived from `session_binds()` so the two
 //! cannot silently diverge. Marker alone is never proof.
 //!
-//! Pin identity: every layer carries an internal `.portal-mesa-identity`
+//! Pin identity: every layer carries an internal `.winland-mesa-identity`
 //! file (version + archive SHA, written at extraction). A layer counts as
 //! current only when structure, internal identity, and the external
 //! marker all agree on the pins below, so a future pin change can never
@@ -31,8 +31,8 @@
 //! in place only when their external marker already proves the same
 //! current pin.
 //!
-//! Refreshes: the pins below are the build this APK ships with. Portal's
-//! updater may install a newer Portal Mesa release (see
+//! Refreshes: the pins below are the build this APK ships with. Winland's
+//! updater may install a newer Winland Mesa release (see
 //! `core::update_sources::mesa_update`); its pin is stored beside the layer
 //! and wins while it is newer than the built-in one. A refreshed layer is
 //! on trial until a hardware Plasma session reaches its first frame: the
@@ -54,18 +54,18 @@ use std::{
 /// Built-in release: lfdevs mesa-for-android-container's Ubuntu Resolute
 /// build, the layer our `MesaKgslLayer` provisions for the Ubuntu rootfs.
 ///
-/// Upstream Portal pin restored. The Ubuntu Resolute layer that was used as a
+/// Upstream Winland pin restored. The Ubuntu Resolute layer that was used as a
 /// temporary local workaround measured ~3x slower in vkmark/glmark2 on this
 /// device; the Debian Trixie asset is available again at its original pinned
 /// size and SHA, and the guest already carries the matching libLLVM.so.19.1.
-/// MIRROR REQUIRED before shipping: upload the Portal 20261227 tarball
+/// MIRROR REQUIRED before shipping: upload the Winland 20261227 tarball
 /// asset (same bytes/SHA-256) to the Winland release tag above first;
 /// provisioning fails closed on a missing asset. Verified on-device
 /// 2026-12-25 (vkmark 2478 on Adreno 650, Firefox + Chromium WebGL).
 pub const LAYER_VERSION: &str = "27.0.0-20261227";
-pub const LAYER_URL: &str = "https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261227/mesa-for-android-container_27.0.0-20261227_debian_trixie_arm64.tar.gz";
-pub const LAYER_COMPRESSED_BYTES: u64 = 14_854_886;
-pub const LAYER_SHA256: &str = "5f4f2f1fdb23982aa3c3bd24e54aefd3de807fea5bdd0ce00fb49700d4c4639a";
+pub const LAYER_URL: &str = "https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-winland-20261227/mesa-for-android-container_27.0.0-20261227_debian_trixie_arm64.tar.gz";
+pub const LAYER_COMPRESSED_BYTES: u64 = 14854869;
+pub const LAYER_SHA256: &str = "725a435d7a0bd2186ac6f16bc507a6f3756d7acb6f6f450dad11321e11e4085c";
 /// Completion marker beside the layer (version + sha, exact match required).
 pub const LAYER_MARKER: &str = "mesa-kgsl-layer.complete";
 /// A refreshed pin (JSON [`LayerPin`]); absent means the built-in one.
@@ -122,7 +122,7 @@ fn read_pin(path: &Path) -> Option<LayerPin> {
     pin.plausible().then_some(pin)
 }
 
-/// The layer Portal should have: a refreshed pin while it is newer than the
+/// The layer Winland should have: a refreshed pin while it is newer than the
 /// built-in one (a later APK may ship a newer build itself).
 pub fn active_pin() -> LayerPin {
     let builtin = builtin_pin();
@@ -500,7 +500,7 @@ pub fn apply_refresh(
     };
     anyhow::ensure!(
         next.plausible(),
-        "the graphics driver release is not a usable Portal Mesa build"
+        "the graphics driver release is not a usable Winland Mesa build"
     );
     if compare_mesa_versions(&next.version, &current.version) != Some(Ordering::Greater) {
         return Ok(());
@@ -511,7 +511,7 @@ pub fn apply_refresh(
     );
     anyhow::ensure!(
         is_provisioned(),
-        "the current graphics driver is incomplete; Portal repairs it on the next launch"
+        "the current graphics driver is incomplete; Winland repairs it on the next launch"
     );
 
     progress(0, "Downloading the graphics driver…".to_owned());

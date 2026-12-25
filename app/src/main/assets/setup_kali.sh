@@ -1,6 +1,6 @@
 #!/bin/bash
 # Winland environment: installs KDE Plasma on Kali for the Anland session
-# (same Portal/engine session stack as Ubuntu; no XFCE/LabWC fallback).
+# (same Winland/engine session stack as Ubuntu; no XFCE/LabWC fallback).
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export DEBIAN_FRONTEND=noninteractive
 export TMPDIR=/tmp
@@ -88,13 +88,13 @@ install_with_retry \
     xsel wl-clipboard flatpak unzip curl ca-certificates
 
 # ---------------------------------------------------------------------------
-# GPU: Mesa 26.3 (Portal KGSL build) — one source for Ubuntu and Kali.
+# GPU: Mesa 26.3 (Winland KGSL build) — one source for Ubuntu and Kali.
 # Distro Mesa has no KGSL winsys, so it never finds /dev/kgsl-3d0 and every
 # client falls back to llvmpipe. The tarball is pinned by SHA-256; a mismatch
 # aborts the overlay instead of breaking a working guest.
 # ---------------------------------------------------------------------------
-MESA_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261227/mesa-for-android-container_27.0.0-20261227_debian_trixie_arm64.tar.gz"
-MESA_SHA="5f4f2f1fdb23982aa3c3bd24e54aefd3de807fea5bdd0ce00fb49700d4c4639a"
+MESA_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-winland-20261227/mesa-for-android-container_27.0.0-20261227_debian_trixie_arm64.tar.gz"
+MESA_SHA="725a435d7a0bd2186ac6f16bc507a6f3756d7acb6f6f450dad11321e11e4085c"
 MESA_TAR="/tmp/anland-mesa.tar.gz"
 MESA_STAMP=/usr/local/lib/winland/mesa-gpu.sha
 
@@ -109,7 +109,7 @@ install_mesa_deps() {
 }
 
 install_mesa_263() {
-    echo "INFO: Installing Mesa 27.0 KGSL (Portal pinned build)"
+    echo "INFO: Installing Mesa 27.0 KGSL (Winland pinned build)"
     # Require non-empty core libs (a 0-byte file means a broken/partial extract).
     if [ -s /usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so ] && \
        [ -s /usr/lib/aarch64-linux-gnu/libgallium-27.0.0-portal20261227.so ] && \
@@ -181,24 +181,24 @@ install_flatpak_gl() {
     # Flatpak GL extensions for org.freedesktop.Platform (24.08/25.08/26.08).
     command -v flatpak >/dev/null 2>&1 || return 0
     [ -e /dev/kgsl-3d0 ] || return 0
-    BASE="https://github.com/eirkkk/Winalnd/releases/download/flatpak-gl-portal-26.3.0-winland2"
+    BASE="https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-winland-20261227"
     for branch in 24.08 25.08 26.08; do
         case "$branch" in
-            24.08) sha=04904809682f663aa96a6039d74868aadf38de456d85678390b38b7e14a66374 ;;
-            25.08) sha=742eba086eb4dc2b749a41772aa5e3a850ea5337ad86e62678c5081e896168e6 ;;
-            26.08) sha=1e6c1c11fca223193f4c928e52dfb76dce3a61f97ae35a463dde718518141294 ;;
+            24.08) sha=a8323e0ff2460cfe18cede28d06edb5acf4126ff2156ce99ecad9f72b619ae9c ;;
+            25.08) sha=e885560abba9ca82471ad6ae41c95a72c08dccc2ee5ed1eef141274b1c4f1a12 ;;
+            26.08) sha=d445b779094262b7eb35933768367b0441367e0e51719c0e8e0efb513e7f64f4 ;;
         esac
-        bundle=/tmp/gl-portal-$branch.flatpak
+        bundle=/tmp/gl-winland-$branch.flatpak
         if command -v curl >/dev/null 2>&1; then
-            curl -fsSL "$BASE/org.freedesktop.Platform.GL.portal-$branch-aarch64.flatpak" -o "$bundle" || continue
+            curl -fsSL "$BASE/org.freedesktop.Platform.GL.winland-$branch-aarch64.flatpak" -o "$bundle" || continue
         else
-            wget -q "$BASE/org.freedesktop.Platform.GL.portal-$branch-aarch64.flatpak" -O "$bundle" || continue
+            wget -q "$BASE/org.freedesktop.Platform.GL.winland-$branch-aarch64.flatpak" -O "$bundle" || continue
         fi
         echo "$sha  $bundle" | sha256sum -c - >/dev/null 2>&1 || { rm -f "$bundle"; continue; }
         flatpak install --system -y --noninteractive --reinstall --bundle "$bundle" || true
         rm -f "$bundle"
     done
-    flatpak override --system --env=FLATPAK_GL_DRIVERS=portal:default:host || true
+    flatpak override --system --env=FLATPAK_GL_DRIVERS=winland:default:host || true
 }
 
 install_mesa_deps
@@ -235,7 +235,7 @@ fi
 # Kali-built Anland KWin .deb set staged by the APK at /tmp/anland-kali/
 # (built from Kali KWin 6.7.4 sources with the lfdevs Ubuntu Anland
 # patches; see the build chroot notes in the project repo). KDE is the
-# only session on Kali (same Portal launcher as Ubuntu).
+# only session on Kali (same Winland launcher as Ubuntu).
 #
 # This replaces the earlier approach of pinning the whole Qt/KDE stack to
 # Debian trixie and installing the Debian Anland build (Qt 6.8.2 private
@@ -266,9 +266,9 @@ install_kali_anland_stack() {
     ldconfig || true
 
     # The Kali-native libkwin is used directly ("stock" variant): the
-    # Portal per-launch overlay lib is a 6.3.6 build and must not shadow it.
-    mkdir -p /var/lib/localdesktop
-    printf '%s\n' "stock" > /var/lib/localdesktop/kwin-variant
+    # Winland per-launch overlay lib is a 6.3.6 build and must not shadow it.
+    mkdir -p /var/lib/winland
+    printf '%s\n' "stock" > /var/lib/winland/kwin-variant
 
     if dpkg -s kwin-common >/dev/null 2>&1 && [ -x /usr/bin/kwin_wayland ]; then
         # Hold the Anland KWin packages so later apt transactions cannot
@@ -324,7 +324,7 @@ ensure_desktop_user() {
 
 ensure_desktop_user
 
-# Portal's engine expects a uid-1000 `desktop` account (its login
+# Winland's engine expects a uid-1000 `desktop` account (its login
 # preparation validates exactly that identity). Kali's setup created
 # `winland` as uid 1000, so register the `desktop` alias on the same
 # identity (same shape the Ubuntu launch path applies at runtime).
@@ -336,15 +336,15 @@ if [ "$(id -u winland 2>/dev/null)" = "1000" ] && ! grep -q '^desktop:' /etc/pas
     chmod 0755 /home/desktop || true
 fi
 
-# Portal's Rust engine only promotes a rootfs it can prove is an installed
+# Winland's Rust engine only promotes a rootfs it can prove is an installed
 # runtime. The bare Kali tarball does not carry these markers, so write
 # them after all packages succeed (same shape as setup_ubuntu.sh).
-PORTAL_VERSION="kali-arm64-$(date +%Y.%m.%d)"
-PORTAL_DIGEST=$(sha256sum /etc/os-release | awk '{print $1}')
+WINLAND_VERSION="kali-arm64-$(date +%Y.%m.%d)"
+WINLAND_DIGEST=$(sha256sum /etc/os-release | awk '{print $1}')
 mkdir -p /etc
-printf '%s\n' "$PORTAL_VERSION" > /etc/portal-runtime-version
-printf '%s\n%s\nportal-installation-v1\n' "$PORTAL_VERSION" "$PORTAL_DIGEST" > /.portal-runtime-complete
-chmod 0644 /etc/portal-runtime-version /.portal-runtime-complete
-echo "INFO: Portal runtime markers written ($PORTAL_VERSION)"
+printf '%s\n' "$WINLAND_VERSION" > /etc/winland-runtime-version
+printf '%s\n%s\nwinland-installation-v1\n' "$WINLAND_VERSION" "$WINLAND_DIGEST" > /.winland-runtime-complete
+chmod 0644 /etc/winland-runtime-version /.winland-runtime-complete
+echo "INFO: Winland runtime markers written ($WINLAND_VERSION)"
 
 echo "Kali setup finished."

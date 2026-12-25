@@ -161,7 +161,7 @@ jobs:
       - name: Package
         run: |
           upstream/patches/mesa/package.sh builds release
-          cat release/portal-driver.release >> "$GITHUB_STEP_SUMMARY"
+          cat release/winland-driver.release >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
         with:

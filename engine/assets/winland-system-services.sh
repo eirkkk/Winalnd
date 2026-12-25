@@ -201,9 +201,9 @@ flatpak_gl_url=https://github.com/eirkkk/Winalnd/releases/download/$flatpak_gl_t
 flatpak_gl_branches="24.08 25.08 26.08"
 flatpak_gl_sha256() {
 	case "$1" in
-	24.08) echo 10c371bbcbf0eed0087af4f0e4b5c16203cfdfa37161228a484460eba0eee301 ;;
-	25.08) echo 629689a9ba4db5339574166f21de3b5c20ac30d0f5eac8a0b486112182c010a3 ;;
-	26.08) echo 0419bd3b3a628de9196b7759713fea6a15b1891336ceaec52de6af04b9d96764 ;;
+	24.08) echo a8323e0ff2460cfe18cede28d06edb5acf4126ff2156ce99ecad9f72b619ae9c ;;
+	25.08) echo e885560abba9ca82471ad6ae41c95a72c08dccc2ee5ed1eef141274b1c4f1a12 ;;
+	26.08) echo d445b779094262b7eb35933768367b0441367e0e51719c0e8e0efb513e7f64f4 ;;
 	esac
 }
 flatpak_gl_portal() {

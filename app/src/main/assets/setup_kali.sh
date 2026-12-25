@@ -76,6 +76,9 @@ apt-get -yq update || true
 # trigger calls would crawl through ptrace again. Once udev is
 # installed at this version, later apt runs will not overwrite it.
 apt-get -yq install udev || true
+# Python/GStreamer bindings for the Winland camera app (GstApp typelib
+# for appsink pull_sample); idempotent no-op once installed.
+apt-get -yq install gir1.2-gst-plugins-base-1.0 || true
 install_udev_stub
 
 install_with_retry \
@@ -90,13 +93,13 @@ install_with_retry \
 # client falls back to llvmpipe. The tarball is pinned by SHA-256; a mismatch
 # aborts the overlay instead of breaking a working guest.
 # ---------------------------------------------------------------------------
-MESA_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-layer-26.3.0-winland2/mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz"
-MESA_SHA="2fb10c91479cd45d8b0db36c94c4dbc7844aee0662edfe59a71b6f2464e05da7"
+MESA_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261227/mesa-for-android-container_27.0.0-20261227_debian_trixie_arm64.tar.gz"
+MESA_SHA="5f4f2f1fdb23982aa3c3bd24e54aefd3de807fea5bdd0ce00fb49700d4c4639a"
 MESA_TAR="/tmp/anland-mesa.tar.gz"
 MESA_STAMP=/usr/local/lib/winland/mesa-gpu.sha
 
 install_mesa_deps() {
-    # libgallium-26.3.0-devel.so links libLLVM.so.21.1 and libsensors.so.5.
+    # libgallium-27.0.0-portal20261227.so links libLLVM.so.19.1 and libsensors.so.5.
     apt-get -yq install libllvm21 libllvm19 libxml2 libsensors5 libzstd1 libexpat1 libdrm2 \
         libxcb1 libxcb-randr0 libxcb-dri3-0 libxcb-present0 libxcb-xfixes0 \
         libgbm1 libegl1 libgl1 libglx-mesa0 libvulkan1 || \
@@ -106,15 +109,15 @@ install_mesa_deps() {
 }
 
 install_mesa_263() {
-    echo "INFO: Installing Mesa 26.3 KGSL (Portal pinned build)"
+    echo "INFO: Installing Mesa 27.0 KGSL (Portal pinned build)"
     # Require non-empty core libs (a 0-byte file means a broken/partial extract).
     if [ -s /usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so ] && \
-       [ -s /usr/lib/aarch64-linux-gnu/libgallium-26.3.0-devel.so ] && \
+       [ -s /usr/lib/aarch64-linux-gnu/libgallium-27.0.0-portal20261227.so ] && \
        [ -s /usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0 ] && \
        [ -s /usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0 ] && \
        [ -s /usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so ] && \
        [ "$(cat "$MESA_STAMP" 2>/dev/null)" = "$MESA_SHA" ]; then
-        echo "INFO: Mesa 26.3 already present (pinned build)"
+        echo "INFO: Mesa 27.0 already present (pinned build)"
         return 0
     fi
     if [ -s "$MESA_TAR" ] && ! echo "$MESA_SHA  $MESA_TAR" | sha256sum -c - >/dev/null 2>&1; then
@@ -131,7 +134,7 @@ install_mesa_263() {
         fi
     fi
     if [ ! -s "$MESA_TAR" ]; then
-        echo "WARN: Mesa 26.3 unavailable; continuing on software rendering"
+        echo "WARN: Mesa 27.0 unavailable; continuing on software rendering"
         return 0
     fi
     if ! echo "$MESA_SHA  $MESA_TAR" | sha256sum -c - >/dev/null 2>&1; then

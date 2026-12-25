@@ -1,73 +1,198 @@
-# Portal's Mesa KGSL layer, built from source on ARM64.
+# Winland's graphics driver, adapted from Portal's graphics-driver.yml.
 #
-# Adapted from Portal's mesa-kgsl-layer-arm64.yml workflow: builds the
-# layer tarball with portal/patches/mesa/kgsl-layer-26.3.0/build.sh
-# inside a digest-pinned Debian 13 (trixie) container on a native ARM64
-# runner: lfdevs' Debian trixie release plus Portal's patches. Uploads
-# the tarball and its SHA-256 sum.
+# One source (portal/patches/mesa/source.env + series/, synced from Portal)
+# becomes the Debian (trixie) driver tarball the app pins, plus Flatpak GL
+# bundles and the patched source archive. The publish job only runs when
+# dispatched by hand with publish on; the shipped pin in mesa_layer.rs must
+# match the published asset's SHA-256.
 #
-# "baseline" builds the pinned lfdevs source without Portal's patches, to
-# compare against lfdevs' own release.
-#
-# permissions: contents:read. No secrets, releases or pushes.
+# The old kgsl-layer-26.3.0 tree below portal/patches/mesa is retained for
+# the flatpak/va workflows that still reference it.
 
 name: Mesa KGSL layer ARM64
 
 on:
   workflow_dispatch:
     inputs:
-      variant:
-        description: Which tree to build
-        required: true
-        default: portal
-        type: choice
-        options:
-          - portal
-          - baseline
-  pull_request:
-    paths:
-      - portal/patches/mesa/kgsl-layer-26.3.0/**
-      - '!portal/patches/mesa/kgsl-layer-26.3.0/flatpak/**'
-      - .github/workflows/mesa-kgsl-layer-arm64.yml
+      publish:
+        description: Publish this driver as a release
+        type: boolean
+        default: false
   push:
     branches:
       - main
     paths:
-      - portal/patches/mesa/kgsl-layer-26.3.0/**
-      - '!portal/patches/mesa/kgsl-layer-26.3.0/flatpak/**'
+      - portal/patches/mesa/**
       - .github/workflows/mesa-kgsl-layer-arm64.yml
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
-  build:
-    name: Build ${{ github.event.inputs.variant || 'portal' }} Mesa layer (ARM64 trixie)
+  source:
+    name: Source
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+      version: ${{ steps.pick.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Pick the Mesa tag
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PUBLISH: ${{ inputs.publish || false }}
+        run: |
+          set -euo pipefail
+          . portal/patches/mesa/source.env
+          release=mesa-${DRIVER_VERSION%-*}-devel-portal-${DRIVER_VERSION#*-}
+          if [[ $PUBLISH == true ]] && gh release view "$release" >/dev/null 2>&1; then
+            echo "::error::$release is already published; move the date in portal/patches/mesa/source.env"
+            exit 1
+          fi
+          {
+            echo "MESA_TAG=$MESA_TAG"
+            echo "MESA_COMMIT=$MESA_COMMIT"
+            echo "DRIVER_VERSION=$DRIVER_VERSION"
+          } >> "$GITHUB_ENV"
+          {
+            echo "tag=$MESA_TAG"
+            echo "version=$DRIVER_VERSION"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Apply the patches
+        run: portal/patches/mesa/build-source.sh out
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: source
+          path: out/
+          if-no-files-found: error
+
+  debian:
+    name: Debian
+    needs: source
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 150
     container:
       # Same digest-pinned trixie image as the libkwin workflow.
-      image: debian:trixie@sha256:f324c7ff54321e8d9c588493a20244965938ce0aa50bbd1022d38010e9ffc4b1
+      image: debian:trixie@sha256:f324c7ff54321e8c588493a20244965938ce0aa50bbd1022d38010e9ffc4b1
     defaults:
       run:
         shell: bash
     steps:
-      - name: Install git (trixie base has none)
+      - name: Install what the checkout needs
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends git ca-certificates
+          apt-get install -y --no-install-recommends git ca-certificates xz-utils
 
       - uses: actions/checkout@v5
 
+      - uses: actions/download-artifact@v7
+        with:
+          name: source
+          path: source
+
       - name: Build
-        run: portal/patches/mesa/kgsl-layer-26.3.0/build.sh portal out "${{ github.event.inputs.variant || 'portal' }}"
+        run: portal/patches/mesa/build-debian.sh source/portal-mesa-*.tar.xz out
 
       - uses: actions/upload-artifact@v7
         with:
-          name: mesa-kgsl-layer-26.3.0-${{ github.event.inputs.variant || 'portal' }}
+          name: debian
           path: out/
           if-no-files-found: error
+
+  flatpak:
+    name: Flatpak ${{ matrix.branch }}
+    needs: source
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: ['24.08', '25.08', '26.08']
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: source
+          path: source
+
+      - name: Install flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder
+          # bwrap needs unprivileged user namespaces, which Ubuntu 24.04's
+          # AppArmor restricts by default.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Build
+        run: portal/patches/mesa/build-flatpak.sh source/portal-mesa-*.tar.xz out "${{ matrix.branch }}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flatpak-${{ matrix.branch }}
+          path: out/
+          if-no-files-found: error
+
+  package:
+    name: Release files
+    needs: [source, debian, flatpak]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v7
+        with:
+          path: builds
+          merge-multiple: true
+
+      - name: Package
+        run: |
+          portal/patches/mesa/package.sh builds release
+          cat release/portal-driver.release >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [source, package]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: release
+          path: release
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.source.outputs.version }}
+          MESA_TAG: ${{ needs.source.outputs.tag }}
+        run: |
+          set -euo pipefail
+          (cd release && sha256sum -c SHA256SUMS)
+          # Never the "latest" release: that one is the app.
+          gh release create "mesa-${VERSION%-*}-devel-portal-${VERSION#*-}" release/* \
+            --latest=false --target "$GITHUB_SHA" --title "Graphics driver $VERSION" \
+            --notes "Winland's graphics driver (Portal Mesa series on $MESA_TAG). Built by this repository's Mesa KGSL layer workflow from portal/patches/mesa."

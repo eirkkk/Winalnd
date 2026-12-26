@@ -12,7 +12,7 @@ import java.util.zip.GZIPInputStream
 
 /**
  * Hardware video decoding for the guest (VA-API over MediaCodec), ported from
- * Portal's `src/android/backend/video_decode.rs`.
+ * Winland's `src/android/backend/video_decode.rs`.
  *
  * The SoC's decoder nodes are SELinux-gated, so an app cannot drive the
  * hardware decoder directly; MediaCodec is the only path. The vendored
@@ -42,10 +42,10 @@ class VideoDecodeBridge(private val context: Context) {
         const val DAEMON_LIB = "libwinland_va_daemon.so"
         const val DRIVER_FILE = "termuxva_drv_video.so"
 
-        /** Pinned VA layer release (Portal's `va-layer-r1-20261105`). */
+        /** Pinned VA layer release (Winland's `va-layer-r1-20261105`). */
         const val LAYER_VERSION = "r1-20261105"
         const val LAYER_URL =
-            "https://github.com/Retrorerr/Portal/releases/download/va-layer-r1-20261105/termuxva_drv_video.so.gz"
+            "https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261227/termuxva_drv_video.so.gz"
         const val LAYER_COMPRESSED_BYTES = 3_009_595L
         const val LAYER_SHA256 =
             "0a4d6fe0b4d1b525182ffbc0de64098018c1f00160c70e18b93ed4ca7399f7cc"
@@ -53,7 +53,7 @@ class VideoDecodeBridge(private val context: Context) {
         const val LAYER_MARKER = "va-layer.complete"
 
         /** Guest directory the layer is bound over (LIBVA_DRIVERS_PATH). */
-        const val GUEST_LAYER_DIR = "/usr/local/lib/portal/va"
+        const val GUEST_LAYER_DIR = "/usr/local/lib/winland/va"
 
         /** Guest path of the daemon socket; the host side is files/tmp/termux-va. */
         const val GUEST_SOCKET = "/tmp/termux-va/termux-va.sock"
@@ -74,7 +74,7 @@ class VideoDecodeBridge(private val context: Context) {
     /**
      * Host directory the guest sees as `/tmp/termux-va`. proot binds
      * `files/tmp` over the guest's `/tmp`; the chroot path uses the rootfs's
-     * own directory, exactly like Portal's `<rootfs>/tmp/termux-va`.
+     * own directory, exactly like Winland's `<rootfs>/tmp/termux-va`.
      */
     private fun hostSocketDir(rootfsDir: File): File =
         if (ExecutionModeManager.isProot(context)) File(context.filesDir, "tmp/termux-va")

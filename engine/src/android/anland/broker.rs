@@ -1,7 +1,7 @@
 //! In-process Anland broker (absorbed daemon role).
 //!
 //! The reference design runs a separate `daemon` binary that brokers the
-//! handshake between consumer and producer. Portal absorbs both the consumer
+//! handshake between consumer and producer. Winland absorbs both the consumer
 //! *and* the broker: this listener implements exactly the daemon's wire
 //! behavior (first `screen_info` wins, `PICKUP_FDS` → `FDS_READY` + 5 fds)
 //! without an extra process hop on the frame path. The daemon is off the hot

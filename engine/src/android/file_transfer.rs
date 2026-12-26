@@ -105,9 +105,9 @@ pub extern "system" fn Java_com_winland_server_desktop_WinlandFileTransfers_nati
             }) as LogCallback)
         })();
         let result = PRootRuntime::active().execute_with_streams(
-            ProcessSpec::new("exec /usr/bin/python3 /usr/local/lib/portal/portal-file-transfer.py")
+            ProcessSpec::new("exec /usr/bin/python3 /usr/local/lib/winland/winland-file-transfer.py")
                 .with_user("desktop")
-                .with_env("PORTAL_FILE_REQUEST", request),
+                .with_env("WINLAND_FILE_REQUEST", request),
             input,
             output,
             None,
@@ -139,7 +139,7 @@ pub extern "system" fn Java_com_winland_server_desktop_WinlandFileTransfers_nati
                         .and_then(|v| v["error"].as_str().map(str::to_owned))
                 })
                 .unwrap_or_else(|| {
-                    "Could not transfer the file. Open Portal and try again.".into()
+                    "Could not transfer the file. Open Winland and try again.".into()
                 });
             Err(error)
         }

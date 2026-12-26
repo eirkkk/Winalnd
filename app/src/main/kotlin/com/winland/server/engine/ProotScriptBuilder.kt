@@ -13,7 +13,7 @@ object ProotScriptBuilder {
     private const val PULSE_SERVER_VAL = "unix:/tmp/pulse-runtime/native"
 
     /** Guest directory of the termux-va hardware-decoding driver layer. */
-    private const val GUEST_VA_DIR = "/usr/local/lib/portal/va"
+    private const val GUEST_VA_DIR = "/usr/local/lib/winland/va"
     private const val GUEST_VA_SOCKET = "/tmp/termux-va/termux-va.sock"
 
     // ------------------------------------------------------------------
@@ -65,11 +65,11 @@ object ProotScriptBuilder {
             # Seccomp acceleration is PRoot's fast syscall path (it falls back
             # to ptrace-only by itself when the kernel or the app sandbox
             # refuses the filter), so PROOT_NO_SECCOMP=0 is the default here,
-            # as it is in Portal. Settings can still force the old path.
+            # as it is in Winland. Settings can still force the old path.
             PROOT_NO_SECCOMP=${if (noSeccomp) "1" else "0"}
             export PROOT_NO_SECCOMP
-            # PROOT_SPIN_US=50 (Portal's value): a short spin instead of an
-            # immediate futex sleep on every trap. Portal's patched proot reads
+            # PROOT_SPIN_US=50 (Winland's value): a short spin instead of an
+            # immediate futex sleep on every trap. Winland's patched proot reads
             # it; this bundled proot ignores the variable, so the export is
             # inert here rather than harmful.
             export PROOT_SPIN_US=50
@@ -78,7 +78,7 @@ object ProotScriptBuilder {
             # spawned this script; Android may run it at -10, which let a busy
             # guest starve SystemUI until ANR. Children cannot raise priority
             # back, only lower it, so start the session at the normal app
-            # priority (Portal does the same with setpriority(0)).
+            # priority (Winland does the same with setpriority(0)).
             renice 0 $$ >/dev/null 2>&1 || true
 
             proot_enter() {
@@ -131,13 +131,13 @@ object ProotScriptBuilder {
                         usr/share/vulkan/icd.d \
                         usr/share/drirc.d ; do
                         _src="${'$'}MESA_DIR/${'$'}_rel"
-                        # Portal's patched Turnip replaces the layer's vanilla
+                        # Winland's patched Turnip replaces the layer's vanilla
                         # libvulkan_freedreno.so (higher KGSL priority, WSI
                         # wait-fences) — this is what unlocks GPU benchmark
                         # speed instead of compositor-stalled rendering.
                         if [ "${'$'}_rel" = "usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so" ] \
-                            && [ -f "$filesDir/portal-turnip/libvulkan_freedreno.so" ]; then
-                            _src="$filesDir/portal-turnip/libvulkan_freedreno.so"
+                            && [ -f "$filesDir/winland-turnip/libvulkan_freedreno.so" ]; then
+                            _src="$filesDir/winland-turnip/libvulkan_freedreno.so"
                         fi
                         [ -e "${'$'}_src" ] && MESA_BINDS="${'$'}MESA_BINDS -b ${'$'}_src:/${'$'}_rel"
                     done
@@ -151,7 +151,7 @@ object ProotScriptBuilder {
 
                 # Android denies unprivileged reads of /proc/version and of two
                 # sysctls that Debian launchers and Chromium's sandbox probe.
-                # Expose plausible copies through the same binds Portal uses.
+                # Expose plausible copies through the same binds Winland uses.
                 printf 'Linux version %s (winland) #1 SMP PREEMPT\n' \
                     "${'$'}(uname -r 2>/dev/null || echo 5.10.0)" > "$tmpDir/proc-version" 2>/dev/null || true
                 printf '40\n' > "$tmpDir/cap_last_cap" 2>/dev/null || true
@@ -184,7 +184,7 @@ object ProotScriptBuilder {
                 mkdir -p "${'$'}PROOT_ROOTFS/dev/shm" 2>/dev/null || true
 
                 # --- Fake DRM render-node tree (Mesa/libdrm/Chromium) --------
-                # Ported from Portal's src/core/drm_nodes.rs.
+                # Ported from Winland's src/core/drm_nodes.rs.
                 #
                 # Android's app sandbox denies /dev/dri, so libdrm clients find
                 # no render node. Chromium/Electron bundle their own libdrm and
@@ -216,7 +216,7 @@ object ProotScriptBuilder {
                 # exit_code=256" fatal after "pcilib: Cannot open
                 # /proc/bus/pci/devices". An empty device list makes libpci
                 # find no devices and lets Chromium keep the ANGLE/GL path,
-                # exactly as Portal's fake_pci_binds() does.
+                # exactly as Winland's fake_pci_binds() does.
                 : > "${'$'}FAKE_PCI/devices" 2>/dev/null || true
                 DRM_MAJOR=226
                 DRM_MINOR=128
@@ -247,7 +247,7 @@ object ProotScriptBuilder {
                 # SELinux mask: an empty dir over guest /sys/fs/selinux so
                 # guest tools see SELinux as absent instead of erroring.
                 mkdir -p "${'$'}PROOT_ROOTFS/sys/.empty" 2>/dev/null || true
-                # Camera: the guest's lazy V4L2 front (portal-v4l2.so) realpath()s
+                # Camera: the guest's lazy V4L2 front (winland-v4l2.so) realpath()s
                 # the node before handing it to PipeWire, so /dev/videoN has to
                 # exist. Binding /dev/null over the first four numbers also
                 # keeps an app that probes a camera-less index from failing on
@@ -426,7 +426,7 @@ PROOT_EOF
         distroId: String,
         noSeccomp: Boolean = false
     ): String {
-        // Portal keeps one scale for the whole desktop (1.0). Density-derived
+        // Winland keeps one scale for the whole desktop (1.0). Density-derived
         // scaling (a 417dpi phone clamped to 1.5) made Qt's UI 1.5x while
         // KWin's Xwayland followed it to 1.5x as well, so every X11 window was
         // rendered at 1.5x the output size: pure extra GPU work and the source
@@ -452,7 +452,7 @@ PROOT_EOF
             # Winland's own KWin settings may still carry a 1.5 scale from an
             # older session; the guest-side kwriteconfig6 above runs as root
             # and cannot fix the winland user's file. Pin one scale for the
-            # whole desktop, as Portal runs it, before KWin starts.
+            # whole desktop, as Winland runs it, before KWin starts.
             WINLAND_CFG=$rootfsDir/home/winland/.config
             mkdir -p "${'$'}WINLAND_CFG" 2>/dev/null || true
             if [ -f "${'$'}WINLAND_CFG/kwinrc" ]; then
@@ -483,7 +483,7 @@ PROOT_EOF
 
             # The session always runs as uid 1000 named `winland`. Ubuntu's
             # setup creates `desktop`; migrate it idempotently (same shape as
-            # setup_debian.sh) and keep a uid-1000 `desktop` alias for Portal's
+            # setup_debian.sh) and keep a uid-1000 `desktop` alias for Winland's
             # pre-launch checks.
             if grep -q '^desktop:' $rootfsDir/etc/passwd 2>/dev/null \
                && ! grep -q '^winland:' $rootfsDir/etc/passwd 2>/dev/null; then
@@ -524,7 +524,7 @@ PROOT_EOF
             mkdir -p $rootfsDir/proc $rootfsDir/sys $rootfsDir/dev $rootfsDir/dev/pts 2>/dev/null || true
             mkdir -p $rootfsDir/external_storage $rootfsDir/tmp $rootfsDir/dev/shm $rootfsDir/sys/.empty 2>/dev/null || true
             mkdir -p $rootfsDir/tmp/pulse-runtime $rootfsDir/tmp/audio_bridge 2>/dev/null || true
-            # Portal's sync_guest_session_directories(): no systemd-tmpfiles
+            # Winland's sync_guest_session_directories(): no systemd-tmpfiles
             # under proot, so KDE's ksmserver has no /tmp/.ICE-unix and
             # plasma_session exits before autostart (plasmashell never runs).
             mkdir -p $tmpDir/.ICE-unix $tmpDir/.X11-unix $tmpDir/var/tmp $rootfsDir/var/tmp 2>/dev/null || true
@@ -981,7 +981,7 @@ WINLAND_BASHRC_EOF
                     && grep -q 'Winland: proot has no user/PID namespaces' /usr/local/bin/chromium 2>/dev/null; then
                     rm -f /usr/local/bin/chromium 2>/dev/null || true
                 fi
-                # Chromium (Portal runs it with no GL flags at all: native
+                # Chromium (Winland runs it with no GL flags at all: native
                 # Wayland + defaults gives GPU rasterisation and WebGL on
                 # Mesa). Winland cannot assume the accelerated path always
                 # comes up, so the wrapper tries Wayland+GPU first and falls
@@ -1099,37 +1099,37 @@ WINLAND_CHROMIUM
                 # Chromium singleton locks left by a previous failed run.
                 # (Applied on the host side above; nothing to do here.)
 
-                # Portal desktop boot scripts: install the exact launcher,
-                # plasmashell supervisor and input-method env Portal uses, so
-                # the guest boots through Portal's own code path.
+                # Winland desktop boot scripts: install the exact launcher,
+                # plasmashell supervisor and input-method env Winland uses, so
+                # the guest boots through Winland's own code path.
                 if [ -d /usr/local/lib/winland-guest ]; then
-                    mkdir -p /usr/local/bin /usr/local/lib/portal 2>/dev/null || true
-                    if [ -f /usr/local/lib/winland-guest/startplasma-localdesktop.sh ]; then
-                        cp /usr/local/lib/winland-guest/startplasma-localdesktop.sh /usr/local/bin/startplasma-localdesktop
-                        chmod 0755 /usr/local/bin/startplasma-localdesktop
+                    mkdir -p /usr/local/bin /usr/local/lib/winland 2>/dev/null || true
+                    if [ -f /usr/local/lib/winland-guest/startplasma-winland.sh ]; then
+                        cp /usr/local/lib/winland-guest/startplasma-winland.sh /usr/local/bin/startplasma-winland
+                        chmod 0755 /usr/local/bin/startplasma-winland
                     fi
-                    if [ -f /usr/local/lib/winland-guest/localdesktop-plasmashell-supervisor.sh ]; then
-                        cp /usr/local/lib/winland-guest/localdesktop-plasmashell-supervisor.sh /usr/local/bin/localdesktop-plasmashell-supervisor
-                        chmod 0755 /usr/local/bin/localdesktop-plasmashell-supervisor
+                    if [ -f /usr/local/lib/winland-guest/winland-plasmashell-supervisor.sh ]; then
+                        cp /usr/local/lib/winland-guest/winland-plasmashell-supervisor.sh /usr/local/bin/winland-plasmashell-supervisor
+                        chmod 0755 /usr/local/bin/winland-plasmashell-supervisor
                     fi
-                    if [ -f /usr/local/lib/winland-guest/portal-input-method-env.sh ]; then
-                        cp /usr/local/lib/winland-guest/portal-input-method-env.sh /usr/local/lib/portal/input-method-env.sh
-                        chmod 0644 /usr/local/lib/portal/input-method-env.sh
+                    if [ -f /usr/local/lib/winland-guest/winland-input-method-env.sh ]; then
+                        cp /usr/local/lib/winland-guest/winland-input-method-env.sh /usr/local/lib/winland/input-method-env.sh
+                        chmod 0644 /usr/local/lib/winland/input-method-env.sh
                     fi
                     # Rootless USB front: the session and terminal preload this
                     # from /usr/local/lib/portal; keep it in sync with the APK.
                     if [ -f /usr/local/lib/winland-guest/libwinland-usb.so ]; then
-                        cp /usr/local/lib/winland-guest/libwinland-usb.so /usr/local/lib/portal/libwinland-usb.so
-                        chmod 0755 /usr/local/lib/portal/libwinland-usb.so
+                        cp /usr/local/lib/winland-guest/libwinland-usb.so /usr/local/lib/winland/libwinland-usb.so
+                        chmod 0755 /usr/local/lib/winland/libwinland-usb.so
                     fi
-                    # The Debian runtime already ships Portal's preloads in
+                    # The Debian runtime already ships Winland's preloads in
                     # /usr/local/lib/portal. Keep them: the launcher below
                     # manages that set itself. Only a rootfs without them falls
                     # back to the APK-bound copies (winland-guest).
-                    # Portal supervises plasmashell so a GPU hiccup cannot kill
+                    # Winland supervises plasmashell so a GPU hiccup cannot kill
                     # the shell for the rest of the session.
                     if [ -f /etc/xdg/autostart/org.kde.plasmashell.desktop ]; then
-                        sed -i 's#^Exec=/usr/bin/plasmashell#Exec=/usr/local/bin/localdesktop-plasmashell-supervisor#' /etc/xdg/autostart/org.kde.plasmashell.desktop 2>/dev/null || true
+                        sed -i 's#^Exec=/usr/bin/plasmashell#Exec=/usr/local/bin/winland-plasmashell-supervisor#' /etc/xdg/autostart/org.kde.plasmashell.desktop 2>/dev/null || true
                         # Many rootfs files are 600 app-owned; the guest user
                         # cannot read the .desktop, so plasma_session silently
                         # skips the shell and no window ever appears.
@@ -1138,7 +1138,7 @@ WINLAND_CHROMIUM
                     # apt lists written as fake-root are 0700; make them
                     # readable so Discover/apt/distro-release-notifier work.
                     chmod -R a+rX /var/lib/apt/lists 2>/dev/null || true
-                    log_runtime_guest 'RUN: Portal desktop launcher + supervisor installed'
+                    log_runtime_guest 'RUN: Winland desktop launcher + supervisor installed'
                 fi
 
                 log_runtime_guest 'RUN: launching Plasma desktop session (proot)'
@@ -1295,7 +1295,7 @@ WINLAND_CHROMIUM
                     # app only presents its frames.
                     WUID=$(id -u winland 2>/dev/null || echo 1000)
                     WRUNTIME=/tmp/winland-runtime/winland
-                    # Portal's Rust core owns the Anland broker listener on the
+                    # Winland's Rust core owns the Anland broker listener on the
                     # host at <files>/anland/display.sock, bound into the guest
                     # at /tmp/anland/display.sock. No guest relay daemon.
                     ANLAND_SOCKET=/tmp/anland/display.sock
@@ -1309,8 +1309,8 @@ WINLAND_CHROMIUM
                         _i=${'$'}((_i + 1))
                     done
                     [ -S "${'$'}ANLAND_SOCKET" ] \
-                        && log_runtime_guest 'RUN: Portal Anland broker socket ready' \
-                        || log_runtime_guest 'WARN: Portal Anland broker socket missing'
+                        && log_runtime_guest 'RUN: Winland Anland broker socket ready' \
+                        || log_runtime_guest 'WARN: Winland Anland broker socket missing'
 
                     # startplasma treats the presence of /run/systemd/system as
                     # "booted with systemd". Inside proot no systemd is running,
@@ -1391,7 +1391,7 @@ CHROOT_EOF
                 export ANLAND=1
                 export QT_QPA_PLATFORM=wayland
                 export GDK_BACKEND=wayland
-                # GPU path, ported from Portal (src/android/anland/mod.rs
+                # GPU path, ported from Winland (src/android/anland/mod.rs
                 # guest_mesa_env). EGL_PLATFORM must NOT be set: surfaceless
                 # forces QtQuick onto software. ANLAND_NO_DRM_DEVICE=1 hides
                 # the compositor's DRM advertisement (dmabuf main device 0:0)
@@ -1420,8 +1420,8 @@ CHROOT_EOF
                 # pen strokes under high-DPI scaling.
                 export KWIN_WAYLAND_EMULATE_TABLET=1
                 export QT_XCB_TABLET_LEGACY_COORDINATES=1
-                # Flatpak apps get the KGSL Mesa from Portal's GL extension.
-                export FLATPAK_GL_DRIVERS=portal:default:host
+                # Flatpak apps get the KGSL Mesa from Winland's GL extension.
+                export FLATPAK_GL_DRIVERS=winland:default:host
                 # Hardware video decoding (termux-va): the app's MediaCodec
                 # daemon serves this socket, and libva loads the `termuxva`
                 # driver from the bound layer. Without either, clients decode
@@ -1459,7 +1459,7 @@ WINLAND_LOCK_EOF
                 chmod 0644 /etc/passwd /etc/group 2>/dev/null || true
                 # Xwayland at 1.5x renders every X11 window at 1.5x the output
                 # size: extra GPU work and the X11 drag stutter. One scale for
-                # the whole desktop, as Portal runs it.
+                # the whole desktop, as Winland runs it.
                 if command -v kwriteconfig6 >/dev/null 2>&1; then
                     kwriteconfig6 --file kwinrc --group Xwayland --key Scale 1 >/dev/null 2>&1 || true
                 fi
@@ -1474,21 +1474,21 @@ PS1='\u@localhost:\w\${'$'} '
 WINLAND_BASHRC2_EOF
                 chmod 0644 "${'$'}HOME/.bashrc" 2>/dev/null || true
                 # Guest-side helpers bound in from the APK:
-                #  - portal-v4l2: lazy V4L2 front, only opens of /dev/videoN
+                #  - winland-v4l2: lazy V4L2 front, only opens of /dev/videoN
                 #    reach PipeWire's camera emulation (must come first);
                 #  - qt-anim-rate: Qt widget animations tick at the display
                 #    rate instead of Qt's fixed 60 Hz, which removes the
                 #    stutter from Plasma's scroll/animation paths.
-                # Portal's Debian runtime manages its own preload set through
-                # startplasma-localdesktop. Loading the same libs from
+                # Winland's Debian runtime manages its own preload set through
+                # startplasma-winland. Loading the same libs from
                 # winland-guest as well made every process map two copies and
                 # killed KWin on startup. Only use the APK copies when the
-                # runtime has no Portal preloads at all.
-                if [ -f /usr/local/lib/portal/portal-v4l2.so ]; then
+                # runtime has no Winland preloads at all.
+                if [ -f /usr/local/lib/winland/winland-v4l2.so ]; then
                     :
                 else
                     WINLAND_PRELOAD=
-                    for _lib in portal-v4l2 qt-anim-rate; do
+                    for _lib in winland-v4l2 qt-anim-rate; do
                         if [ -f "/usr/local/lib/winland-guest/${'$'}_lib.so" ]; then
                             WINLAND_PRELOAD="${'$'}{WINLAND_PRELOAD:+${'$'}WINLAND_PRELOAD:}/usr/local/lib/winland-guest/${'$'}_lib.so"
                         fi
@@ -1498,10 +1498,10 @@ WINLAND_BASHRC2_EOF
                 # USB shim is always safe to preload: it only touches paths
                 # under /dev/bus/usb and silently falls back to the real open
                 # when no broker socket/device is present.
-                if [ -r /usr/local/lib/portal/libwinland-usb.so ]; then
+                if [ -r /usr/local/lib/winland/libwinland-usb.so ]; then
                     case ":${'$'}{LD_PRELOAD:-}:" in
-                        *:/usr/local/lib/portal/libwinland-usb.so:*) ;;
-                        *) export LD_PRELOAD="/usr/local/lib/portal/libwinland-usb.so${'$'}{LD_PRELOAD:+:${'$'}LD_PRELOAD}" ;;
+                        *:/usr/local/lib/winland/libwinland-usb.so:*) ;;
+                        *) export LD_PRELOAD="/usr/local/lib/winland/libwinland-usb.so${'$'}{LD_PRELOAD:+:${'$'}LD_PRELOAD}" ;;
                     esac
                 fi
                 export LD_LIBRARY_PATH=/usr/local/lib:/usr/lib/aarch64-linux-gnu:/lib/aarch64-linux-gnu
@@ -1509,7 +1509,7 @@ WINLAND_BASHRC2_EOF
                 export LANG=C.UTF-8
                 export XKB_DEFAULT_LAYOUT=us,ara
                 export XKB_DEFAULT_OPTIONS=grp:shift_caps_toggle,grp_led:scroll
-                # Portal-compatible session flags. KDE_USE_SYSTEMD=0 stops
+                # Winland-compatible session flags. KDE_USE_SYSTEMD=0 stops
                 # startplasma from spending its retry budget on a systemd user
                 # instance that cannot exist under proot, and the xdg-shell
                 # hint stops Qt apps from failing shell-integration
@@ -1520,7 +1520,7 @@ WINLAND_BASHRC2_EOF
                 export QT_XCB_TABLET_LEGACY_COORDINATES=1
                 export PIPEWIRE_RUNTIME_DIR=/tmp
                 export SDL_JOYSTICK_DISABLE_UDEV=1
-                # Portal's full GPU session contract. The first four select
+                # Winland's full GPU session contract. The first four select
                 # the KGSL winsys and the patched Turnip; the MOZ_* group
                 # keeps Firefox on the same hardware path instead of its
                 # software fallback, and SDL gets both Wayland and X11.
@@ -1529,7 +1529,7 @@ WINLAND_BASHRC2_EOF
                 export FD_FORCE_KGSL=1
                 export FD_KGSL_ENABLE_DMABUF=1
                 export TURNIP_KMD=kgsl
-                export FLATPAK_GL_DRIVERS=portal:default:host
+                export FLATPAK_GL_DRIVERS=winland:default:host
                 export MOZ_ENABLE_WAYLAND=1
                 export MOZ_DRM_DEVICE=/dev/dri/renderD128
                 export MOZ_WEBRENDER=1
@@ -1540,7 +1540,7 @@ WINLAND_BASHRC2_EOF
                 export MOZ_USE_XINPUT2=1
                 export SDL_VIDEODRIVER=wayland,x11
                 export ANLAND=1
-                # Portal disables KWin's Anland audio engine: audio goes through
+                # Winland disables KWin's Anland audio engine: audio goes through
                 # the host PipeWire/AAudio bridge, otherwise KWin keeps probing
                 # for an "anland-speaker" sink and floods the session log.
                 export ANLAND_DISABLE_AUDIO=1
@@ -1598,11 +1598,11 @@ WINLAND_BASHRC2_EOF
                     # drmshim presents the sandbox-denied render node backed by
                     # /dev/kgsl-3d0 and answers the DRM version probe, which is
                     # how Mesa selects the kgsl winsys instead of llvmpipe.
-                    # Portal preloads it into the compositor only — a global
+                    # Winland preloads it into the compositor only — a global
                     # LD_PRELOAD would hide the real /dev/kgsl-3d0 from every
                     # client. Escape hatch: /var/lib/winland/kwin-glmode with
                     # "sw" keeps the compositor on software rendering.
-                    # Portal's patched Xwayland (KGSL frame-callback recovery
+                    # Winland's patched Xwayland (KGSL frame-callback recovery
                     # leak fix + opaque depth-24 windows). KWin finds Xwayland
                     # through PATH, so prepending this dir selects it without
                     # touching /usr/bin/Xwayland. SHA-gated: a partial copy
@@ -1612,7 +1612,7 @@ WINLAND_BASHRC2_EOF
                     if [ -x "${'$'}XWAYLAND_PORTAL/Xwayland" ] \
                         && [ "$(sha256sum "${'$'}XWAYLAND_PORTAL/Xwayland" 2>/dev/null | cut -d' ' -f1)" = "${'$'}XWAYLAND_SHA" ]; then
                         export PATH="${'$'}XWAYLAND_PORTAL:${'$'}PATH"
-                        echo "$(date '+%Y-%m-%d %H:%M:%S') RUN: Xwayland=portal-patched" >> /tmp/chroot-run.log 2>/dev/null || true
+                        echo "$(date '+%Y-%m-%d %H:%M:%S') RUN: Xwayland=winland-patched" >> /tmp/chroot-run.log 2>/dev/null || true
                     else
                         echo "$(date '+%Y-%m-%d %H:%M:%S') RUN: Xwayland=stock (patched binary missing/bad sha)" >> /tmp/chroot-run.log 2>/dev/null || true
                     fi
@@ -1627,7 +1627,7 @@ WINLAND_BASHRC2_EOF
                         echo "$(date '+%Y-%m-%d %H:%M:%S') RUN: GPU shim skipped (glmode=${'$'}_glmode)" >> /tmp/chroot-run.log 2>/dev/null || true
                     fi
                 fi
-                # Firefox / Thunderbird: force the GPU path on (Portal's
+                # Firefox / Thunderbird: force the GPU path on (Winland's
                 # core::guest_browser prefs). Gecko's gfxInfo cannot identify
                 # the Adreno without a real DRM render node, concludes
                 # SOFTWARE_GL and blocklists hardware compositing even though
@@ -1688,11 +1688,11 @@ WINLAND_FIREFOX
                     ( sleep 24; exec nohup blueman-applet >/tmp/blueman.log 2>&1 ) &
                 fi
                 echo "LD_LIBRARY_PATH=${'$'}LD_LIBRARY_PATH" >/tmp/session-env.txt
-                # Portal's own desktop boot path (the launcher and supervisor
-                # Portal's Debian runtime uses). It runs
+                # Winland's own desktop boot path (the launcher and supervisor
+                # Winland's Debian runtime uses). It runs
                 # `dbus-run-session -- /usr/bin/startplasma-wayland` internally.
-                if [ -x /usr/local/bin/startplasma-localdesktop ]; then
-                    exec /usr/local/bin/startplasma-localdesktop
+                if [ -x /usr/local/bin/startplasma-winland ]; then
+                    exec /usr/local/bin/startplasma-winland
                 fi
                 exec dbus-run-session -- startplasma-wayland
 WINLAND_EOF

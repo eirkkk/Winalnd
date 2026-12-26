@@ -1,4 +1,4 @@
-//! Immutable, validated first-run choices committed by Portal's installer.
+//! Immutable, validated first-run choices committed by Winland's installer.
 //!
 //! The Android UI is allowed to *propose* a plan exactly once.  Native code
 //! validates and persists the canonical form before any Debian work begins,
@@ -19,7 +19,7 @@ use std::{
 };
 
 pub const INSTALL_PLAN_VERSION: u32 = 1;
-pub const INSTALL_PLAN_FILE: &str = "portal-install-plan-v1.json";
+pub const INSTALL_PLAN_FILE: &str = "winland-install-plan-v1.json";
 const MAX_INSTALL_PLAN_BYTES: u64 = 8 * 1024;
 static INITIAL_PLAN_COMMIT_LOCK: Mutex<()> = Mutex::new(());
 /// KWin 6.3.6 accepts output scales up to (and including) 5.0. Reject a
@@ -56,7 +56,7 @@ pub enum InterfaceSize {
     Large,
 }
 
-/// Applications which can be selected on Portal's first-run screen.
+/// Applications which can be selected on Winland's first-run screen.
 ///
 /// This enum deliberately doubles as the native allowlist.  Package names
 /// are never received from Kotlin or interpolated from an untrusted string.
@@ -197,7 +197,7 @@ impl OptionalApp {
         }
     }
 
-    /// Electron apps whose launchers Portal copies with its own flags.
+    /// Electron apps whose launchers Winland copies with its own flags.
     pub const fn is_electron(self) -> bool {
         matches!(self, Self::Chatgpt | Self::Claude)
     }
@@ -232,7 +232,7 @@ impl OptionalApp {
         }
     }
 
-    /// Packages required for the selected app to run in Portal's Plasma
+    /// Packages required for the selected app to run in Winland's Plasma
     /// Wayland session, not merely for Debian to mark its metapackage installed.
     ///
     /// Installs skip Recommends to stay small, so this names the recommended
@@ -262,11 +262,11 @@ impl OptionalApp {
                 "fonts-crosextra-caladea",
                 "fonts-liberation",
             ],
-            // Libraries Valve's ARM64 client links that Portal's image
+            // Libraries Valve's ARM64 client links that Winland's image
             // lacks (libnm, GTK 2), the tools it shells out to (lsof,
             // lsb_release, lspci, zenity), the CEF/Vulkan runtime it expects,
             // SDL2 for Wine's controller backend, Box64 for x86 Linux games
-            // (Portal's portal-box64 compat tool), and PipeWire's ALSA
+            // (Winland's winland-box64 compat tool), and PipeWire's ALSA
             // plugin since those games open ALSA's default device.
             Self::Steam => &[
                 "libnm0",
@@ -300,8 +300,8 @@ impl OptionalApp {
             Self::Inkscape => "org.inkscape.Inkscape.desktop",
             Self::Krita => "org.kde.krita.desktop",
             Self::Libreoffice => "libreoffice-startcenter.desktop",
-            // Written by Portal; launches the native ARM64 client.
-            Self::Steam => "portal-steam.desktop",
+            // Written by Winland; launches the native ARM64 client.
+            Self::Steam => "winland-steam.desktop",
             Self::Thunderbird => "thunderbird.desktop",
             Self::Vlc => "vlc.desktop",
         }
@@ -450,7 +450,7 @@ impl InstallPlan {
         self.logical_height_px
     }
 
-    /// The device-derived baseline required by Portal's presentation path.
+    /// The device-derived baseline required by Winland's presentation path.
     /// Size-choice multipliers belong to the Plasma/KScreen applicator.
     pub fn device_baseline_scale(&self) -> f64 {
         f64::from(self.effective_density_dpi()) / 160.0
@@ -1067,7 +1067,7 @@ mod tests {
                 "libreoffice",
                 "libreoffice-startcenter.desktop",
             ),
-            (OptionalApp::Steam, "steam", "portal-steam.desktop"),
+            (OptionalApp::Steam, "steam", "winland-steam.desktop"),
             (OptionalApp::Thunderbird, "thunderbird", "thunderbird.desktop"),
             (OptionalApp::Vlc, "vlc", "vlc.desktop"),
         ];

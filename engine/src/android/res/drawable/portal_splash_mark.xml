@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- System-splash artwork. Exact Portal aperture geometry from
-     assets/portal-icon-foreground.svg (ivory arc + ember-orange threshold),
+<!-- System-splash artwork. Exact Winland aperture geometry from
+     assets/winland-icon-foreground.svg (ivory arc + ember-orange threshold),
      rendered at 288dp so the platform draws the mark at roughly the same
      perceived size as the app-owned launch frame. The mark occupies the
      centre of a transparent box, so the circular splash mask clips only

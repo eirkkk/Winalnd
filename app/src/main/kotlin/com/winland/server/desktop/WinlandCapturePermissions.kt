@@ -2,7 +2,7 @@ package com.winland.server.desktop
 
 // Microphone and camera access for Linux apps.
 //
-// The guest always sees "Portal Microphone" and the Portal cameras, but
+// The guest always sees "Winland Microphone" and the Winland cameras, but
 // Android's RECORD_AUDIO / CAMERA prompt appears only when a Linux app
 // actually starts recording or opens a camera (the native capture helper
 // reports that through utils/capture_permissions.rs). The answer goes back to
@@ -19,7 +19,7 @@ import android.view.Surface
 import android.widget.Toast
 
 object WinlandCapturePermissions {
-    private const val TAG = "PortalCapture"
+    private const val TAG = "WinlandCapture"
     private const val MIC = 0
     private const val CAMERA = 1
     private const val REQUEST_BASE = 2100
@@ -87,7 +87,7 @@ object WinlandCapturePermissions {
         return true
     }
 
-    /** Back in Portal: pick up a permission the user granted in Settings. */
+    /** Back in Winland: pick up a permission the user granted in Settings. */
     fun refresh(activity: Activity) {
         for (kind in intArrayOf(MIC, CAMERA)) {
             if (granted(activity, kind)) tell(kind, true)

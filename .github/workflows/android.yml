@@ -1,4 +1,4 @@
-# Android APK build (debug), adapted from Portal's build.yml patterns:
+# Android APK build (debug), adapted from upstream build.yml patterns:
 # pinned JDK, scoped toolchain downloads, artifact-only output.
 #
 # The APK always contains a freshly compiled Rust engine via the
@@ -10,7 +10,7 @@
 #
 # Tagged builds additionally publish a signed Winland.apk GitHub
 # Release (job-scoped contents:write; signing secrets only reach the
-# keystore/release steps, Portal build.yml pattern).
+# keystore/release steps, upstream build.yml pattern).
 
 name: Android Build
 
@@ -43,7 +43,7 @@ jobs:
     permissions:
       contents: write # Create GitHub Release (tag builds only)
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # Gradle 8.8 runs on Java 17-21; the on-device build uses JDK 21.
       - name: Set up JDK 21

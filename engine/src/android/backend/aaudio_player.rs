@@ -4,7 +4,7 @@
 //! own process, owns the AAudio stream and plays what the sink sends over
 //! `core::audio_link`. Android attributes a stream to the process that opened
 //! it, so opening it here is what lets per-app volume panels, playback
-//! capture and effect apps see Portal like any other media app.
+//! capture and effect apps see Winland like any other media app.
 //!
 //! By default the stream is an ordinary media stream, like any music app's:
 //! Android applies the device's sound effects and tuning to it, on a mixer
@@ -48,7 +48,7 @@ pub enum Output {
     LowLatency,
 }
 
-// -- AAudio, loaded at runtime (Portal still installs on Android 5) ----------
+// -- AAudio, loaded at runtime (Winland still installs on Android 5) ----------
 
 mod aaudio {
     use super::*;

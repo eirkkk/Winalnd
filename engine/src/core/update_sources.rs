@@ -1,9 +1,9 @@
-//! Upstream release feeds Portal updates itself and its dependencies from.
+//! Upstream release feeds Winland updates itself and its dependencies from.
 //!
 //! * The app: the newest stable release of this repository on GitHub, whose
 //!   fixed-name `Winland.apk` asset is the signed release build.
-//! * The Mesa KGSL layer: the newest `mesa-*` release of Retrorerr/Portal,
-//!   lfdevs' mesa-for-android-container rebuilt with Portal's patches
+//! * The Mesa KGSL layer: the newest `mesa-*` release of this repository,
+//!   lfdevs' mesa-for-android-container rebuilt with Winland's patches
 //!   (`patches/mesa/`; the GL driver KWin and every app render with).
 //! * The ChatGPT desktop app: OpenAI publishes one unversioned `latest` .deb
 //!   and no apt repository, so apt never sees its updates.
@@ -26,9 +26,9 @@ pub const APP_DOWNLOAD_PREFIX: &str = "https://github.com/eirkkk/Winalnd/release
 /// every release; the README's download button relies on it too).
 pub const APP_ASSET: &str = "Winland.apk";
 
-/// Recent Portal releases; the Mesa layer builds (published with
+/// Recent Winland releases; the Mesa layer builds (published with
 /// `--latest=false`, so the app feed never sees them) sit among the app's.
-/// Not lfdevs' own feed: its builds lack Portal's KGSL implicit sync.
+/// Not lfdevs' own feed: its builds lack Winland's KGSL implicit sync.
 pub const MESA_RELEASES_API: &str =
     "https://api.github.com/repos/eirkkk/Winalnd/releases?per_page=100";
 pub const MESA_DOWNLOAD_PREFIX: &str = "https://github.com/eirkkk/Winalnd/releases/download/";
@@ -42,15 +42,15 @@ const MESA_ASSET_SUFFIX: &str = "_debian_trixie_arm64.tar.gz";
 /// OpenAI's unversioned ChatGPT build (see `optional_apps::install_command`).
 pub const CHATGPT_DEB_URL: &str =
     "https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/chatgpt_arm64.deb";
-/// Guest-relative record of the build Portal last installed: the server's
+/// Guest-relative record of the build Winland last installed: the server's
 /// ETag on the first line, its Last-Modified on the second.
-pub const CHATGPT_STAMP_REL: &str = "var/lib/localdesktop/chatgpt-deb.stamp";
+pub const CHATGPT_STAMP_REL: &str = "var/lib/winland/chatgpt-deb.stamp";
 
 /// Minimum time between refreshes of apt's package lists, which are tens of
 /// megabytes.
 pub const CHECK_INTERVAL_SECS: u64 = 6 * 60 * 60;
 /// Minimum time between checks of the small feeds: the update policy, the
-/// Portal and Mesa releases (one GitHub API call each) and ChatGPT's HEAD.
+/// Winland and Mesa releases (one GitHub API call each) and ChatGPT's HEAD.
 /// Short, so a build vetted or blocked in the policy reaches running
 /// installs within about half an hour.
 pub const SOURCE_CHECK_INTERVAL_SECS: u64 = 30 * 60;
@@ -58,7 +58,7 @@ pub const SOURCE_CHECK_INTERVAL_SECS: u64 = 30 * 60;
 /// The maintainer's update gate, fetched before every check so a broken
 /// upstream build can be stopped on every install without a new APK.
 pub const POLICY_URL: &str =
-    "https://raw.githubusercontent.com/eirkkk/Winalnd/main/portal/assets/update-policy.json";
+    "https://raw.githubusercontent.com/eirkkk/Winalnd/main/upstream/assets/update-policy.json";
 /// The copy this APK was built with: the fallback when the fetch fails and
 /// nothing newer is cached.
 pub const BUILTIN_POLICY: &str = include_str!("../../assets/update-policy.json");
@@ -91,7 +91,7 @@ pub struct UpdatePolicy {
     pub debian_hold: Vec<String>,
     #[serde(default)]
     pub mesa_layer: MesaPolicy,
-    /// Portal releases never offered (`2.5.0`).
+    /// Winland releases never offered (`2.5.0`).
     #[serde(default)]
     pub app_blocked: Vec<String>,
 }
@@ -317,7 +317,7 @@ pub fn app_update(
     }))
 }
 
-/// `mesa-26.3.0-devel-20260824` (or Portal's `mesa-26.3.0-devel-portal-20260824`)
+/// `mesa-26.3.0-devel-20260824` (or Winland's `mesa-26.3.0-devel-portal-20260824`)
 /// becomes `26.3.0-20260824`, the layer pin's version shape.
 pub fn mesa_version_from_tag(tag: &str) -> Option<String> {
     let rest = tag.strip_prefix(MESA_TAG_PREFIX)?;
@@ -430,7 +430,7 @@ pub fn parse_http_date(text: &str) -> Option<u64> {
     u64::try_from(days).ok().map(|days| days * 86400 + hour * 3600 + minute * 60 + second)
 }
 
-/// What Portal knows about the installed ChatGPT build.
+/// What Winland knows about the installed ChatGPT build.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct DebStamp {
     pub etag: Option<String>,
@@ -528,9 +528,9 @@ mod tests {
         GithubRelease {
             tag_name: tag.to_owned(),
             body: Some("\n\nFixes the thing.\nAnd another.\n".to_owned()),
-            html_url: Some("https://github.com/Retrorerr/Portal/releases/tag/v2.5.0".to_owned()),
+            html_url: Some("https://github.com/eirkkk/Winalnd/releases/tag/v2.5.0".to_owned()),
             assets: vec![
-                asset("Portal-2.5.0-debug.apk", APP_DOWNLOAD_PREFIX, Some(DIGEST)),
+                asset("Winland-2.5.0-debug.apk", APP_DOWNLOAD_PREFIX, Some(DIGEST)),
                 asset(APP_ASSET, APP_DOWNLOAD_PREFIX, Some(DIGEST)),
             ],
             ..Default::default()

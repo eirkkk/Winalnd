@@ -26,7 +26,7 @@ import org.tukaani.xz.XZInputStream
  * swap — can run in-process with zero native dependencies.
  *
  * Supported formats (auto-detected by magic bytes, like the shell script):
- * `.tar.gz` / `.tgz`, `.tar.xz`, `.tar.zst` (Portal Debian runtime) and
+ * `.tar.gz` / `.tgz`, `.tar.xz`, `.tar.zst` (Winland Debian runtime) and
  * plain `.tar`.
  *
  * Symlinks and executable bits are preserved (critical for a bootable
@@ -100,7 +100,7 @@ object ProotRootfsExtractor {
                     XZInputStream(buffered)
                 }
                 read >= 4 && ZSTD_MAGIC.indices.all { magic[it] == ZSTD_MAGIC[it] } -> {
-                    onLog("INFO: detected zstd-compressed tar (Portal runtime)")
+                    onLog("INFO: detected zstd-compressed tar (Winland runtime)")
                     ZstdCompressorInputStream(buffered)
                 }
                 else -> {

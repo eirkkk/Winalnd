@@ -1,11 +1,11 @@
 //! Boot-time clearing of the guest's `/tmp`.
 //!
-//! Debian 13 mounts `/tmp` as a tmpfs, so every boot starts empty. Portal's
+//! Debian 13 mounts `/tmp` as a tmpfs, so every boot starts empty. Winland's
 //! guest `/tmp` is a plain directory in the runtime, so without this it keeps
 //! everything every earlier session left: dead D-Bus and X sockets, crashed
 //! apps' shared-memory files, Steam's per-launch directories, downloads.
 //!
-//! Portal's "boot" is a new app process: Android kills the whole app cgroup
+//! Winland's "boot" is a new app process: Android kills the whole app cgroup
 //! with the old one, so nothing older than the current process can still be
 //! in use. Host components (the Wayland and audio sockets, the IME FIFOs, the
 //! VA bridge) may already have written into `/tmp` in this process, so only

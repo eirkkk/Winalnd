@@ -7,20 +7,20 @@
 //!
 //! * `sudo` needs its setuid bit. PRoot's `fake_id0` emulates setuid on
 //!   `execve` (from the file's real mode, or from the mode PRoot's metadata
-//!   records when dpkg installed it), but Portal's image extraction strips
+//!   records when dpkg installed it), but Winland's image extraction strips
 //!   the bit, and without it sudo stays uid 1000 and refuses to run.
 //! * PAM's account check needs `/etc/shadow` entries for `root` and
 //!   `desktop`; the image ships none, so sudo reports
 //!   "account validation failure, is your account locked?".
 //! * `desktop` must belong to the `sudo` group, which `/etc/sudoers`
 //!   already grants (with a password).
-//! * `/etc/sudoers.d/portal-desktop` drops that password: the account has none
+//! * `/etc/sudoers.d/winland-desktop` drops that password: the account has none
 //!   to type, and the guest is not a security boundary (every guest process
 //!   runs as the same Android uid).
 //!
 //! The sync is idempotent and never overwrites what a user changed: existing
 //! account entries are kept, and a sudoers drop-in that already exists is left
-//! as it is. It only edits Portal's own image defaults, never packages, and
+//! as it is. It only edits Winland's own image defaults, never packages, and
 //! installs nothing. The image builder (`scripts/build_debian_rootfs.py`)
 //! ships the group and drop-in too, so a new install starts with them; this
 //! runs on every launch so existing installs converge (and to restore the
@@ -35,11 +35,11 @@ pub const DESKTOP_USER: &str = "desktop";
 pub const SUDO_GROUP: &str = "sudo";
 /// Debian's `base-passwd` reserves gid 27 for `sudo`.
 pub const SUDO_GID: u32 = 27;
-pub const SUDOERS_DROPIN_RELATIVE: &str = "etc/sudoers.d/portal-desktop";
+pub const SUDOERS_DROPIN_RELATIVE: &str = "etc/sudoers.d/winland-desktop";
 /// Must stay byte-identical to `SUDOERS_DROPIN` in
 /// `scripts/build_debian_rootfs.py` (tests/guest_access.rs checks it).
 pub const SUDOERS_DROPIN: &str =
-    "# Managed by Portal: the desktop account has no password, so sudo asks for none.\n\
+    "# Managed by Winland: the desktop account has no password, so sudo asks for none.\n\
 %sudo ALL=(ALL:ALL) NOPASSWD: ALL\n";
 
 /// What one pass changed and what it could not do.

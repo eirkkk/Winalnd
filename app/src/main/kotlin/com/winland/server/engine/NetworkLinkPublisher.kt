@@ -249,6 +249,7 @@ class NetworkLinkPublisher(
             put("mtu", properties?.mtu?.takeIf { it > 0 } ?: DEFAULT_MTU)
             put("connected", properties != null && capabilities != null)
             put("validated", capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true)
+            put("captive_portal", capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true)
             put("metered", capabilities?.let { !it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) })
             put("wifiEnabled", runCatching { wifiManager?.isWifiEnabled == true }.getOrDefault(false))
             put("addresses", JSONArray().apply {

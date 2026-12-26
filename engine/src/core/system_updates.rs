@@ -1,6 +1,6 @@
 //! Host-testable policy for Debian package updates inside the guest.
 //!
-//! Portal owns a small platform layer inside Debian: the lfdevs Anland
+//! Winland owns a small platform layer inside Debian: the lfdevs Anland
 //! KWin/XWayland builds replace Debian's own packages, which have no Anland
 //! backend. Everything else in the guest is ordinary Debian and is updated
 //! in place with apt. Two rules keep the two layers apart:
@@ -8,7 +8,7 @@
 //! * An apt preference pins the platform packages away from Debian's
 //!   archives, so neither an upgrade nor a user's `apt install` can replace
 //!   them with stock builds.
-//! * Portal only ever runs `apt-get upgrade --with-new-pkgs`, which never
+//! * Winland only ever runs `apt-get upgrade --with-new-pkgs`, which never
 //!   removes a package. When Debian moves a library the pinned KWin depends
 //!   on (for example Qt's private ABI), apt keeps that library back instead
 //!   of removing KWin.
@@ -30,7 +30,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Debian packages whose installed payload is Portal's, not Debian's.
+/// Debian packages whose installed payload is Winland's, not Debian's.
 /// Mirrors `LFDEVS_OVERLAY_ORDER` in `scripts/build_debian_rootfs.py`.
 pub const PROTECTED_PACKAGES: &[&str] = &[
     "kwin-common",
@@ -42,17 +42,17 @@ pub const PROTECTED_PACKAGES: &[&str] = &[
 ];
 
 /// Guest-relative apt preference that pins [`PROTECTED_PACKAGES`].
-pub const APT_PIN_REL: &str = "etc/apt/preferences.d/portal-platform";
+pub const APT_PIN_REL: &str = "etc/apt/preferences.d/winland-platform";
 /// Guest-relative result of the last background check.
-pub const CACHE_REL: &str = "var/lib/localdesktop/system-updates.json";
+pub const CACHE_REL: &str = "var/lib/winland/system-updates.json";
 /// Present from the start of an upgrade until it completes successfully.
-pub const INTERRUPTED_REL: &str = "var/lib/localdesktop/system-update-in-progress";
+pub const INTERRUPTED_REL: &str = "var/lib/winland/system-update-in-progress";
 /// Guest path of the apt transcript for checks and upgrades.
-pub const LOG_GUEST_PATH: &str = "/var/log/portal-updates.log";
+pub const LOG_GUEST_PATH: &str = "/var/log/winland-updates.log";
 /// Minimum time between background `apt-get update` runs.
 pub const CHECK_INTERVAL_SECS: u64 = crate::core::update_sources::CHECK_INTERVAL_SECS;
 
-/// Network and lock behaviour for every apt run Portal starts: retry flaky
+/// Network and lock behaviour for every apt run Winland starts: retry flaky
 /// mirrors, give up on dead connections instead of hanging, wait for a dpkg
 /// lock held by the user's own apt instead of failing, and accept Debian's
 /// point-release metadata changes (Suite and Version) but never a Codename
@@ -83,8 +83,8 @@ pub fn apt_pin_content() -> String {
 /// package names, or are already protected, are left out.
 pub fn apt_pin_content_with_holds(holds: &[String]) -> String {
     let mut content = format!(
-        "# Managed by Portal and rewritten on every launch.\n\
-         # Portal ships these packages from its Anland build. Debian's builds\n\
+        "# Managed by Winland and rewritten on every launch.\n\
+         # Winland ships these packages from its Anland build. Debian's builds\n\
          # have no Anland backend and would leave the desktop black.\n\
          Package: {}\n\
          Pin: release o=Debian\n\
@@ -101,7 +101,7 @@ pub fn apt_pin_content_with_holds(holds: &[String]) -> String {
     held.dedup();
     if !held.is_empty() {
         content.push_str(&format!(
-            "\n# Held by Portal's update policy until a known problem is fixed.\n\
+            "\n# Held by Winland's update policy until a known problem is fixed.\n\
              Package: {}\n\
              Pin: release o=Debian\n\
              Pin-Priority: -1\n",

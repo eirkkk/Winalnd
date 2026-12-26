@@ -8,7 +8,7 @@ where kglobalaccel lives inside kwin and edits to kglobalshortcutsrc are ignored
   rice-key --who <key ...>                    which actions own these keys
   rice-key --register <component> <action> <friendly>
 
-Uses python-dbus (installed by the packages step) so it also works inside Portal's
+Uses python-dbus (installed by the packages step) so it also works inside Winland's
 tawcroot engine. gdbus cannot send credentials there ("Operation not permitted"),
 and qdbus6 has no scriptable way to pass QKeySequence lists.
 """

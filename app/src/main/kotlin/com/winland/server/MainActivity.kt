@@ -96,7 +96,7 @@ class MainActivity : ComponentActivity() {
                     delay(2000)
                     val anland = CompositorMode.isAnlandRequested(this@MainActivity)
                     if (anland) {
-                        Log.i("WinlandDiag", "Display transport: Portal Rust engine (android_main)")
+                        Log.i("WinlandDiag", "Display transport: Winland Rust engine (android_main)")
                         startActivity(Intent(this@MainActivity, com.winland.server.desktop.WinlandDesktopActivity::class.java).apply {
                             // Reuse the live WinlandDesktopActivity instead of stacking a new
                             // instance (a second onCreate kills the process and loses

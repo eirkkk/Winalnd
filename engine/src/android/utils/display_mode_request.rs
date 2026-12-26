@@ -1,10 +1,10 @@
 //! Window-level high-refresh request, driven by Anland's demand state.
 //!
-//! OxygenOS votes Portal's GameActivity window down to a 60 Hz app request,
+//! OxygenOS votes Winland's GameActivity window down to a 60 Hz app request,
 //! which outranks the SurfaceView's `ANativeWindow_setFrameRate` hint: every
 //! interactive burst presented at exactly 60 Hz on a 120/144 Hz panel. The
 //! supported override is the window's `preferredDisplayModeId`
-//! (`PortalActivity.setHighRefreshPreferred`), still capped by the user's
+//! (`WinlandActivity.setHighRefreshPreferred`), still capped by the user's
 //! peak-refresh setting. Holding it permanently would pin the panel at its
 //! peak on an idle desktop, so it follows presentation demand instead.
 //!
@@ -35,7 +35,7 @@ static SURFACE_VOTE: AtomicU8 = AtomicU8::new(UNKNOWN);
 static RESOLVED_MS: AtomicU64 = AtomicU64::new(0);
 
 /// A held high-refresh request is resolved again this often. OnePlus Games
-/// applies its per-app refresh override just after Portal returns to the
+/// applies its per-app refresh override just after Winland returns to the
 /// foreground, so a resume can read the system-wide peak (120 Hz) while the
 /// panel then runs at the app's 144 Hz. Resolving only on a fresh request left
 /// a continuously busy session requesting the 120 Hz mode and advertising
@@ -51,9 +51,9 @@ fn epoch() -> &'static Instant {
 /// for, re-resolved against the live peak-refresh setting. 0 = unknown.
 static TARGET_MILLIHZ: AtomicU32 = AtomicU32::new(0);
 
-/// The refresh rate the display runs at while Portal holds its high-refresh
+/// The refresh rate the display runs at while Winland holds its high-refresh
 /// request, as of the latest request. Lets the session follow a peak-refresh
-/// setting changed while Portal is running.
+/// setting changed while Winland is running.
 pub fn target_millihz() -> Option<u32> {
     Some(TARGET_MILLIHZ.load(Ordering::Acquire)).filter(|millihz| *millihz > 0)
 }
@@ -69,7 +69,7 @@ fn worker() -> Option<&'static Mutex<mpsc::Sender<bool>>> {
         .get_or_init(|| {
             let (tx, rx) = mpsc::channel::<bool>();
             std::thread::Builder::new()
-                .name("portal-refresh".into())
+                .name("winland-refresh".into())
                 .spawn(move || {
                     while let Ok(mut enable) = rx.recv() {
                         // Only the newest request matters.

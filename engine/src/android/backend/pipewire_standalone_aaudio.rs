@@ -9,7 +9,7 @@
 //! The important distinction is that this is not a PipeWire/SPA plugin or
 //! module. It is a standalone client process, so the POC can avoid PipeWire's
 //! plugin ABI while still testing the end-to-end timing path. This is the only
-//! built-in audio backend; Portal no longer starts or configures a
+//! built-in audio backend; Winland no longer starts or configures a
 //! separate legacy audio server.
 
 use std::ffi::CString;
@@ -77,11 +77,11 @@ static AAUDIO_WANTED: AtomicBool = AtomicBool::new(false);
 /// The activity that announces the player's audio session to Android.
 static ACTIVITY: Mutex<Option<AndroidApp>> = Mutex::new(None);
 /// Counts sinks started. Each has its own player thread, and only the latest
-/// one's audio session is Portal's.
+/// one's audio session is Winland's.
 static PLAYER_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// The tablet's microphone and cameras, each published to the guest by its
-/// own capture helper process (`localdesktop_pipewire_capture`).
+/// own capture helper process (`winland_pipewire_capture`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CaptureKind {
     Mic = 0,
@@ -112,7 +112,7 @@ static CAPTURE_PERMISSION: [AtomicU8; 2] = [
     AtomicU8::new(CAPTURE_PERMISSION_UNKNOWN),
     AtomicU8::new(CAPTURE_PERMISSION_UNKNOWN),
 ];
-/// Portal is in the background: capture helpers release the devices.
+/// Winland is in the background: capture helpers release the devices.
 static CAPTURE_PAUSED: AtomicBool = AtomicBool::new(false);
 static DISPLAY_ROTATION: AtomicU32 = AtomicU32::new(0);
 /// Each running helper's control pipe, kept apart from `AAUDIO_CHILDREN` so
@@ -161,7 +161,7 @@ struct CaptureChild {
 
 /// The daemons outlive Android suspends: guest clients stay connected to
 /// them, so only the AAudio sink (the Android output stream) stops while
-/// Portal is in the background and comes back on resume.
+/// Winland is in the background and comes back on resume.
 struct PipewireAaudioChildren {
     pipewire: Child,
     pulse: Option<Child>,
@@ -272,7 +272,7 @@ fn pipewire_runtime_dir() -> PathBuf {
 /// Only the AAudio sink stops. PipeWire, pipewire-pulse and WirePlumber keep
 /// running so the guest's audio clients (Plasma, Firefox, games) stay
 /// connected; restarting them broke every open stream ("Broken pipe") on
-/// each return to Portal. Streams idle on PipeWire's dummy driver until the
+/// each return to Winland. Streams idle on PipeWire's dummy driver until the
 /// sink is back and WirePlumber links them to it again.
 pub fn suspend_output() {
     AAUDIO_WANTED.store(false, Ordering::SeqCst);
@@ -315,7 +315,7 @@ pub extern "system" fn Java_com_winland_server_desktop_WinlandDesktopActivity_na
     restart_output();
 }
 
-/// Tell Android which audio session Portal plays on (0: none), as media
+/// Tell Android which audio session Winland plays on (0: none), as media
 /// players do, so equalizer and sound-effect apps can attach to it.
 fn announce_effect_session(session: i32) {
     let Some(app) = ACTIVITY.lock().ok().and_then(|activity| activity.clone()) else {
@@ -744,7 +744,7 @@ fn device_api_level() -> c_int {
 fn build_pipewire_env(data_dir: &Path, lib_dir: &Path) -> Result<PipewireAaudioEnv, String> {
     let runtime_dir = pipewire_runtime_dir();
     let config_dir = data_dir.join("pipewire-standalone-aaudio/config");
-    // Portal's APK packagers extract top-level `.so` files from
+    // Winland's APK packagers extract top-level `.so` files from
     // `assets/libs/<abi>` into nativeLibraryDir. PipeWire modules can stay flat
     // there, but SPA factory names resolve through the normal subdirectory
     // layout below SPA_PLUGIN_DIR, for example support/libspa-support.
@@ -891,9 +891,9 @@ fn write_pipewire_config(config_dir: &Path, use_embedded_policy: bool) -> Result
     };
 
     let body = format!(
-        r#"# Portal PipeWire standalone-client AAudio sink.
+        r#"# Winland PipeWire standalone-client AAudio sink.
 #
-# This config intentionally does not load a Portal PipeWire/SPA plugin.
+# This config intentionally does not load a Winland PipeWire/SPA plugin.
 # Runtime shape:
 #   guest PipeWire clients -> exposed PipeWire socket -> Android-side PipeWire
 #   daemon -> standalone PipeWire client with an AAudio-backed Audio/Sink.
@@ -938,16 +938,16 @@ context.objects = [
             priority.driver = 200000
         }}
     }}
-    # Silent stand-in for Portal Audio Output, which stops while Portal is in
+    # Silent stand-in for Winland Audio Output, which stops while Winland is in
     # the background. Without
     # another sink, WirePlumber failed every open stream ("no target node
     # available"); with it, streams wait here and follow the default back
-    # to Portal Audio Output, which outranks it (no priority = 0).
+    # to Winland Audio Output, which outranks it (no priority = 0).
     {{ factory = adapter
         args = {{
             factory.name = support.null-audio-sink
-            node.name = portal-audio-standby
-            node.description = "Portal Audio (standby)"
+            node.name = winland-audio-standby
+            node.description = "Winland Audio (standby)"
             media.class = Audio/Sink
             audio.position = [ FL FR ]
             audio.rate = 48000
@@ -970,13 +970,13 @@ context.objects = [
         spa_libs_config()
     );
 
-    let path = config_dir.join("localdesktop-pipewire.conf");
+    let path = config_dir.join("winland-pipewire.conf");
     fs::write(&path, body).map_err(|e| format!("write {}: {e}", path.display()))?;
 
     let client_config = format!(
-        r#"# Portal PipeWire client config for the standalone AAudio sink.
+        r#"# Winland PipeWire client config for the standalone AAudio sink.
 context.properties = {{
-    application.name = localdesktop-pipewire-aaudio-sink
+    application.name = winland-pipewire-aaudio-sink
 }}
 
 {}
@@ -1002,7 +1002,7 @@ fn write_pipewire_pulse_config(
 ) -> Result<PathBuf, String> {
     let pulse_socket = env.runtime_dir.join(PULSE_SOCKET_NAME);
     let body = format!(
-        r#"# Portal PipeWire Pulse compatibility service.
+        r#"# Winland PipeWire Pulse compatibility service.
 #
 # This is not the PulseAudio daemon. It is PipeWire's PulseAudio-compatible
 # protocol front door for applications such as Firefox that still use libpulse.
@@ -1036,7 +1036,7 @@ stream.properties = {{
 }}
 
 # Peak meters (PA_STREAM_PEAK_DETECT: Plasma's volume applet, pavucontrol)
-# follow the default source, which is Portal Microphone. Passive, they read
+# follow the default source, which is Winland Microphone. Passive, they read
 # it while something else records but never keep it (and Android's mic
 # indicator) on by themselves.
 stream.rules = [
@@ -1053,7 +1053,7 @@ pulse.rules = [ ]
         pulse_socket.display()
     );
 
-    let path = config_dir.join("localdesktop-pipewire-pulse.conf");
+    let path = config_dir.join("winland-pipewire-pulse.conf");
     fs::write(&path, body).map_err(|e| format!("write {}: {e}", path.display()))?;
     Ok(path)
 }
@@ -1151,7 +1151,7 @@ fn spawn_aaudio_sink(binary: &Path, env: &PipewireAaudioEnv) -> Result<Child, St
     apply_pipewire_env(&mut command, env);
     command
         .arg("--node-name")
-        .arg("portal-audio-output")
+        .arg("winland-audio-output")
         .arg("--rate")
         .arg(SINK_RATE.to_string())
         .arg("--channels")
@@ -1320,7 +1320,7 @@ fn verify_child_still_running(
 
 fn stream_child_lines(name: &'static str, stream: &'static str, pipe: impl std::io::Read) {
     for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-        if line == "[portal-capture] demand" {
+        if line == "[winland-capture] demand" {
             let kind = CaptureKind::ALL
                 .into_iter()
                 .find(|kind| kind.log_name() == name);

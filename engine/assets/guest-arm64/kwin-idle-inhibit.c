@@ -39,7 +39,7 @@ static int lease = -1;
 
 static int open_lease(void)
 {
-    const char *name = getenv("PORTAL_SCREEN_INHIBIT_SOCKET");
+    const char *name = getenv("WINLAND_SCREEN_INHIBIT_SOCKET");
     struct sockaddr_un address = { .sun_family = AF_UNIX };
     if (!name || !*name || strlen(name) >= sizeof(address.sun_path)) {
         return -1;

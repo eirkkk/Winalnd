@@ -3,7 +3,7 @@
 //! The sink is a helper process, but the Android stream has to belong to the
 //! app's own process: Android lists what is playing by process, and a helper
 //! is not one of the app's processes to it, so per-app volume controls would
-//! not show Portal. The sink therefore sends each quantum over a socket to
+//! not show Winland. The sink therefore sends each quantum over a socket to
 //! the app, which plays it and answers when Android has taken it. That answer
 //! is what paces the sink.
 //!

@@ -1,8 +1,8 @@
-//! Narrowly scoped high-refresh-rate hint for Portal's `ANativeWindow`.
+//! Narrowly scoped high-refresh-rate hint for Winland's `ANativeWindow`.
 //!
-//! Physical profiling on the OnePlus Pad 3 shows Portal is subject to
+//! Physical profiling on the OnePlus Pad 3 shows Winland is subject to
 //! OxygenOS's unrecognized-app ceiling (60 Hz touch-active, 50 Hz VRR idle)
-//! while the panel supports up to 144 Hz. Portal previously made no frame-rate
+//! while the panel supports up to 144 Hz. Winland previously made no frame-rate
 //! request at all.
 //!
 //! This module issues a supported per-window preference:
@@ -58,7 +58,7 @@ const COMPATIBILITY_AT_LEAST: i8 = 2;
 /// non-seamless (visually interrupting) mode switch.
 const CHANGE_ONLY_IF_SEAMLESS: i8 = 0;
 
-/// Request an explicit rate (Hz) for Portal's current `ANativeWindow` via the
+/// Request an explicit rate (Hz) for Winland's current `ANativeWindow` via the
 /// supported NDK path. Idempotency is owned by the caller (invoke on
 /// resume/window creation, not per-frame): the hint is sticky per window until
 /// cleared or destroyed. Invalid/non-positive rates fall back to
@@ -167,7 +167,7 @@ pub fn ensure_high_refresh_rate_hz(android_app: &AndroidApp, rate_hz: f32) {
     }
 }
 
-/// Withdraw Portal's surface frame-rate vote (0 Hz = no preference). An
+/// Withdraw Winland's surface frame-rate vote (0 Hz = no preference). An
 /// `AT_LEAST` vote is honoured strictly on Android 16, so a vote kept while
 /// the desktop is idle pins the panel at its peak rate; the demand-driven
 /// request in `display_mode_request` withdraws it when presentation goes idle.

@@ -1,5 +1,5 @@
 /* Power menu (Meta+Escape / bar power button). Full-screen over a blurred, darkened wallpaper.
-   Portal: rofi is an X11 client drawn at native pixels, so apply-portal.sh multiplies every size here
+   Winland: rofi is an X11 client drawn at native pixels, so apply-winland.sh multiplies every size here
    by the screen scale (@S@) and fills in the centring margin for this screen. */
 @import "colors.rasi"
 configuration {

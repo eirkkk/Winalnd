@@ -1,5 +1,5 @@
 //! Optional apps on an installed runtime: the Return screen's app manager,
-//! the install/remove worker it shares with first-run setup, and Portal's
+//! the install/remove worker it shares with first-run setup, and Winland's
 //! Steam integration files.
 //!
 //! Policy (which packages, which commands, what a device needs) lives in
@@ -41,52 +41,52 @@ const PUBLISH_INTERVAL: Duration = Duration::from_millis(150);
 /// Progress sink: overall percent and a short status line.
 type Progress = Arc<dyn Fn(u16, String) + Send + Sync>;
 
-// Portal's Steam integration, synced into the guest while Steam is installed.
-const STEAM_LAUNCHER: &str = include_str!("../../../assets/steam/portal-steam.sh");
-const STEAM_BOOTSTRAP: &str = include_str!("../../../assets/steam/portal-steam-bootstrap.py");
-const STEAM_DESKTOP: &str = include_str!("../../../assets/steam/portal-steam.desktop");
+// Winland's Steam integration, synced into the guest while Steam is installed.
+const STEAM_LAUNCHER: &str = include_str!("../../../assets/steam/winland-steam.sh");
+const STEAM_BOOTSTRAP: &str = include_str!("../../../assets/steam/winland-steam-bootstrap.py");
+const STEAM_DESKTOP: &str = include_str!("../../../assets/steam/winland-steam.desktop");
 const STEAM_ICON: &[u8] = include_bytes!("../../../assets/steam/steam-256.png");
 const STEAM_COMPAT_TOOL_VDF: &str =
     include_str!("../../../assets/steam/compat/compatibilitytool.vdf");
 const STEAM_COMPAT_MANIFEST_VDF: &str =
     include_str!("../../../assets/steam/compat/toolmanifest.vdf");
-const STEAM_COMPAT_SCRIPT: &str = include_str!("../../../assets/steam/compat/portal-proton.sh");
+const STEAM_COMPAT_SCRIPT: &str = include_str!("../../../assets/steam/compat/winland-proton.sh");
 const STEAM_BOX64_TOOL_VDF: &str =
     include_str!("../../../assets/steam/compat-box64/compatibilitytool.vdf");
 const STEAM_BOX64_MANIFEST_VDF: &str =
     include_str!("../../../assets/steam/compat-box64/toolmanifest.vdf");
-const STEAM_BOX64_SCRIPT: &str = include_str!("../../../assets/steam/compat-box64/portal-box64.sh");
-const STEAM_COMPAT_MAPPER: &str = include_str!("../../../assets/steam/portal-steam-compat.py");
-/// Source: `assets/guest-arm64/portal-lsof.c`. Steam checks its websocket
+const STEAM_BOX64_SCRIPT: &str = include_str!("../../../assets/steam/compat-box64/winland-box64.sh");
+const STEAM_COMPAT_MAPPER: &str = include_str!("../../../assets/steam/winland-steam-compat.py");
+/// Source: `assets/guest-arm64/winland-lsof.c`. Steam checks its websocket
 /// peers with `lsof -i`, which needs /proc/net/tcp; Android denies it.
-const PORTAL_LSOF: &[u8] = include_bytes!("../../../assets/guest-arm64/portal-lsof");
-/// Source: `assets/guest-arm64/portal-sdl-touchdrag.c`. Makes Steam's own title
+const WINLAND_LSOF: &[u8] = include_bytes!("../../../assets/guest-arm64/winland-lsof");
+/// Source: `assets/guest-arm64/winland-sdl-touchdrag.c`. Makes Steam's own title
 /// bar drag the window for a mouse and a finger; the launcher preloads it.
 const STEAM_TOUCHDRAG: &[u8] =
-    include_bytes!("../../../assets/guest-arm64/portal-sdl-touchdrag.so");
-/// Source: `assets/guest-arm64/portal-execmod.c`. Lets Wine make relocated DLL
+    include_bytes!("../../../assets/guest-arm64/winland-sdl-touchdrag.so");
+/// Source: `assets/guest-arm64/winland-execmod.c`. Lets Wine make relocated DLL
 /// pages executable without SELinux execmod; the Proton tool preloads it.
-const STEAM_EXECMOD: &[u8] = include_bytes!("../../../assets/guest-arm64/portal-execmod.so");
-/// Source: `assets/guest-arm64/portal-appindicator.c`. Steam's tray icon needs
+const STEAM_EXECMOD: &[u8] = include_bytes!("../../../assets/guest-arm64/winland-execmod.so");
+/// Source: `assets/guest-arm64/winland-appindicator.c`. Steam's tray icon needs
 /// the GTK2 libappindicator.so.1 Debian dropped; the launcher links this in.
 const STEAM_APPINDICATOR: &[u8] =
-    include_bytes!("../../../assets/guest-arm64/portal-appindicator.so");
+    include_bytes!("../../../assets/guest-arm64/winland-appindicator.so");
 
 const STEAM_LAUNCHER_REL: &str = "usr/local/bin/steam";
-const STEAM_BOOTSTRAP_REL: &str = "usr/local/lib/portal/steam/portal-steam-bootstrap.py";
-const STEAM_DESKTOP_REL: &str = "usr/share/applications/portal-steam.desktop";
+const STEAM_BOOTSTRAP_REL: &str = "usr/local/lib/winland/steam/winland-steam-bootstrap.py";
+const STEAM_DESKTOP_REL: &str = "usr/share/applications/winland-steam.desktop";
 const STEAM_ICON_REL: &str = "usr/share/icons/hicolor/256x256/apps/steam.png";
-const STEAM_COMPAT_DIR_REL: &str = "usr/share/steam/compatibilitytools.d/portal-proton-arm64";
-const STEAM_BOX64_DIR_REL: &str = "usr/share/steam/compatibilitytools.d/portal-box64";
-const STEAM_COMPAT_MAPPER_REL: &str = "usr/local/lib/portal/steam/portal-steam-compat.py";
-const PORTAL_LSOF_REL: &str = "usr/sbin/lsof";
-const STEAM_TOUCHDRAG_REL: &str = "usr/local/lib/portal/steam/portal-sdl-touchdrag.so";
-const STEAM_EXECMOD_REL: &str = "usr/local/lib/portal/steam/portal-execmod.so";
+const STEAM_COMPAT_DIR_REL: &str = "usr/share/steam/compatibilitytools.d/winland-proton-arm64";
+const STEAM_BOX64_DIR_REL: &str = "usr/share/steam/compatibilitytools.d/winland-box64";
+const STEAM_COMPAT_MAPPER_REL: &str = "usr/local/lib/winland/steam/winland-steam-compat.py";
+const WINLAND_LSOF_REL: &str = "usr/sbin/lsof";
+const STEAM_TOUCHDRAG_REL: &str = "usr/local/lib/winland/steam/winland-sdl-touchdrag.so";
+const STEAM_EXECMOD_REL: &str = "usr/local/lib/winland/steam/winland-execmod.so";
 /// The retired steamwebhelper KGSL sync preload; the Mesa layer's KGSL
 /// winsys does implicit sync for every app now.
-const STEAM_KGSL_SYNC_RETIRED_REL: &str = "usr/local/lib/portal/steam/portal-kgsl-sync.so";
-const STEAM_APPINDICATOR_REL: &str = "usr/local/lib/portal/steam/portal-appindicator.so";
-const GUEST_STEAM_BOOTSTRAP: &str = "/usr/local/lib/portal/steam/portal-steam-bootstrap.py";
+const STEAM_KGSL_SYNC_RETIRED_REL: &str = "usr/local/lib/winland/steam/winland-kgsl-sync.so";
+const STEAM_APPINDICATOR_REL: &str = "usr/local/lib/winland/steam/winland-appindicator.so";
+const GUEST_STEAM_BOOTSTRAP: &str = "/usr/local/lib/winland/steam/winland-steam-bootstrap.py";
 
 /// Per-app state codes shared with Kotlin (`ComposeOverlay.APP_*`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -263,14 +263,14 @@ fn set_entry(app: OptionalApp, change: impl FnOnce(&mut Entry)) {
 
 /// Queue an install or removal the user asked for. Returns false when the
 /// request cannot be accepted (unknown app, unavailable here, or another
-/// Portal operation owns apt).
+/// Winland operation owns apt).
 pub fn request(app_id: &str, install: bool) -> bool {
     let Some(app) = OptionalApp::from_id(app_id) else {
         log::warn!("optional-apps: ignoring unknown app {app_id:?}");
         return false;
     };
     if !crate::core::provisioning::RuntimeArtifact::production().is_bootable(root()) {
-        log::warn!("optional-apps: the runtime is not a completed Portal install");
+        log::warn!("optional-apps: the runtime is not a completed Winland install");
         return false;
     }
     if crate::android::proot::system_updates::update_in_progress() {
@@ -425,7 +425,7 @@ fn run_apt_lines(
     let last_error = Arc::new(Mutex::new(None::<String>));
     let callback_error = last_error.clone();
     let shell = format!(
-        "exec 3>&1 >>{OPTIONAL_APPS_LOG} 2>&1; echo \"== Portal optional apps $(date -Is) ==\"; {command}"
+        "exec 3>&1 >>{OPTIONAL_APPS_LOG} 2>&1; echo \"== Winland optional apps $(date -Is) ==\"; {command}"
     );
     let output = PRootRuntime::active().execute(
         ProcessSpec::new(shell)
@@ -464,7 +464,7 @@ fn desktop_user() -> String {
     get_application_context().local_config.user.username
 }
 
-/// Install one app: its Debian side, then Portal's per-app follow-up.
+/// Install one app: its Debian side, then Winland's per-app follow-up.
 fn install(app: OptionalApp, progress: Progress) -> anyhow::Result<()> {
     let fs_root = root();
     crate::android::proot::setup::validate_optional_app_apt_setup(fs_root)?;
@@ -496,7 +496,7 @@ fn install(app: OptionalApp, progress: Progress) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Official Electron apps ship their own launchers, which need Portal's copy
+/// Official Electron apps ship their own launchers, which need Winland's copy
 /// (input-method and shortcut integration) in the user's applications directory.
 fn prepare_electron_launcher(app: OptionalApp) -> anyhow::Result<()> {
     let desktop_file = app.desktop_file_id();
@@ -509,7 +509,7 @@ fn prepare_electron_launcher(app: OptionalApp) -> anyhow::Result<()> {
         app.name()
     );
     let command = format!(
-        "/usr/local/bin/localdesktop-no-sandbox-entries && grep -q '^X-LocalDesktop-NoSandbox=true$' \"$HOME/.local/share/applications/{desktop_file}\""
+        "/usr/local/bin/winland-no-sandbox-entries && grep -q '^X-Winland-NoSandbox=true$' \"$HOME/.local/share/applications/{desktop_file}\""
     );
     let output = PRootRuntime::active().execute(
         ProcessSpec::new(command).with_user(desktop_user()),
@@ -518,14 +518,14 @@ fn prepare_electron_launcher(app: OptionalApp) -> anyhow::Result<()> {
     );
     anyhow::ensure!(
         output.status.success(),
-        "The official {} launcher could not be prepared for Portal's PRoot session: {}",
+        "The official {} launcher could not be prepared for Winland's PRoot session: {}",
         app.name(),
         String::from_utf8_lossy(&output.stderr)
     );
     Ok(())
 }
 
-/// Mark Steam installed, sync Portal's files, then seed Valve's ARM64 client
+/// Mark Steam installed, sync Winland's files, then seed Valve's ARM64 client
 /// so the first start goes straight to the client's own updater.
 fn install_steam(progress: Progress) -> anyhow::Result<()> {
     let fs_root = root();
@@ -574,7 +574,7 @@ fn install_steam(progress: Progress) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Remove one app. Debian apps go through apt; Steam's client and Portal's
+/// Remove one app. Debian apps go through apt; Steam's client and Winland's
 /// files are deleted, but its game library (`steamapps`) is always kept.
 fn remove(app: OptionalApp) -> anyhow::Result<()> {
     let fs_root = root();
@@ -633,7 +633,7 @@ fn write_file(path: &Path, contents: &[u8], mode: u32) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let temporary = path.with_extension("portal-tmp");
+    let temporary = path.with_extension("winland-tmp");
     fs::write(&temporary, contents)?;
     fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))?;
     fs::rename(&temporary, path)?;
@@ -680,7 +680,7 @@ fn sync_steam_files(fs_root: &Path) -> anyhow::Result<()> {
         0o644,
     )?;
     write_file(
-        &compat.join("portal-proton"),
+        &compat.join("winland-proton"),
         &guest_text(STEAM_COMPAT_SCRIPT),
         0o755,
     )?;
@@ -696,7 +696,7 @@ fn sync_steam_files(fs_root: &Path) -> anyhow::Result<()> {
         0o644,
     )?;
     write_file(
-        &box64.join("portal-box64"),
+        &box64.join("winland-box64"),
         &guest_text(STEAM_BOX64_SCRIPT),
         0o755,
     )?;
@@ -705,7 +705,7 @@ fn sync_steam_files(fs_root: &Path) -> anyhow::Result<()> {
         &guest_text(STEAM_COMPAT_MAPPER),
         0o755,
     )?;
-    write_file(&fs_root.join(PORTAL_LSOF_REL), PORTAL_LSOF, 0o755)?;
+    write_file(&fs_root.join(WINLAND_LSOF_REL), WINLAND_LSOF, 0o755)?;
     write_file(&fs_root.join(STEAM_TOUCHDRAG_REL), STEAM_TOUCHDRAG, 0o755)?;
     write_file(&fs_root.join(STEAM_EXECMOD_REL), STEAM_EXECMOD, 0o755)?;
     write_file(
@@ -716,7 +716,7 @@ fn sync_steam_files(fs_root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Keep Portal's Steam files current while Steam is installed and gone when
+/// Keep Winland's Steam files current while Steam is installed and gone when
 /// it is not. Runs before every session.
 pub fn sync_steam_integration(fs_root: &Path) {
     let _ = fs::remove_file(fs_root.join(STEAM_KGSL_SYNC_RETIRED_REL));
@@ -732,7 +732,7 @@ pub fn sync_steam_integration(fs_root: &Path) {
         STEAM_COMPAT_MAPPER_REL,
         STEAM_DESKTOP_REL,
         STEAM_ICON_REL,
-        PORTAL_LSOF_REL,
+        WINLAND_LSOF_REL,
         STEAM_TOUCHDRAG_REL,
         STEAM_EXECMOD_REL,
         STEAM_APPINDICATOR_REL,
@@ -740,15 +740,15 @@ pub fn sync_steam_integration(fs_root: &Path) {
         let path = fs_root.join(rel);
         let ours = match rel {
             STEAM_ICON_REL => fs::read(&path).is_ok_and(|bytes| bytes == STEAM_ICON),
-            PORTAL_LSOF_REL => fs::read(&path).is_ok_and(|bytes| bytes == PORTAL_LSOF),
+            WINLAND_LSOF_REL => fs::read(&path).is_ok_and(|bytes| bytes == WINLAND_LSOF),
             STEAM_TOUCHDRAG_REL => fs::read(&path).is_ok_and(|bytes| bytes == STEAM_TOUCHDRAG),
             STEAM_EXECMOD_REL => fs::read(&path).is_ok_and(|bytes| bytes == STEAM_EXECMOD),
             STEAM_APPINDICATOR_REL => {
                 fs::read(&path).is_ok_and(|bytes| bytes == STEAM_APPINDICATOR)
             }
             _ => fs::read_to_string(&path).is_ok_and(|text| {
-                text.contains("Managed by Portal")
-                    || text.contains("X-Portal-Managed=true")
+                text.contains("Managed by Winland")
+                    || text.contains("X-Winland-Managed=true")
                     || text.contains("Valve's native ARM64 Linux Steam client")
             }),
         };
@@ -768,7 +768,7 @@ pub fn sync_steam_integration(fs_root: &Path) {
 /// `Downloading Steam client: 120 / 310 MB`
 pub type SetupAppsProgress = Arc<dyn Fn(f32, String) + Send + Sync>;
 
-/// Where the guest run is, from the `portal-app:<index>` markers echoed on
+/// Where the guest run is, from the `winland-app:<index>` markers echoed on
 /// fd 3 before each app's commands.
 struct SetupAppsCursor {
     app: Option<usize>,
@@ -791,7 +791,7 @@ pub fn install_for_setup(apps: &[OptionalApp], report: SetupAppsProgress) -> any
     let commands = apps
         .iter()
         .enumerate()
-        .map(|(index, &app)| format!("echo portal-app:{index} >&3 && {}", install_command(app)))
+        .map(|(index, &app)| format!("echo winland-app:{index} >&3 && {}", install_command(app)))
         .collect::<Vec<_>>()
         .join(" && ");
     report(
@@ -814,7 +814,7 @@ pub fn install_for_setup(apps: &[OptionalApp], report: SetupAppsProgress) -> any
             };
             if let Some(index) = line
                 .trim()
-                .strip_prefix("portal-app:")
+                .strip_prefix("winland-app:")
                 .and_then(|index| index.parse::<usize>().ok())
                 .filter(|&index| index < names.len())
             {

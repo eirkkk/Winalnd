@@ -2,13 +2,13 @@
 //!
 //! The SoC's V4L2 decoder nodes (`/dev/video32`/`33` on SM8750) are
 //! `system:camera 0660`, so an app can't drive the hardware decoder directly.
-//! MediaCodec is the only path: `libportal_va_daemon.so` (termux-va, see
+//! MediaCodec is the only path: `libwinland_va_daemon.so` (termux-va, see
 //! `third_party/termux-va`) runs in the app context and decodes for guest
 //! clients over a Unix socket in the guest's `/tmp`, handing frames back
 //! through a shared-memory slot pool. On the guest side, VA-API clients
 //! (FFmpeg, mpv, Firefox's RDD process) load the `termuxva` driver from the
 //! VA layer: lfdevs Mesa with the termux-va bridge in its VA frontend plus
-//! Portal's KGSL patches (`patches/mesa/va-layer-r1`). Its libgallium is
+//! Winland's KGSL patches (`patches/mesa/va-layer-r1`). Its libgallium is
 //! named after another Mesa version than the KGSL layer's, so the two load
 //! side by side.
 //!
@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use crate::android::utils::application_context::get_application_context;
 use crate::core::config;
 
-const DAEMON_LIB: &str = "libportal_va_daemon.so";
+const DAEMON_LIB: &str = "libwinland_va_daemon.so";
 const DRIVER_FILE: &str = "termuxva_drv_video.so";
 
 /// The driver this APK ships with: `patches/mesa/va-layer-r1` built by
@@ -44,7 +44,7 @@ const LAYER_MAX_BYTES: u64 = 64 << 20;
 /// `<version> <sha256>` of the installed driver, beside the layer directory.
 const LAYER_MARKER: &str = "va-layer.complete";
 /// Guest directory the VA layer is bound over (`LIBVA_DRIVERS_PATH`).
-const GUEST_LAYER_DIR: &str = "/usr/local/lib/portal/va";
+const GUEST_LAYER_DIR: &str = "/usr/local/lib/winland/va";
 /// Guest path of the daemon socket; the host side is `<rootfs>/tmp/termux-va`.
 const GUEST_SOCKET: &str = "/tmp/termux-va/termux-va.sock";
 

@@ -1,14 +1,14 @@
-//! KWin tablet mode: the `[Input] TabletMode` entry Portal writes to the desktop user's `kwinrc`.
+//! KWin tablet mode: the `[Input] TabletMode` entry Winland writes to the desktop user's `kwinrc`.
 //!
-//! Under Portal's nested Wayland architecture:
-//! Android InputDevice -> Portal / winit / Smithay -> Wayland -> nested KWin
+//! Under Winland's nested Wayland architecture:
+//! Android InputDevice -> Winland / winit / Smithay -> Wayland -> nested KWin
 //!
 //! KWin's built-in automatic tablet mode detector relies on physical Linux `LibInput::Device`
 //! hardware. In nested mode, KWin never receives physical libinput events, so setting
 //! `[Input] TabletMode=auto` leaves Plasma permanently in desktop mode even when keyboard
 //! and touchpad accessories are disconnected.
 //!
-//! Portal bridges this gap by listening to Android's authoritative `InputManager` device hotplug
+//! Winland bridges this gap by listening to Android's authoritative `InputManager` device hotplug
 //! events and setting `[Input] TabletMode = on | off` in the desktop user's `kwinrc`. In a live
 //! session the IME bridge applies it with `kwriteconfig6 --notify`: KWin's `KConfigWatcher`
 //! acts on that D-Bus notification (not on file changes), recalculates `effectiveTabletMode()`,

@@ -1,6 +1,6 @@
 //! Anland GPU consumer session (Android-only).
 //!
-//! Portal absorbs the reference consumer role (`display_consumer.c`) and the
+//! Winland absorbs the reference consumer role (`display_consumer.c`) and the
 //! daemon role ([`crate::anland::broker`]) in-process. Buffers are owned by
 //! the `ANativeWindow` itself: the session dequeues window slots, hands their
 //! dma-buf fds to the guest KWin (`BUFS_READY`), then per frame
@@ -697,7 +697,7 @@ impl AnlandSession {
     /// # Safety
     ///
     /// `window` must be a valid, current `ANativeWindow*`, and the caller
-    /// must call [`Self::stop`] while it is still valid (Portal's
+    /// must call [`Self::stop`] while it is still valid (Winland's
     /// `suspended()` runs while the lifecycle window is alive).
     pub unsafe fn start(
         window: *mut c_void,

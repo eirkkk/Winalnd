@@ -120,11 +120,11 @@ fn configure_output(backend: &mut crate::android::backend::wayland::WaylandBacke
         .output
         .get_or_insert_with(|| {
             Output::new(
-                "Portal Wayland Compositor".into(),
+                "Winland Wayland Compositor".into(),
                 PhysicalProperties {
                     size: physical_size_mm.into(),
                     subpixel: Subpixel::HorizontalRgb,
-                    make: "Portal".into(),
+                    make: "Winland".into(),
                     model: config::VERSION.into(),
                 },
             )
@@ -386,7 +386,7 @@ fn resume_anland(
                     refresh_mhz
                 );
                 backend.anland = Some(session);
-                // KWin's Portal Stylus takes the pen as a tablet tool; the
+                // KWin's Winland Stylus takes the pen as a tablet tool; the
                 // QPainter path keeps winit's mouse emulation.
                 winit::platform::android::set_stylus_events(true);
             }
@@ -604,7 +604,7 @@ fn forward_anland_input(
                 MouseScrollDelta::PixelDelta(pos) => {
                     // Physical touchpad smooth scroll: finger-source events.
                     // The rebuilt backend emits these with Finger source
-                    // (kinetic) and applies the Portal Touchpad kcminputrc
+                    // (kinetic) and applies the Winland Touchpad kcminputrc
                     // settings; the host sends raw buffer-px deltas and must
                     // not scale or invert (no double application).
                     log::debug!("anland.input finger scroll x={:.1} y={:.1}", pos.x, pos.y);
@@ -838,7 +838,7 @@ impl PolarBearApp {
         };
         if resume_failed {
             self.enter_committed_install_runtime_error(
-                "Portal is installed, but Plasma could not be resumed after Retry Plasma.",
+                "Winland is installed, but Plasma could not be resumed after Retry Plasma.",
             );
         }
     }
@@ -852,7 +852,7 @@ impl PolarBearApp {
             return false;
         }
         self.enter_committed_install_runtime_error(
-            "Portal is installed, but Anland graphics repair failed. Tap Retry Plasma.",
+            "Winland is installed, but Anland graphics repair failed. Tap Retry Plasma.",
         );
         true
     }
@@ -866,7 +866,7 @@ impl PolarBearApp {
                 log::error!("Anland repair did not complete: {reason}");
                 if compose_overlay::is_hidden() {
                     self.enter_committed_install_runtime_error(
-                        "Portal is installed, but Anland graphics repair failed. Tap Retry Plasma.",
+                        "Winland is installed, but Anland graphics repair failed. Tap Retry Plasma.",
                     );
                 }
                 true
@@ -878,8 +878,8 @@ impl PolarBearApp {
                 crate::android::proot::setup::mark_anland_repair_handoff_active();
                 let relaunched = self.relaunch_committed_plasma(
                     event_loop,
-                    "Portal is switching to accelerated graphics…",
-                    "Portal is installed, but Anland graphics could not start. Tap Retry Plasma.",
+                    "Winland is switching to accelerated graphics…",
+                    "Winland is installed, but Anland graphics could not start. Tap Retry Plasma.",
                 );
                 if !relaunched {
                     crate::android::proot::setup::cancel_prepared_anland_launch();
@@ -901,8 +901,8 @@ impl PolarBearApp {
         }
         self.relaunch_committed_plasma(
             event_loop,
-            "Portal is restarting Plasma…",
-            "Portal is installed, but Plasma could not restart after the update. Tap Retry Plasma.",
+            "Winland is restarting Plasma…",
+            "Winland is installed, but Plasma could not restart after the update. Tap Retry Plasma.",
         );
         true
     }
@@ -974,7 +974,7 @@ impl PolarBearApp {
     /// prepared runtime are checked again by the builder; this event is only a
     /// wake after the setup popup has closed, never installation truth.
     fn handle_initial_preferences_handoff(&mut self, event_loop: &ActiveEventLoop) -> bool {
-        // Setup can finish while Portal is in the background, and returning
+        // Setup can finish while Winland is in the background, and returning
         // delivers onStart before the surface exists. Leave the handoff
         // queued; resumed() runs it again once Android hands over the window.
         if self.frontend.android_app.native_window().is_none() {
@@ -993,7 +993,7 @@ impl PolarBearApp {
             &mut self.backend,
             PolarBearBackend::Status(StatusBackend::runtime_error(
                 android_app.clone(),
-                "Portal is applying your initial Plasma preferences…",
+                "Winland is applying your initial Plasma preferences…",
             )),
         );
         drop(old_backend);
@@ -1067,10 +1067,10 @@ impl PolarBearApp {
                 Ok(backend) => backend,
                 Err(error) => {
                     log::error!(
-                    "Committed Portal installation could not build the Wayland backend: {error:#}"
+                    "Committed Winland installation could not build the Wayland backend: {error:#}"
                 );
                     self.enter_committed_install_runtime_error(
-                        "Portal is installed, but Plasma could not start. Tap Retry Plasma.",
+                        "Winland is installed, but Plasma could not start. Tap Retry Plasma.",
                     );
                     return true;
                 }
@@ -1082,9 +1082,9 @@ impl PolarBearApp {
             true
         };
         if resume_failed {
-            log::error!("Committed Portal installation could not resume Wayland");
+            log::error!("Committed Winland installation could not resume Wayland");
             self.enter_committed_install_runtime_error(
-                "Portal is installed, but Plasma could not start. Tap Retry Plasma.",
+                "Winland is installed, but Plasma could not start. Tap Retry Plasma.",
             );
             return true;
         }
@@ -1130,7 +1130,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                 // Launch routing on the existing durable setup marker: a
                 // status backend means provisioning is still pending, so the
                 // polished first-install intro shows unchanged; a Wayland
-                // backend means Portal is already installed, so the minimal
+                // backend means Winland is already installed, so the minimal
                 // Return to Plasma screen shows through the same overlay,
                 // transition and veil. Nothing is written here; merely
                 // launching never completes setup.
@@ -1239,7 +1239,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
         if resume_failed {
             if anland_resume {
                 self.enter_committed_install_runtime_error(
-                    "Portal is installed, but Anland could not reattach to the Android surface. Tap Retry Plasma.",
+                    "Winland is installed, but Anland could not reattach to the Android surface. Tap Retry Plasma.",
                 );
             } else {
                 self.enter_runtime_error(
@@ -1343,18 +1343,18 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             return;
         };
 
-        if _event == AppUserEvent::PortalControlsOpened {
+        if _event == AppUserEvent::WinlandControlsOpened {
             if let Some(session) = backend.anland.as_ref() {
                 session.release_surface_inputs();
             }
             backend.release_guest_input();
             if let Err(error) = ime::hide(&backend.android_app) {
-                log::warn!("Could not hide guest keyboard for Portal controls: {error}");
+                log::warn!("Could not hide guest keyboard for Winland controls: {error}");
             }
         }
 
         if let Some(show) = ime::take_visibility_request() {
-            log::info!("Portal event loop: applying ime visibility request show={show}");
+            log::info!("Winland event loop: applying ime visibility request show={show}");
             let result = if show {
                 ime::show(&backend.android_app)
             } else {
@@ -1363,7 +1363,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             if let Err(error) = result {
                 log::warn!("Could not update Android software-keyboard visibility: {error}");
             } else {
-                log::info!("Portal event loop: ime visibility updated successfully show={show}");
+                log::info!("Winland event loop: ime visibility updated successfully show={show}");
             }
         }
 
@@ -1585,7 +1585,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
         }
         if runtime_failed {
             self.enter_committed_install_runtime_error(
-                "Portal is installed, but Wayland lost its renderer. Tap Retry Plasma.",
+                "Winland is installed, but Wayland lost its renderer. Tap Retry Plasma.",
             );
         }
     }

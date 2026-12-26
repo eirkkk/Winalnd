@@ -61,7 +61,7 @@ pub struct WaylandBackend {
     /// Whether the current touchscreen gesture has emitted its first scroll frame.
     pub touch_scroll_started: bool,
     /// This gesture is owned exclusively by the real Wayland touch protocol.
-    /// It must never also enter Portal's pointer-emulation fallback.
+    /// It must never also enter Winland's pointer-emulation fallback.
     pub native_touch_active: bool,
     /// Prefer native `wl_touch` when KWin has actually bound it. An app-private
     /// `touch-mode` file containing `pointer` selects the compatibility path.

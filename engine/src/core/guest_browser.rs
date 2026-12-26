@@ -1,5 +1,5 @@
 //! Browser defaults inside the guest: which browser is the default, and
-//! Portal's Firefox preferences for every Firefox a user can install.
+//! Winland's Firefox preferences for every Firefox a user can install.
 //!
 //! The image ships Mozilla's own `firefox` (from packages.mozilla.org, into
 //! `/usr/lib/firefox`); older images shipped Debian's `firefox-esr`, and
@@ -16,9 +16,9 @@
 //! emulates the namespaces it asks for.
 //!
 //! dpkg leaves files it does not own alone on upgrade and reinstall, so these
-//! normally survive; a browser installed *after* Portal's last launch does
-//! not have them yet. `portal-firefox-prefs`, run by dpkg after every
-//! install/upgrade/removal, closes that gap without restarting Portal.
+//! normally survive; a browser installed *after* Winland's last launch does
+//! not have them yet. `winland-firefox-prefs`, run by dpkg after every
+//! install/upgrade/removal, closes that gap without restarting Winland.
 
 use std::fs;
 use std::io;
@@ -26,12 +26,12 @@ use std::path::{Path, PathBuf};
 
 /// Firefox reads `general.config.filename` from here, so this file only
 /// points at the real config.
-pub const AUTOCONFIG_JS: &str = r#"pref("general.config.filename", "localdesktop.cfg");
+pub const AUTOCONFIG_JS: &str = r#"pref("general.config.filename", "winland.cfg");
 pref("general.config.obscure_value", 0);
 pref("general.config.sandbox_enabled", false);
 "#;
 
-pub const FIREFOX_CFG: &str = r#"// Auto updated by Portal on each startup, do not edit manually
+pub const FIREFOX_CFG: &str = r#"// Auto updated by Winland on each startup, do not edit manually
 // Project Anland GPU compositing (see src/android/anland/mod.rs): there is
 // no DRM render node in PRoot, so Firefox's gfxInfo concludes SOFTWARE_GL
 // and blocklists hardware compositing — even though real Adreno contexts
@@ -49,12 +49,12 @@ defaultPref("layers.gpu-process.enabled", false);
 // Render at KWin's fractional scale (2.5 on the Pad 3) rather than the next
 // integer (3) that KWin then scales down: fewer pixels, and sharp.
 defaultPref("widget.wayland.fractional-scale.enabled", true);
-// Portal already makes Firefox the default browser (/etc/xdg/mimeapps.list).
+// Winland already makes Firefox the default browser (/etc/xdg/mimeapps.list).
 // Its own "make default" writes a userapp-*.desktop that the panel cannot
 // match to the Firefox window (see repair_user_default_browser), so don't ask.
 defaultPref("browser.shell.checkDefaultBrowser", false);
 defaultPref("browser.shell.skipDefaultBrowserCheckOnFirstRun", true);
-// Android ends Portal by killing every process, so Firefox never shuts down
+// Android ends Winland by killing every process, so Firefox never shuts down
 // cleanly and each start is a crash recovery. After two in a row, or when the
 // last session is over six hours old, Firefox replaces the tabs with "Sorry,
 // we're having trouble getting your pages back"; restore them instead, like a
@@ -124,19 +124,19 @@ defaultPref("dom.webgpu.enabled", true);
 "#;
 
 /// Directories under `usr/lib` prepared even before the browser is installed,
-/// so the two browsers Portal knows always have their config.
+/// so the two browsers Winland knows always have their config.
 const ALWAYS_PREPARED: [&str; 2] = ["firefox", "firefox-esr"];
 
-/// Portal's copy of the two files, which the dpkg hook copies into each
+/// Winland's copy of the two files, which the dpkg hook copies into each
 /// browser directory it finds.
-pub const PREFS_SHARE_DIR: &str = "usr/local/share/portal/firefox";
-pub const PREFS_HOOK_SCRIPT_PATH: &str = "usr/local/bin/portal-firefox-prefs";
-pub const PREFS_HOOK_SCRIPT: &str = include_str!("../../assets/portal-firefox-prefs.sh");
+pub const PREFS_SHARE_DIR: &str = "usr/local/share/upstream/firefox";
+pub const PREFS_HOOK_SCRIPT_PATH: &str = "usr/local/bin/winland-firefox-prefs";
+pub const PREFS_HOOK_SCRIPT: &str = include_str!("../../assets/winland-firefox-prefs.sh");
 /// dpkg only reads `dpkg.cfg.d` entries named with letters, digits, `_` and `-`.
-pub const DPKG_HOOK_CONF_PATH: &str = "etc/dpkg/dpkg.cfg.d/portal-firefox-prefs";
+pub const DPKG_HOOK_CONF_PATH: &str = "etc/dpkg/dpkg.cfg.d/winland-firefox-prefs";
 pub const DPKG_HOOK_CONF: &str =
-    "# Managed by Portal: re-apply Portal's Firefox preferences after every dpkg run.\n\
-post-invoke=/usr/local/bin/portal-firefox-prefs\n";
+    "# Managed by Winland: re-apply Winland's Firefox preferences after every dpkg run.\n\
+post-invoke=/usr/local/bin/winland-firefox-prefs\n";
 
 /// Every Firefox directory to configure: the two always-prepared ones plus any
 /// other `usr/lib/firefox*` that holds a Mozilla browser (`application.ini`,
@@ -227,13 +227,13 @@ fn set_mode(_: &Path, _: u32) -> io::Result<()> {
     Ok(())
 }
 
-/// Install Portal's Firefox autoconfig into every Firefox directory. Runs on
+/// Install Winland's Firefox autoconfig into every Firefox directory. Runs on
 /// every launch, so a browser installed or replaced since is picked up.
 pub fn sync_firefox_config(fs_root: &Path) {
     for dir in firefox_install_dirs(fs_root) {
         for (path, contents) in [
             (dir.join("defaults/pref/autoconfig.js"), AUTOCONFIG_JS),
-            (dir.join("localdesktop.cfg"), FIREFOX_CFG),
+            (dir.join("winland.cfg"), FIREFOX_CFG),
         ] {
             if let Err(error) = write_if_changed(&path, contents, None) {
                 log::warn!(
@@ -251,7 +251,7 @@ pub fn sync_firefox_prefs_hook(fs_root: &Path) {
     let share = fs_root.join(PREFS_SHARE_DIR);
     for (path, contents, mode) in [
         (share.join("autoconfig.js"), AUTOCONFIG_JS, None),
-        (share.join("localdesktop.cfg"), FIREFOX_CFG, None),
+        (share.join("winland.cfg"), FIREFOX_CFG, None),
         (
             fs_root.join(PREFS_HOOK_SCRIPT_PATH),
             PREFS_HOOK_SCRIPT,
@@ -277,7 +277,7 @@ pub fn sync_firefox_prefs_hook(fs_root: &Path) {
 /// in `~/.config/mozilla/firefox`; move them over unless `~/.mozilla/firefox`
 /// already has profiles of its own.
 ///
-/// Android ends Portal by killing it, so Firefox and Thunderbird leave their
+/// Android ends Winland by killing it, so Firefox and Thunderbird leave their
 /// `lock` symlink (`<ip>:+<pid>`) behind. Mozilla treats the profile as in
 /// use while any process has that pid, and Android reuses pids, so a later
 /// start could refuse with "already running".
@@ -295,11 +295,11 @@ pub fn repair_mozilla_profiles(fs_root: &Path) {
     }
 }
 
-const USER_JS_BEGIN: &str = "// BEGIN Portal preferences (rewritten on every Portal start)";
-const USER_JS_END: &str = "// END Portal preferences";
+const USER_JS_BEGIN: &str = "// BEGIN Winland preferences (rewritten on every Winland start)";
+const USER_JS_END: &str = "// END Winland preferences";
 
-/// Portal's Firefox preferences as `user.js` lines.
-fn portal_user_js_block() -> String {
+/// Winland's Firefox preferences as `user.js` lines.
+fn winland_user_js_block() -> String {
     let mut block = format!("{USER_JS_BEGIN}\n");
     for line in FIREFOX_CFG.lines() {
         if let Some(rest) = line.strip_prefix("defaultPref(") {
@@ -313,7 +313,7 @@ fn portal_user_js_block() -> String {
     block
 }
 
-/// `user_js` with Portal's block replaced by `block` (or appended), keeping
+/// `user_js` with Winland's block replaced by `block` (or appended), keeping
 /// everything the user wrote around it.
 fn merge_user_js(user_js: &str, block: &str) -> String {
     let mut kept = String::new();
@@ -332,7 +332,7 @@ fn merge_user_js(user_js: &str, block: &str) -> String {
             kept.push('\n');
         }
     }
-    // A BEGIN whose END was deleted: only Portal's own lines are dropped, the
+    // A BEGIN whose END was deleted: only Winland's own lines are dropped, the
     // user's lines after it are kept.
     for line in unclosed {
         if !block.lines().any(|managed| managed == line) {
@@ -408,7 +408,7 @@ fn gecko_profiles(root: &Path) -> Vec<PathBuf> {
     profiles
 }
 
-/// Give every Gecko browser profile Portal's Firefox preferences through a
+/// Give every Gecko browser profile Winland's Firefox preferences through a
 /// managed block in its `user.js`. The autoconfig in `sync_firefox_config`
 /// only reaches browsers installed under `/usr/lib`; Flatpaks (Zen, Firefox,
 /// LibreWolf), tarball installs and forks read their prefs from elsewhere.
@@ -425,7 +425,7 @@ pub fn sync_gecko_profiles(fs_root: &Path) {
             gecko_profile_roots(&app.path(), &mut roots);
         }
     }
-    let block = portal_user_js_block();
+    let block = winland_user_js_block();
     for root in roots {
         for profile in gecko_profiles(&root) {
             let path = profile.join("user.js");
@@ -503,7 +503,7 @@ pub fn default_applications() -> String {
         .map(|id| format!("{id};"))
         .collect();
     let mut text = String::from(
-        "# Managed by Portal: system-wide default applications.\n\
+        "# Managed by Winland: system-wide default applications.\n\
 # Override per user in ~/.config/mimeapps.list (System Settings > Default Applications).\n\
 [Default Applications]\n",
     );
@@ -538,7 +538,7 @@ application/vnd.openxmlformats-officedocument.presentationml.presentation=libreo
 /// icon instead of Firefox. Entries naming an app that is not installed are
 /// ignored by the spec, so the same defaults hold for every selection.
 ///
-/// A file that Portal did not write (no `# Managed by Portal` header) is
+/// A file that Winland did not write (no `# Managed by Winland` header) is
 /// never touched.
 pub fn sync_default_applications(fs_root: &Path) {
     let defaults = default_applications();
@@ -547,9 +547,9 @@ pub fn sync_default_applications(fs_root: &Path) {
     if current.as_deref() == Some(defaults.as_str()) {
         return;
     }
-    if current.is_some_and(|text| !text.starts_with("# Managed by Portal")) {
+    if current.is_some_and(|text| !text.starts_with("# Managed by Winland")) {
         log::warn!(
-            "{} is not Portal-managed; leaving it untouched",
+            "{} is not Winland-managed; leaving it untouched",
             path.display()
         );
         return;
@@ -662,7 +662,7 @@ mod tests {
 
     #[test]
     fn unclosed_portal_block_keeps_the_users_lines() {
-        let block = portal_user_js_block();
+        let block = winland_user_js_block();
         let managed = block.lines().nth(1).unwrap();
         let user_js = format!(
             "user_pref(\"a\", 1);\n{USER_JS_BEGIN}\n{managed}\nuser_pref(\"b\", 2);\n"

@@ -8,7 +8,7 @@ import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityEvent;
 
 public class WinlandKeyboardAccessibilityService extends AccessibilityService {
-    private static final String TAG = "LocalDesktopA11y";
+    private static final String TAG = "WinlandA11y";
 
     static {
         System.loadLibrary("winland_desktop");

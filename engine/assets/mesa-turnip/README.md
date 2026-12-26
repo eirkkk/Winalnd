@@ -5,7 +5,7 @@
 `dev/adreno-main` 71160a88 (2026-10-08: KGSL Present wait-fence and native
 BO fixes, A850) merged with upstream Mesa main 1f495287 (2026-10-12).
 
-Upstream main brings the KGSL fixes Portal used to carry or lacked:
+Upstream main brings the KGSL fixes Winland used to carry or lacked:
 e984ef29 (fence polls sent WAITTIMESTAMP with timeout 0, which KGSL treats
 as "wait forever", so wgpu/VKD3D-Proton polls blocked until the GPU idled)
 and 1da50a1b (a submit waiting on both a timestamp and a sync file

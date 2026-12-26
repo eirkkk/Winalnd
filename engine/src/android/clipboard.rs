@@ -172,7 +172,7 @@ fn write_text_inner<'local>(
         ));
     }
     let label = env
-        .new_string("Portal")
+        .new_string("Winland")
         .map_err(|error| jni_error("create clipboard label", error))?;
     let contents = env
         .new_string(text)
@@ -218,7 +218,7 @@ pub fn write_text(android_app: &AndroidApp, text: &str) -> Result<(), ClipboardE
 /// stalling frame dispatch and presentation.
 ///
 /// Ordering: the worker reads only after Android reports a primary-clip change
-/// (`ClipboardWatch.kt`, delivered only while Portal is focused) or after a
+/// (`ClipboardWatch.kt`, delivered only while Winland is focused) or after a
 /// resume / focus regain. It does not read at startup: Android 13 shows its
 /// clipboard preview whenever an app reads the clipboard, so an initial read
 /// put a clipboard card over Plasma during every launch. External changes are

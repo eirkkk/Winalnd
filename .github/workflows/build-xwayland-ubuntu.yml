@@ -71,7 +71,7 @@ jobs:
           ccache --zero-stats || true
 
       - name: Check out pinned lfdevs xwayland source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: lfdevs/xwayland
           ref: ${{ env.LFDEVS_XWAYLAND_TAG }}

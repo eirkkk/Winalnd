@@ -184,7 +184,7 @@ class WinlandService : LifecycleService() {
             // usb spec"). This copy is a few small files, so do it inline.
             stageSessionFiles(File(getUnifiedRootfsDir(activeDistroId)))
 
-            // The Anland relay/broker now lives inside Portal's Rust engine
+            // The Anland relay/broker now lives inside Winland's Rust engine
             // (libwinland_desktop.so android_main) when the WinlandDesktopActivity host
             // starts. Do NOT start the legacy host daemon: it would bind the
             // same display.sock and the Rust broker would fail with EADDRINUSE.
@@ -251,11 +251,11 @@ class WinlandService : LifecycleService() {
                         } else {
                             setGuestAudioMode(audioRootfs, "pipewire")
                         }
-                        // Hardware GL: the Debian runtime already ships Portal's
+                        // Hardware GL: the Debian runtime already ships Winland's
                         // patched Mesa overlay (KGSL winsys + Turnip), so the
                         // pinned layer is only fetched when the guest really
                         // lacks it.
-                        // Always use Portal's pinned 26.3 Mesa KGSL layer. The
+                        // Always use Winland's pinned 26.3 Mesa KGSL layer. The
                         // distro's newer 27.0 stack reports FD650 but runs the
                         // GPU path far slower (glmark2 ~252 vs ~1239, vkmark
                         // ~410 vs ~3324 on the same phone), so "newer" was not
@@ -265,8 +265,8 @@ class WinlandService : LifecycleService() {
                             Log.w(TAG, "Mesa KGSL layer install failed - session stays on llvmpipe")
                         }
                         Log.i(TAG, "Mesa KGSL layer ready=$mesaReady")
-                        // Camera: Portal's lazy V4L2 front, bound into the guest
-                        // as /usr/local/lib/winland-guest/portal-v4l2.so.
+                        // Camera: Winland's lazy V4L2 front, bound into the guest
+                        // as /usr/local/lib/winland-guest/winland-v4l2.so.
                         ensureGuestLibs(audioRootfs)
                         // Hardware video decoding (termux-va): the MediaCodec
                         // daemon plus the pinned VA driver for the guest.
@@ -276,7 +276,7 @@ class WinlandService : LifecycleService() {
                         // Camera bridge: expose the Android camera to the guest.
                         // PipeWire (when it started) already publishes every
                         // lens as a Video/Source node and the guest reaches it
-                        // through portal-v4l2/libpw-v4l2. Camera2 allows one
+                        // through winland-v4l2/libpw-v4l2. Camera2 allows one
                         // client per lens, so the legacy TCP bridge must stay
                         // off in that case or it would starve PipeWire.
                         val pipewireAudio = runCatching {
@@ -321,7 +321,7 @@ class WinlandService : LifecycleService() {
         SessionStager.ensureGuestLibs(this, rootfsDir)
 
     /**
-     * True when the guest already carries a KGSL-capable Mesa stack (Portal's
+     * True when the guest already carries a KGSL-capable Mesa stack (Winland's
      * Debian runtime installs `dri/kgsl_dri.so` plus the versioned libgallium
      * core next to their matching EGL/GLX/gbm). Binding the older pinned layer
      * the older pinned layer over that would downgrade a working stack, so

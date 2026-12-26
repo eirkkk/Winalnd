@@ -171,7 +171,7 @@ fn guest_state_dir() -> PathBuf {
     use crate::core::runtime::LinuxRuntime;
     crate::android::runtime::proot::PRootRuntime::active()
         .rootfs_path()
-        .join("var/lib/localdesktop")
+        .join("var/lib/winland")
 }
 
 fn guest_session_state_dir() -> PathBuf {
@@ -584,7 +584,7 @@ fn kgsl_device_info() -> String {
     )
 }
 
-/// What the device is, so a report from hardware Portal was never tried on
+/// What the device is, so a report from hardware Winland was never tried on
 /// says so: Android build, SoC, kernel, GPU and the renderer in use.
 fn device_report() -> String {
     let mut report = String::new();
@@ -652,7 +652,7 @@ fn device_report() -> String {
 /// logs or identifiers, only what kind of device and build this is. Probes the
 /// GPU and may run the engine's first probe, so never on the main thread.
 #[no_mangle]
-pub extern "system" fn Java_com_winland_server_desktop_WinlandPortalReport_nativeSummary(
+pub extern "system" fn Java_com_winland_server_desktop_WinlandWinlandReport_nativeSummary(
     env: JNIEnv,
     _class: JObject,
 ) -> jni::sys::jstring {
@@ -666,7 +666,7 @@ pub extern "system" fn Java_com_winland_server_desktop_WinlandPortalReport_nativ
     }
 }
 
-/// The hardware codecs Android lists, from `PortalReport`: which decoders a
+/// The hardware codecs Android lists, from `WinlandReport`: which decoders a
 /// chip really has is what the video path needs to know from new devices.
 fn hardware_codecs(env: &mut JNIEnv, android_app: &AndroidApp) -> Result<String, String> {
     let activity = unsafe { JObject::from_raw(android_app.activity_as_ptr() as *mut _jobject) };
@@ -680,7 +680,7 @@ fn hardware_codecs(env: &mut JNIEnv, android_app: &AndroidApp) -> Result<String,
         .and_then(|value| value.l())
         .map_err(|error| error.to_string())?;
     let name = env
-        .new_string("com.winland.server.desktop.WinlandPortalReport")
+        .new_string("com.winland.server.desktop.WinlandWinlandReport")
         .map_err(|error| error.to_string())?;
     let class = env
         .call_method(
@@ -706,14 +706,14 @@ fn hardware_codecs(env: &mut JNIEnv, android_app: &AndroidApp) -> Result<String,
 }
 
 /// Build one bounded, shareable diagnostics archive.  Only app diagnostics
-/// and the guest's Portal state directory are included; unrelated user
+/// and the guest's Winland state directory are included; unrelated user
 /// files in the guest are never traversed.
 pub fn export_archive(codecs: &str) -> Result<PathBuf, String> {
     let paths = paths().ok_or_else(|| "Diagnostics are not initialized yet".to_string())?;
     let _ = fs::create_dir_all(&paths.archive_dir);
     let archive = paths
         .archive_dir
-        .join(format!("localdesktop-diagnostics-{}.zip", now_ms()));
+        .join(format!("winland-diagnostics-{}.zip", now_ms()));
     let file = File::create(&archive).map_err(|error| error.to_string())?;
     let mut writer = ZipWriter::new(file);
     let mut total = 0;
@@ -756,14 +756,14 @@ pub fn export_archive(codecs: &str) -> Result<PathBuf, String> {
     let root = runtime.rootfs_path();
     let mut guest_state_status = "absent";
     if let Some(guest_state) =
-        guest_diagnostic_path(root, Path::new("var/lib/localdesktop")).filter(|path| path.is_dir())
+        guest_diagnostic_path(root, Path::new("var/lib/winland")).filter(|path| path.is_dir())
     {
         guest_state_status = "present";
         add_tree(
             &mut writer,
             &guest_state,
             &guest_state,
-            "guest/localdesktop",
+            "guest/winland",
             &mut total,
         )
         .map_err(|error| error.to_string())?;
@@ -778,7 +778,7 @@ pub fn export_archive(codecs: &str) -> Result<PathBuf, String> {
     };
     if let Some(helper_log) = guest_diagnostic_path(
         root,
-        &home.join(".local/state/localdesktop/initial-appearance.log"),
+        &home.join(".local/state/winland/initial-appearance.log"),
     ) {
         add_file(
             &mut writer,
@@ -796,7 +796,7 @@ pub fn export_archive(codecs: &str) -> Result<PathBuf, String> {
         .map_err(|error| error.to_string())?;
 
     let metadata = format!(
-        "Portal diagnostics\nversion={VERSION}\ntimestamp_ms={}\narch={}\nrootfs={}\nguest_state={guest_state_status}\nbytes={}\n",
+        "Winland diagnostics\nversion={VERSION}\ntimestamp_ms={}\narch={}\nrootfs={}\nguest_state={guest_state_status}\nbytes={}\n",
         now_ms(),
         std::env::consts::ARCH,
         root.display(),
@@ -851,7 +851,7 @@ pub fn export_and_share_in_background(
     std::thread::spawn(move || {
         let (ok, message) = match export_and_share(&android_app) {
             // The share sheet is open; the archive was also published to Downloads.
-            Ok(_) => (true, "Saved to Download/Portal".to_string()),
+            Ok(_) => (true, "Saved to Download/Winland".to_string()),
             Err(error) => {
                 log::warn!("Failed to export diagnostics: {error}");
                 (false, format!("Export failed: {error}"))
@@ -1069,10 +1069,10 @@ fn share_file(env: &mut JNIEnv, android_app: &AndroidApp, path: &Path) -> Result
     let display_name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "localdesktop-diagnostics.zip".to_string());
+        .unwrap_or_else(|| "winland-diagnostics.zip".to_string());
     put_content_string(env, &values, "_display_name", &display_name)?;
     put_content_string(env, &values, "mime_type", "application/zip")?;
-    put_content_string(env, &values, "relative_path", "Download/Portal")?;
+    put_content_string(env, &values, "relative_path", "Download/Winland")?;
     put_content_int(env, &values, "is_pending", 1)?;
     let uri = env
         .call_method(
@@ -1152,7 +1152,7 @@ fn share_file(env: &mut JNIEnv, android_app: &AndroidApp, path: &Path) -> Result
         )
         .map_err(|error| error.to_string())?;
         let clip_label = env
-            .new_string("Portal diagnostics")
+            .new_string("Winland diagnostics")
             .map_err(|error| error.to_string())?;
         let clip_data = env
             .call_static_method(
@@ -1178,7 +1178,7 @@ fn share_file(env: &mut JNIEnv, android_app: &AndroidApp, path: &Path) -> Result
         )
         .map_err(|error| error.to_string())?;
         let chooser_title = env
-            .new_string("Share Portal diagnostics")
+            .new_string("Share Winland diagnostics")
             .map_err(|error| error.to_string())?;
         let chooser = env
             .call_static_method(
@@ -1216,11 +1216,11 @@ mod tests {
         let child = root.join("nested").join("log.txt");
         let relative = child.strip_prefix(root).unwrap();
         let archive_name = format!(
-            "guest/localdesktop/{}",
+            "guest/winland/{}",
             relative.to_string_lossy().replace('\\', "/")
         );
         assert!(!archive_name.contains(".."));
-        assert!(archive_name.starts_with("guest/localdesktop/"));
+        assert!(archive_name.starts_with("guest/winland/"));
     }
 
     #[test]

@@ -6,8 +6,8 @@
 //! printed only a header and "Unable to get system boot time", `uptime`,
 //! `htop`, Python's psutil and Plasma's System Monitor failed or showed
 //! nothing; bubblewrap (Flatpak, Discover) stopped at "Can't read
-//! /proc/sys/kernel/overflowuid". Portal binds generated files over those paths. Uptime and boot
-//! time are exact; CPU time is what Portal's own processes (the desktop and
+//! /proc/sys/kernel/overflowuid". Winland binds generated files over those paths. Uptime and boot
+//! time are exact; CPU time is what Winland's own processes (the desktop and
 //! everything in it) used, since nothing else is visible to the app; the
 //! load average follows their runnable count.
 //!
@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 
-/// Files Portal generates, relative to its fake-proc directory, with the
+/// Files Winland generates, relative to its fake-proc directory, with the
 /// guest path each is bound over.
 pub const FILES: [(&str, &str); 11] = [
     ("stat", "/proc/stat"),
@@ -58,7 +58,7 @@ pub struct ProcessSample {
     pub runnable: bool,
 }
 
-/// Parse the fields Portal needs from a `/proc/<pid>/stat` line.
+/// Parse the fields Winland needs from a `/proc/<pid>/stat` line.
 pub fn parse_process_stat(pid: u32, line: &str) -> Option<ProcessSample> {
     // The command name may contain spaces and parentheses; fields resume
     // after the last ')'.

@@ -5,9 +5,9 @@ import android.content.Context
 import android.util.Log
 
 /** Tells native code when Android's primary clip changes, so a copy made
- * while Portal stays focused reaches the guest without polling. */
+ * while Winland stays focused reaches the guest without polling. */
 object WinlandClipboardWatch {
-    private const val TAG = "PortalClipboard"
+    private const val TAG = "WinlandClipboard"
 
     @JvmStatic private external fun nativeClipChanged()
 
@@ -17,7 +17,7 @@ object WinlandClipboardWatch {
      * Re-read Android's clipboard after returning to the desktop.
      *
      * Android only delivers [addPrimaryClipChangedListener] changes to the
-     * focused app, so a copy made in another app while Portal was backgrounded
+     * focused app, so a copy made in another app while Winland was backgrounded
      * is missed. Calling this on resume/focus regain wakes the native worker
      * for one prompt read (with retries while Android's focus bookkeeping
      * catches up).

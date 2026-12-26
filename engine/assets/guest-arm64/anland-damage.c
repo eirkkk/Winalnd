@@ -10,7 +10,7 @@
  *
  * Every scene repaint request funnels through the exported
  *   KWin::RenderLoop::scheduleRepaint(Item *, RenderLayer *, OutputLayer *)
- * and Portal's libkwin is linked without -Bsymbolic, so its internal calls go
+ * and Winland's libkwin is linked without -Bsymbolic, so its internal calls go
  * through the PLT and are interposable. Surface commits, effect animations,
  * cursor and layer repaints pass a non-null item/layer; the Anland backend's
  * own per-select scheduleRepaint() passes all nulls and is NOT forwarded
@@ -24,7 +24,7 @@
  * (host not listening, socket gone) is silent and retried at most once per
  * second: without the host listener KWin behaves exactly as before.
  *
- * Preloaded ONLY in Anland sessions (see localdesktop-kwin-wrapper-v2.sh).
+ * Preloaded ONLY in Anland sessions (see winland-kwin-wrapper-v2.sh).
  *
  *   clang --target=aarch64-linux-gnu -fuse-ld=lld -nostdlib -shared -fPIC \
  *       --sysroot=target/guest-support-sysroot \

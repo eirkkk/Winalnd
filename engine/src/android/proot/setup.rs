@@ -67,7 +67,7 @@ pub struct SetupOptions {
 /// Wayland backend.
 pub type SetupCompletionCallback = Arc<dyn Fn() + Send + Sync + 'static>;
 
-const KWIN_WRAPPER: &str = include_str!("../../../assets/localdesktop-kwin-wrapper-v2.sh");
+const KWIN_WRAPPER: &str = include_str!("../../../assets/winland-kwin-wrapper-v2.sh");
 /// Dolphin's first window intermittently hangs on XCB: XWayland
 /// presentation sometimes never presents the first frame (empty/
 /// transparent window that KWin eventually marks Not Responding),
@@ -103,12 +103,12 @@ exec /usr/bin/dolphin "$@"
 const KWIN_SCRIPT_BORDERLESS_FULLSCREEN: [(&str, &str); 2] = [
     (
         "metadata.json",
-        include_str!("../../../assets/kwin-scripts/portal-borderless-fullscreen/metadata.json"),
+        include_str!("../../../assets/kwin-scripts/winland-borderless-fullscreen/metadata.json"),
     ),
     (
         "contents/code/main.js",
         include_str!(
-            "../../../assets/kwin-scripts/portal-borderless-fullscreen/contents/code/main.js"
+            "../../../assets/kwin-scripts/winland-borderless-fullscreen/contents/code/main.js"
         ),
     ),
 ];
@@ -118,12 +118,12 @@ const KWIN_SCRIPT_BORDERLESS_FULLSCREEN: [(&str, &str); 2] = [
 const KWIN_SCRIPT_SCREENCAST_DIALOG_FIT: [(&str, &str); 2] = [
     (
         "metadata.json",
-        include_str!("../../../assets/kwin-scripts/portal-screencast-dialog-fit/metadata.json"),
+        include_str!("../../../assets/kwin-scripts/winland-screencast-dialog-fit/metadata.json"),
     ),
     (
         "contents/code/main.js",
         include_str!(
-            "../../../assets/kwin-scripts/portal-screencast-dialog-fit/contents/code/main.js"
+            "../../../assets/kwin-scripts/winland-screencast-dialog-fit/contents/code/main.js"
         ),
     ),
 ];
@@ -164,14 +164,14 @@ for src in /usr/share/applications/*.desktop /usr/local/share/applications/*.des
 
     dst="$target_dir/$(basename "$src")"
     # Existing user entries belong to the user. Session startup migrates
-    # unchanged Portal copies after checking their complete vendor source.
+    # unchanged Winland copies after checking their complete vendor source.
     if [ -e "$dst" ] || [ -L "$dst" ]; then
         continue
     fi
 
     tmp="$dst.portal-tmp.$$"
     if ! awk -v electron="$electron" -v no_sandbox="$no_sandbox" '
-        /^\[Desktop Entry\]/ && !seen { print; print "X-LocalDesktop-NoSandbox=true"; seen = 1; next }
+        /^\[Desktop Entry\]/ && !seen { print; print "X-Winland-NoSandbox=true"; seen = 1; next }
         /^Exec=/ {
             if (no_sandbox == 1 && index($0, "--no-sandbox") == 0)
                 sub(/^Exec=[^ ]+/, "& --no-sandbox")
@@ -180,59 +180,55 @@ for src in /usr/share/applications/*.desktop /usr/local/share/applications/*.des
             # The bare name also spots a --disable-wayland-ime the user chose.
             if (index($0, "wayland-ime") == 0)
                 sub(/^Exec=[^ ]+/, "& --enable-wayland-ime --wayland-text-input-version=3")
-            # KDE confirms each portal global-shortcut session by opening
-            # System Settings over the app on launch.
-            if (index($0, "--disable-features=") == 0)
-                sub(/^Exec=[^ ]+/, "& --disable-features=GlobalShortcutsPortal")
         }
         { print }
     ' "$src" > "$tmp" || ! chmod 0644 "$tmp" || ! mv -n "$tmp" "$dst"; then
         rm -f "$tmp"
-        printf 'Failed to update Portal desktop integration for %s\n' "$src" >&2
+        printf 'Failed to update Winland desktop integration for %s\n' "$src" >&2
     fi
     rm -f "$tmp"
 done
 "#;
-const CHROMIUM_WAYLAND_IME: &str = r#"# Portal: report text fields to the input method (Android keyboard) on Wayland.
+const CHROMIUM_WAYLAND_IME: &str = r#"# Winland: report text fields to the input method (Android keyboard) on Wayland.
 export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --enable-wayland-ime --wayland-text-input-version=3"
 "#;
-const PLASMA_LAUNCHER: &str = include_str!("../../../assets/localdesktop-startplasma.sh");
-const PORTAL_PING: &str = include_str!("../../../assets/portal-ping.sh");
+const PLASMA_LAUNCHER: &str = include_str!("../../../assets/winland-startplasma.sh");
+const WINLAND_PING: &str = include_str!("../../../assets/winland-ping.sh");
 const PLASMASHELL_SUPERVISOR: &str =
-    include_str!("../../../assets/localdesktop-plasmashell-supervisor.sh");
-const RECOVERY_LAUNCHER: &str = include_str!("../../../assets/localdesktop-recovery.sh");
-const RETRY_PLASMA: &str = include_str!("../../../assets/localdesktop-retry-plasma.sh");
-const PREPARE_DESKTOP_LOGIN: &str = include_str!("../../../assets/localdesktop-prepare-login.py");
-const SYSTEM_CACHES: &str = include_str!("../../../assets/localdesktop-system-caches.sh");
+    include_str!("../../../assets/winland-plasmashell-supervisor.sh");
+const RECOVERY_LAUNCHER: &str = include_str!("../../../assets/winland-recovery.sh");
+const RETRY_PLASMA: &str = include_str!("../../../assets/winland-retry-plasma.sh");
+const PREPARE_DESKTOP_LOGIN: &str = include_str!("../../../assets/winland-prepare-login.py");
+const SYSTEM_CACHES: &str = include_str!("../../../assets/winland-system-caches.sh");
 const PIPEWIRE_CLIENT_NO_RT: &str =
-    include_str!("../../../assets/localdesktop-pipewire-client-no-rt.conf");
+    include_str!("../../../assets/winland-pipewire-client-no-rt.conf");
 const PIPEWIRE_CLIENT_NO_RT_PATHS: [&str; 2] = [
-    "etc/pipewire/client.conf.d/90-localdesktop-no-rt.conf",
-    "etc/pipewire/client-rt.conf.d/90-localdesktop-no-rt.conf",
+    "etc/pipewire/client.conf.d/90-winland-no-rt.conf",
+    "etc/pipewire/client-rt.conf.d/90-winland-no-rt.conf",
 ];
-const INITIAL_APPEARANCE_PLAN: &str = "var/lib/localdesktop/initial-setup-plan-v2";
-const INITIAL_APPEARANCE_PROOF: &str = ".local/state/localdesktop/initial-setup-proof-v2";
+const INITIAL_APPEARANCE_PLAN: &str = "var/lib/winland/initial-setup-plan-v2";
+const INITIAL_APPEARANCE_PROOF: &str = ".local/state/winland/initial-setup-proof-v2";
 const INITIAL_APPEARANCE_HANDOFF_TIMEOUT: Duration = Duration::from_secs(240);
 const INITIAL_APPEARANCE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const KONSOLE_CONFIG: &str = include_str!("../../../assets/konsole/konsolerc");
-const KONSOLE_PROFILE: &str = include_str!("../../../assets/konsole/LocalDesktop.profile");
+const KONSOLE_PROFILE: &str = include_str!("../../../assets/konsole/Winland.profile");
 const CRASH_HANDLER_BINARY: &[u8] =
-    include_bytes!("../../../assets/guest-arm64/localdesktop-crash-handler.so");
-const CRASH_HANDLER_SOURCE: &str = include_str!("../../../assets/localdesktop-crash-handler.c");
-const PORTAL_IME_BRIDGE: &str = include_str!("../../../assets/portal-ime-bridge.py");
-const PORTAL_IME_DESKTOP: &str = include_str!("../../../assets/portal-ime.desktop");
+    include_bytes!("../../../assets/guest-arm64/winland-crash-handler.so");
+const CRASH_HANDLER_SOURCE: &str = include_str!("../../../assets/winland-crash-handler.c");
+const WINLAND_IME_BRIDGE: &str = include_str!("../../../assets/winland-ime-bridge.py");
+const WINLAND_IME_DESKTOP: &str = include_str!("../../../assets/winland-ime.desktop");
 /// Project Anland X11/GTK input-method bridge: IBus engine routing X11
 /// editable focus (real FocusIn/FocusOut) and host commits into GTK clients
 /// (proven: Firefox URL bar/input/textarea/contenteditable, exact Unicode).
-const PORTAL_IBUS_ENGINE: &str = include_str!("../../../assets/portal-ibus-engine.py");
-const PORTAL_IBUS_COMPONENT: &str = include_str!("../../../assets/portal-ibus-component.xml");
+const WINLAND_IBUS_ENGINE: &str = include_str!("../../../assets/winland-ibus-engine.py");
+const WINLAND_IBUS_COMPONENT: &str = include_str!("../../../assets/winland-ibus-component.xml");
 /// IBus lazy starter for the Plasma autostart entry. Returns in milliseconds
 /// and does all work detached with bounded waits: never apt-get, never a
 /// fixed sleep on the splash->desktop path. Packages are provisioned
 /// pre-session by `provision_ibus_packages`.
-const PORTAL_IBUS_LAZY: &str = include_str!("../../../assets/portal-ibus-lazy.sh");
-const PORTAL_SYSTEM_SERVICES: &str =
-    include_str!("../../../patches/tawcroot/portal-system-services.sh");
+const WINLAND_IBUS_LAZY: &str = include_str!("../../../assets/winland-ibus-lazy.sh");
+const WINLAND_SYSTEM_SERVICES: &str =
+    include_str!("../../../patches/tawcroot/winland-system-services.sh");
 /// UPower has no udev daemon in the guest and reports only a 0% DisplayDevice.
 /// This small D-Bus provider exposes the same BAT0/AC tree through the UPower
 /// API Plasma's battery applet reads. It is read-only and leaves the existing
@@ -247,99 +243,99 @@ User=root\n";
 /// Flatpak's bubblewrap front-end (`FLATPAK_BWRAP`, set by startplasma):
 /// drops binds of device nodes SELinux hides from stat and gives
 /// `--device=dri` sandboxes the kgsl GPU and DMA heaps.
-const PORTAL_FLATPAK_BWRAP: &str = include_str!("../../../assets/portal-flatpak-bwrap.py");
+const WINLAND_FLATPAK_BWRAP: &str = include_str!("../../../assets/winland-flatpak-bwrap.py");
 /// One-time first-run Plasma color scheme and KScreen scale applicator. The
 /// autostart entry is inert when native setup has no pending plan or has
 /// already accepted the matching attempt-bound proof.
 const INITIAL_APPEARANCE_HELPER: &str =
-    include_str!("../../../assets/localdesktop-apply-initial-appearance.py");
+    include_str!("../../../assets/winland-apply-initial-appearance.py");
 const INITIAL_APPEARANCE_AUTOSTART: &str =
-    include_str!("../../../assets/localdesktop-initial-appearance.desktop");
+    include_str!("../../../assets/winland-initial-appearance.desktop");
 /// Per-screen Plasma scale for foldables (cover vs inner screen), driven by
-/// the `/tmp/localdesktop-output` file Portal rewrites on every resize.
-const OUTPUT_SCALE_HELPER: &str = include_str!("../../../assets/localdesktop-output-scale.py");
+/// the `/tmp/winland-output` file Winland rewrites on every resize.
+const OUTPUT_SCALE_HELPER: &str = include_str!("../../../assets/winland-output-scale.py");
 const OUTPUT_SCALE_AUTOSTART: &str = concat!(
     "[Desktop Entry]\n",
     "Type=Application\n",
-    "Name=Portal Output Scale\n",
-    "Exec=/usr/local/bin/localdesktop-output-scale\n",
+    "Name=Winland Output Scale\n",
+    "Exec=/usr/local/bin/winland-output-scale\n",
     "OnlyShowIn=KDE;\n",
     "X-KDE-autostart-after=panel\n",
     "NoDisplay=true\n",
 );
 /// Opens the default KWallet at login the way kwallet-pam would, so apps
 /// that keep secrets there (Chromium, Electron) never stop on its wizard.
-const KWALLET_UNLOCK_HELPER: &str = include_str!("../../../assets/portal-kwallet-unlock.py");
+const KWALLET_UNLOCK_HELPER: &str = include_str!("../../../assets/winland-kwallet-unlock.py");
 const KWALLET_UNLOCK_AUTOSTART: &str = concat!(
     "[Desktop Entry]\n",
     "Type=Application\n",
-    "Name=Portal Wallet Unlock\n",
-    "Exec=/usr/local/bin/portal-kwallet-unlock\n",
+    "Name=Winland Wallet Unlock\n",
+    "Exec=/usr/local/bin/winland-kwallet-unlock\n",
     "OnlyShowIn=KDE;\n",
     "X-KDE-autostart-phase=1\n",
     "NoDisplay=true\n",
 );
-const CLIPBOARD_SYNC: &str = include_str!("../../../assets/localdesktop-clipboard-sync.sh");
-const CLIPBOARD_PUSH: &str = include_str!("../../../assets/localdesktop-clipboard-push.sh");
+const CLIPBOARD_SYNC: &str = include_str!("../../../assets/winland-clipboard-sync.sh");
+const CLIPBOARD_PUSH: &str = include_str!("../../../assets/winland-clipboard-push.sh");
 const WL_COPY_BINARY: &[u8] = include_bytes!("../../../assets/guest-arm64/wl-copy");
 const WL_PASTE_BINARY: &[u8] = include_bytes!("../../../assets/guest-arm64/wl-paste");
-/// hostnamectl/localectl/timedatectl shim (from Portal): these tools
+/// hostnamectl/localectl/timedatectl shim (from Winland): these tools
 /// refuse to ask their D-Bus daemons unless systemd booted the system.
 /// The shim answers `hostnamectl status` from hostnamed directly and
 /// otherwise re-execs the real tool inside a bwrap view where
-/// /run/systemd/system exists. GPL-3.0, Retrorerr/Portal contributors.
-const PORTAL_SYSTEMD_CLIENT: &str = include_str!("../../../assets/portal-systemd-client.py");
-/// USB/SD drives on the guest system bus (Portal): portal-udisks publishes
-/// Android-mounted drives from run/portal/drives.json (tawcroot reads the
-/// mounts table it writes). GPL-3.0, Retrorerr/Portal contributors.
-const PORTAL_UDISKS: &str = include_str!("../../../assets/portal-udisks.py");
-const PORTAL_OBJECTS: &str = include_str!("../../../assets/portal_objects.py");
-const PORTAL_BUS: &str = include_str!("../../../assets/portal-bus.py");
+/// /run/systemd/system exists. GPL-3.0, upstream contributors.
+const WINLAND_SYSTEMD_CLIENT: &str = include_str!("../../../assets/winland-systemd-client.py");
+/// USB/SD drives on the guest system bus (Winland): winland-udisks publishes
+/// Android-mounted drives from run/upstream/drives.json (tawcroot reads the
+/// mounts table it writes). GPL-3.0, upstream contributors.
+const WINLAND_UDISKS: &str = include_str!("../../../assets/winland-udisks.py");
+const WINLAND_OBJECTS: &str = include_str!("../../../assets/winland_objects.py");
+const WINLAND_BUS: &str = include_str!("../../../assets/winland-bus.py");
 const KWIN_LIBRARY: CompressedPayload = compressed_payload!("kwin-debian-arm64/libkwin.so.6.3.6");
 /// Project Anland unified KWin library: on-device build of Debian KWin 6.3.6
-/// with the Anland backend plus the Portal Touchpad port (NaturalScroll /
+/// with the Anland backend plus the Winland Touchpad port (NaturalScroll /
 /// ScrollFactor over D-Bus + kcminputrc, Finger source, axis-stop). Served
-/// ONLY to Anland GPU sessions from `/usr/local/lib/portal-anland` so the
+/// ONLY to Anland GPU sessions from `/usr/local/lib/winland-anland` so the
 /// QPainter overlay path is untouched; the stock distro libkwin is never
 /// modified. Synced idempotently on every launch (restart/reinstall persist).
 const KWIN_ANLAND_LIBRARY: CompressedPayload =
     compressed_payload!("kwin-anland-arm64/libkwin.so.6.3.6");
-/// Portal's default XWayland: pinned lfdevs 461772ae (2:24.1.6-91) plus
-/// Portal 0006 and 0007 (package 2:24.1.6-91portal3). 0006 stops the KGSL
+/// Winland's default XWayland: pinned lfdevs 461772ae (2:24.1.6-91) plus
+/// Winland 0006 and 0007 (package 2:24.1.6-91portal3). 0006 stops the KGSL
 /// stale frame-callback recovery leaking a window-sized buffer each time it
 /// fires (fullscreen DXVK games leaked GBs and Android killed the app); 0007
 /// presents depth-24 windows opaque, so software GL (llvmpipe, e.g. in
 /// Flatpak sandboxes) no longer shows as a blank window. Served
-/// from `/usr/local/lib/portal-xwayland-default`; `/usr/bin/Xwayland` stays
+/// from `/usr/local/lib/winland-xwayland-default`; `/usr/bin/Xwayland` stays
 /// stock and the wrapper falls back to it on any staging problem. Pins:
-/// `assets/xwayland-portal/SHA256SUMS`.
-const XWAYLAND_PORTAL_BINARY: CompressedPayload = compressed_payload!("xwayland-portal/Xwayland");
-/// Portal's KPackage: Debian kf6-kpackage 6.13.0-1 plus
+/// `assets/xwayland-winland/SHA256SUMS`.
+const XWAYLAND_WINLAND_BINARY: CompressedPayload = compressed_payload!("xwayland-winland/Xwayland");
+/// Winland's KPackage: Debian kf6-kpackage 6.13.0-1 plus
 /// `patches/kpackage/0001`, which stops Update jobs (every KDE Store
 /// install) running on the caller's thread. Without it System Settings
 /// freezes until a global theme's dependencies are all installed. Staged
-/// in `/usr/local/lib/portal-kpackage` and bound over the stock library
+/// in `/usr/local/lib/winland-kpackage` and bound over the stock library
 /// only while that is the exact stock build it replaces, so a Debian
-/// update always wins. Pins: `assets/kpackage-portal/SHA256SUMS`.
+/// update always wins. Pins: `assets/kpackage-winland/SHA256SUMS`.
 const KPACKAGE_OVERLAY: LibraryOverlay = LibraryOverlay {
     tag: "kpackage",
-    payload: include_bytes!("../../../assets/kpackage-portal/libKF6Package.so.6.13.0"),
-    dir: "usr/local/lib/portal-kpackage",
+    payload: include_bytes!("../../../assets/kpackage-winland/libKF6Package.so.6.13.0"),
+    dir: "usr/local/lib/winland-kpackage",
     file: "libKF6Package.so.6.13.0",
     stock: "usr/lib/aarch64-linux-gnu/libKF6Package.so.6.13.0",
     // libkf6package6 6.13.0-1 arm64.
     stock_sha256: "78b27bfb16e4862212c02705e35877ec2d150a097e1cc505e3275ad5116b09e1",
     abi_guards: &[],
 };
-/// Portal's KIconThemes: Debian kf6-kiconthemes 6.13.0-2 plus
+/// Winland's KIconThemes: Debian kf6-kiconthemes 6.13.0-2 plus
 /// `patches/kiconthemes/0001`, which lists icon themes in linear time and
 /// without a stat(2) per entry. Discover lists the whole theme on its GUI
 /// thread the first time it shows an app, and froze for a minute or more
-/// with a large theme. Pins: `assets/kiconthemes-portal/SHA256SUMS`.
+/// with a large theme. Pins: `assets/kiconthemes-winland/SHA256SUMS`.
 const KICONTHEMES_OVERLAY: LibraryOverlay = LibraryOverlay {
     tag: "kiconthemes",
-    payload: include_bytes!("../../../assets/kiconthemes-portal/libKF6IconThemes.so.6.13.0"),
-    dir: "usr/local/lib/portal-kiconthemes",
+    payload: include_bytes!("../../../assets/kiconthemes-winland/libKF6IconThemes.so.6.13.0"),
+    dir: "usr/local/lib/winland-kiconthemes",
     file: "libKF6IconThemes.so.6.13.0",
     stock: "usr/lib/aarch64-linux-gnu/libKF6IconThemes.so.6.13.0",
     // libkf6iconthemes6 6.13.0-2 arm64.
@@ -350,8 +346,8 @@ const KICONTHEMES_OVERLAY: LibraryOverlay = LibraryOverlay {
 /// compression. Source and build recipe: patches/qtwayland/6.8.2.
 const QT_WAYLAND_OVERLAY: LibraryOverlay = LibraryOverlay {
     tag: "qt6-wayland",
-    payload: include_bytes!("../../../assets/qtwayland-portal/libQt6WaylandClient.so.6.8.2"),
-    dir: "usr/local/lib/portal-qtwayland",
+    payload: include_bytes!("../../../assets/qtwayland-winland/libQt6WaylandClient.so.6.8.2"),
+    dir: "usr/local/lib/winland-qtwayland",
     file: "libQt6WaylandClient.so.6.8.2",
     stock: "usr/lib/aarch64-linux-gnu/libQt6WaylandClient.so.6.8.2",
     stock_sha256: "34bdb39906f0fb30e05cb8f9b2408a2e73c0be7b52f52d450ed4a0ce1962bbb0",
@@ -361,7 +357,7 @@ const QT_WAYLAND_OVERLAY: LibraryOverlay = LibraryOverlay {
     )],
 };
 const LIBRARY_OVERLAYS: [LibraryOverlay; 3] = [KPACKAGE_OVERLAY, KICONTHEMES_OVERLAY, QT_WAYLAND_OVERLAY];
-/// Portal's GLEW: Debian glew 2.2.0-4 plus `patches/glew/0001`, so
+/// Winland's GLEW: Debian glew 2.2.0-4 plus `patches/glew/0001`, so
 /// glewInit() no longer fails on a context made current through EGL. SDL2
 /// runs on native Wayland here, where Debian's GLX-only GLEW gave every
 /// GLEW game (HyperRogue and ~50 other packages) a black window. Unlike the
@@ -369,13 +365,13 @@ const LIBRARY_OVERLAYS: [LibraryOverlay; 3] = [KPACKAGE_OVERLAY, KICONTHEMES_OVE
 /// then Launch), so it goes on the library path instead:
 /// `/etc/ld.so.conf.d/00-portal-glew.conf` lists its directory ahead of the
 /// multiarch one, and every package install re-runs ldconfig. Same SONAME
-/// and upstream version as Debian's. Pins: `assets/glew-portal/SHA256SUMS`.
-const GLEW_LIBRARY: &[u8] = include_bytes!("../../../assets/glew-portal/libGLEW.so.2.2.0");
-const GLEW_DIR: &str = "usr/local/lib/portal-glew";
+/// and upstream version as Debian's. Pins: `assets/glew-winland/SHA256SUMS`.
+const GLEW_LIBRARY: &[u8] = include_bytes!("../../../assets/glew-winland/libGLEW.so.2.2.0");
+const GLEW_DIR: &str = "usr/local/lib/winland-glew";
 const GLEW_FILE: &str = "libGLEW.so.2.2.0";
 const GLEW_LD_CONF: &str = "etc/ld.so.conf.d/00-portal-glew.conf";
 
-/// A Debian library Portal ships rebuilt with a fix. Staged in `dir` and
+/// A Debian library Winland ships rebuilt with a fix. Staged in `dir` and
 /// bound over `stock` only while that is the exact build it replaces, so a
 /// Debian update always wins.
 struct LibraryOverlay {
@@ -389,7 +385,7 @@ struct LibraryOverlay {
 }
 /// Stock Debian trixie arm64 xinput (diagnostic tool for the XI2 proof;
 /// same overlay staging, never in the default loader path).
-const XWAYLAND_XINPUT_BINARY: &[u8] = include_bytes!("../../../assets/xwayland-portal/xinput");
+const XWAYLAND_XINPUT_BINARY: &[u8] = include_bytes!("../../../assets/xwayland-winland/xinput");
 /// Project Anland load-time stub: satisfies the lfdevs kwin_wayland binary's
 /// AnlandBackend reference when QPainter sessions run the overlay libkwin
 /// (which has no Anland backend). Preloaded ONLY in QPainter mode; traps if
@@ -411,7 +407,7 @@ const ANLAND_DAMAGE_BINARY: &[u8] = include_bytes!("../../../assets/guest-arm64/
 /// wait for GPU idle, capping WebGPU). Bound over the layer's copy by
 /// `anland::session_binds`. Source: `assets/mesa-turnip/README.md`.
 const TURNIP_BINARY: CompressedPayload = compressed_payload!("mesa-turnip/libvulkan_freedreno.so");
-pub const TURNIP_FILE: &str = "portal-turnip/libvulkan_freedreno.so";
+pub const TURNIP_FILE: &str = "winland-turnip/libvulkan_freedreno.so";
 
 /// Setup is a process that should be done **only once** when the user installed the app.
 /// The setup process consists of several stages.
@@ -505,7 +501,7 @@ impl SetupFailure {
         };
         let action = match kind {
             SetupFailureKind::Network => {
-                "Portal lost its internet connection. Check it and tap Try again."
+                "Winland lost its internet connection. Check it and tap Try again."
             }
             SetupFailureKind::Storage => {
                 "Your device is out of space. Free some up and tap Try again."
@@ -513,11 +509,11 @@ impl SetupFailure {
             SetupFailureKind::Verification => "The download was damaged on the way. Tap Try again.",
             SetupFailureKind::Extraction => "Debian couldn’t be unpacked. Tap Try again.",
             SetupFailureKind::Graphics => {
-                "Portal’s graphics drivers couldn’t be set up. Tap Try again."
+                "Winland’s graphics drivers couldn’t be set up. Tap Try again."
             }
-            SetupFailureKind::Filesystem => "Portal couldn’t write its setup files. Tap Try again.",
-            SetupFailureKind::Unsupported => "This device can’t run Portal.",
-            SetupFailureKind::Stage => "Portal couldn’t finish setting up. Tap Try again.",
+            SetupFailureKind::Filesystem => "Winland couldn’t write its setup files. Tap Try again.",
+            SetupFailureKind::Unsupported => "This device can’t run Winland.",
+            SetupFailureKind::Stage => "Winland couldn’t finish setting up. Tap Try again.",
         };
         Self {
             stage: format!("{index} ({name})"),
@@ -611,7 +607,7 @@ struct SetupCoordinator {
 }
 
 /// A provisional guest is permitted only to apply a user-accepted initial
-/// appearance/scale plan.  It has no Portal completion marker until the live
+/// appearance/scale plan.  It has no Winland completion marker until the live
 /// KScreen/Plasma proof validates.
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum InitialPreferencesHandoff {
@@ -629,7 +625,7 @@ impl Default for SetupCoordinator {
             snapshot: ProvisioningSnapshot::update(
                 ProvisioningPhase::Idle,
                 0,
-                "Portal setup is waiting to begin.",
+                "Winland setup is waiting to begin.",
             ),
             registration: None,
             install_plan: None,
@@ -779,7 +775,7 @@ fn persist_plan_before_start(
         }
         None => {
             let plan = proposed.context(
-                "No first-run plan is persisted; Portal cannot infer setup choices from UI defaults",
+                "No first-run plan is persisted; Winland cannot infer setup choices from UI defaults",
             )?;
             let root = production_fs_root();
             anyhow::ensure!(
@@ -825,7 +821,7 @@ fn mark_active_plan_complete() {
         .and_then(|coordinator| coordinator.install_plan.clone());
     let Some(plan) = plan else { return };
     if let Err(error) = persist_install_plan_state(&plan, InstallPlanState::Complete) {
-        // The Portal completion marker is already the durable installation
+        // The Winland completion marker is already the durable installation
         // commit point.  Keep this record for audit/restart behavior when we
         // can, but never downgrade a validated completed installation.
         log::warn!("Could not persist completed install-plan state: {error:#}");
@@ -1000,18 +996,18 @@ fn installed_dpkg_packages(fs_root: &Path) -> anyhow::Result<HashSet<String>> {
 
 pub(crate) fn validate_optional_app_apt_setup(fs_root: &Path) -> anyhow::Result<()> {
     let apt_sandbox = fs::read_to_string(fs_root.join("etc/apt/apt.conf.d/01no-sandbox"))
-        .context("Portal's PRoot-safe apt sandbox policy is missing")?;
+        .context("Winland's PRoot-safe apt sandbox policy is missing")?;
     anyhow::ensure!(
         apt_sandbox.contains("APT::Sandbox::User \"root\";"),
-        "Portal's PRoot-safe apt sandbox policy is invalid"
+        "Winland's PRoot-safe apt sandbox policy is invalid"
     );
     let policy_rc_d = fs_root.join("usr/sbin/policy-rc.d");
     let metadata =
-        fs::metadata(&policy_rc_d).context("Portal's PRoot service-start policy is missing")?;
+        fs::metadata(&policy_rc_d).context("Winland's PRoot service-start policy is missing")?;
     #[cfg(unix)]
     anyhow::ensure!(
         metadata.permissions().mode() & 0o111 != 0,
-        "Portal's PRoot service-start policy is not executable"
+        "Winland's PRoot service-start policy is not executable"
     );
     anyhow::ensure!(
         fs_root.join(DPKG_INFO_MIGRATION_MARKER).is_file(),
@@ -1069,7 +1065,7 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                         .is_file())
         })
         .collect::<Vec<_>>();
-    // Official Electron apps ship their own launchers, which need Portal's
+    // Official Electron apps ship their own launchers, which need Winland's
     // copy (input-method and shortcut integration) in the user's applications
     // directory.
     let electron_apps = selected_apps
@@ -1182,7 +1178,7 @@ fn queue_deferred_optional_apps() {
 /// Establish renderer selection before Mesa and Plasma stages inspect it.
 /// This is a small durable config transaction, not a renderer probe: fresh
 /// and image-only installs get Anland, while a completed legacy/older v1
-/// Portal marker gets an explicit QPainter compatibility value. A write
+/// Winland marker gets an explicit QPainter compatibility value. A write
 /// failure is a retryable setup error and therefore cannot be hidden by the
 /// final marker.
 fn setup_renderer_mode(_options: &SetupOptions) -> StageOutput {
@@ -1313,7 +1309,7 @@ fn generate_machine_id() -> String {
 fn validate_firefox_anland_config(fs_root: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(
         browser::firefox_installed(fs_root),
-        "Firefox is not installed in the Portal runtime"
+        "Firefox is not installed in the Winland runtime"
     );
 
     let mut checked = 0usize;
@@ -1325,18 +1321,18 @@ fn validate_firefox_anland_config(fs_root: &Path) -> anyhow::Result<()> {
         let autoconfig = fs::read_to_string(dir.join("defaults/pref/autoconfig.js"))
             .map_err(|error| anyhow::anyhow!("Firefox autoconfig is unreadable: {error}"))?;
         anyhow::ensure!(
-            autoconfig.contains("pref(\"general.config.filename\", \"localdesktop.cfg\");"),
-            "Firefox Portal autoconfig is incomplete"
+            autoconfig.contains("pref(\"general.config.filename\", \"winland.cfg\");"),
+            "Firefox Winland autoconfig is incomplete"
         );
-        let config = fs::read_to_string(dir.join("localdesktop.cfg"))
-            .map_err(|error| anyhow::anyhow!("Firefox Portal config is unreadable: {error}"))?;
+        let config = fs::read_to_string(dir.join("winland.cfg"))
+            .map_err(|error| anyhow::anyhow!("Firefox Winland config is unreadable: {error}"))?;
         for required in [
             "defaultPref(\"gfx.webrender.all\", true);",
             "defaultPref(\"layers.acceleration.force-enabled\", true);",
         ] {
             anyhow::ensure!(
                 config.contains(required),
-                "Firefox Portal GPU preference is missing: {required}"
+                "Firefox Winland GPU preference is missing: {required}"
             );
         }
     }
@@ -1355,7 +1351,7 @@ fn sync_guest_session_directories(fs_root: &Path) -> anyhow::Result<()> {
         fs::create_dir_all(&directory)?;
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o1777))?;
     }
-    // The bare Ubuntu base has no Portal fake-proc stubs. They are normally
+    // The bare Ubuntu base has no Winland fake-proc stubs. They are normally
     // written by the install-stage simulate_linux_sysdata stage, which our
     // systemd-less rootfs install path does not run; ensure them on every
     // launch so KWin's sysdata binds cannot abort desktop login.
@@ -1385,7 +1381,7 @@ fn sync_guest_session_directories(fs_root: &Path) -> anyhow::Result<()> {
 /// plan. This must not be part of normal session asset synchronization: an
 /// already bootable desktop owns its appearance and display configuration.
 pub fn stage_initial_appearance_helper(fs_root: &Path) -> anyhow::Result<()> {
-    let completion_marker = fs_root.join(".portal-runtime-complete");
+    let completion_marker = fs_root.join(".winland-runtime-complete");
     match fs::symlink_metadata(&completion_marker) {
         Ok(_) => {
             anyhow::bail!("Refusing to stage initial-appearance setup into a completed runtime")
@@ -1396,13 +1392,13 @@ pub fn stage_initial_appearance_helper(fs_root: &Path) -> anyhow::Result<()> {
 
     stage_initial_appearance_asset(
         fs_root,
-        "usr/local/bin/localdesktop-apply-initial-appearance",
+        "usr/local/bin/winland-apply-initial-appearance",
         normalize_guest_text(INITIAL_APPEARANCE_HELPER).as_bytes(),
         0o755,
     )?;
     stage_initial_appearance_asset(
         fs_root,
-        "etc/xdg/autostart/localdesktop-initial-appearance.desktop",
+        "etc/xdg/autostart/winland-initial-appearance.desktop",
         normalize_guest_text(INITIAL_APPEARANCE_AUTOSTART).as_bytes(),
         0o644,
     )
@@ -1426,7 +1422,7 @@ fn stage_initial_appearance_asset(
         "Initial-appearance asset directory is not a real directory"
     );
 
-    let temporary = path.with_extension("portal-tmp");
+    let temporary = path.with_extension("winland-tmp");
     let write_result = (|| -> anyhow::Result<()> {
         let mut file = fs::OpenOptions::new()
             .write(true)
@@ -1463,7 +1459,7 @@ fn stage_initial_appearance_asset(
 
 fn supervise_plasmashell_autostart(original: &str) -> anyhow::Result<String> {
     const STOCK: &str = "Exec=/usr/bin/plasmashell";
-    const SUPERVISED: &str = "Exec=/usr/local/bin/localdesktop-plasmashell-supervisor";
+    const SUPERVISED: &str = "Exec=/usr/local/bin/winland-plasmashell-supervisor";
     let exec_lines: Vec<_> = original
         .lines()
         .filter(|line| line.starts_with("Exec="))
@@ -1478,15 +1474,15 @@ fn supervise_plasmashell_autostart(original: &str) -> anyhow::Result<String> {
     Ok(original.replacen(STOCK, SUPERVISED, 1))
 }
 
-/// Refresh only Portal-owned files needed by the running session. This is
+/// Refresh only Winland-owned files needed by the running session. This is
 /// shared by normal launch repair and the explicit Anland migration. It never
 /// installs or removes Debian packages and never touches user home
 /// configuration; the only system files it edits are the sudo-access ones
 /// described in `core::guest_sudo`.
 fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
     write_executable(
-        &fs_root.join("usr/local/lib/portal/portal-file-transfer.py"),
-        include_str!("../../../assets/portal-file-transfer.py"),
+        &fs_root.join("usr/local/lib/winland/winland-file-transfer.py"),
+        include_str!("../../../assets/winland-file-transfer.py"),
     );
     // The guest scripts are versioned assets so the classic startup contract,
     // KWin crash capture and graphical recovery UI cannot drift apart. The
@@ -1499,11 +1495,11 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
         .replace("@UI_SCALE@", &ui_scale.to_string())
         .replace("@GDB_BACKTRACE@", gdb_backtrace);
     write_executable(
-        &fs_root.join("usr/local/bin/startplasma-localdesktop"),
+        &fs_root.join("usr/local/bin/startplasma-winland"),
         &launcher,
     );
     write_executable(
-        &fs_root.join("usr/local/bin/localdesktop-plasmashell-supervisor"),
+        &fs_root.join("usr/local/bin/winland-plasmashell-supervisor"),
         PLASMASHELL_SUPERVISOR,
     );
     let shell_autostart = fs_root.join("etc/xdg/autostart/org.kde.plasmashell.desktop");
@@ -1527,11 +1523,11 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
     sync_screen_inhibition(fs_root);
     sync_bwrap_shim(fs_root);
     write_executable(
-        &fs_root.join("usr/local/lib/portal/portal-flatpak-bwrap"),
-        PORTAL_FLATPAK_BWRAP,
+        &fs_root.join("usr/local/lib/winland/winland-flatpak-bwrap"),
+        WINLAND_FLATPAK_BWRAP,
     );
     sync_system_services(fs_root);
-    let kwin_script = fs_root.join("usr/share/kwin/scripts/portal-borderless-fullscreen");
+    let kwin_script = fs_root.join("usr/share/kwin/scripts/winland-borderless-fullscreen");
     for (name, contents) in KWIN_SCRIPT_BORDERLESS_FULLSCREEN {
         let path = kwin_script.join(name);
         let current = fs::read_to_string(&path)
@@ -1547,7 +1543,7 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
         }
     }
     let kwin_script_fit =
-        fs_root.join("usr/share/kwin/scripts/portal-screencast-dialog-fit");
+        fs_root.join("usr/share/kwin/scripts/winland-screencast-dialog-fit");
     for (name, contents) in KWIN_SCRIPT_SCREENCAST_DIALOG_FIT {
         let path = kwin_script_fit.join(name);
         let current = fs::read_to_string(&path)
@@ -1564,37 +1560,37 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
     }
     let recovery_launcher = RECOVERY_LAUNCHER.replace("@UI_SCALE@", &ui_scale.to_string());
     write_executable(
-        &fs_root.join("usr/local/bin/start-localdesktop-recovery"),
+        &fs_root.join("usr/local/bin/start-winland-recovery"),
         &recovery_launcher,
     );
     write_executable(
-        &fs_root.join("usr/local/bin/localdesktop-retry-plasma"),
+        &fs_root.join("usr/local/bin/winland-retry-plasma"),
         RETRY_PLASMA,
     );
     write_executable(
-        &fs_root.join("usr/local/bin/localdesktop-prepare-login"),
+        &fs_root.join("usr/local/bin/winland-prepare-login"),
         PREPARE_DESKTOP_LOGIN,
     );
     write_executable(
-        &fs_root.join("usr/local/bin/localdesktop-system-caches"),
+        &fs_root.join("usr/local/bin/winland-system-caches"),
         SYSTEM_CACHES,
     );
     write_executable(
-        &fs_root.join("usr/local/bin/localdesktop-clipboard-sync"),
+        &fs_root.join("usr/local/bin/winland-clipboard-sync"),
         CLIPBOARD_SYNC,
     );
     write_executable(
-        &fs_root.join("usr/local/bin/localdesktop-clipboard-push"),
+        &fs_root.join("usr/local/bin/winland-clipboard-push"),
         CLIPBOARD_PUSH,
     );
     write_executable(
-        &fs_root.join("usr/local/bin/localdesktop-output-scale"),
+        &fs_root.join("usr/local/bin/winland-output-scale"),
         OUTPUT_SCALE_HELPER,
     );
     // Started by Plasma's session so it inherits the session bus and KWin's
     // Wayland socket, which kscreen-doctor needs.
     let output_scale_autostart =
-        fs_root.join("etc/xdg/autostart/localdesktop-output-scale.desktop");
+        fs_root.join("etc/xdg/autostart/winland-output-scale.desktop");
     if let Some(parent) = output_scale_autostart.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -1602,11 +1598,11 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
         log::warn!("Output scale autostart not installed: {error}");
     }
     write_executable(
-        &fs_root.join("usr/local/bin/portal-kwallet-unlock"),
+        &fs_root.join("usr/local/bin/winland-kwallet-unlock"),
         KWALLET_UNLOCK_HELPER,
     );
     if let Err(error) = fs::write(
-        fs_root.join("etc/xdg/autostart/portal-kwallet-unlock.desktop"),
+        fs_root.join("etc/xdg/autostart/winland-kwallet-unlock.desktop"),
         KWALLET_UNLOCK_AUTOSTART,
     ) {
         log::warn!("Wallet unlock autostart not installed: {error}");
@@ -1623,7 +1619,7 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
         &fs_root.join("usr/lib/aarch64-linux-gnu/libcanberra-0.30/libcanberra-pulse.so"),
         include_bytes!("../../../assets/guest-arm64/libcanberra-pulse.so"),
     );
-    let canberra_notice = fs_root.join("usr/share/doc/portal-canberra-backend");
+    let canberra_notice = fs_root.join("usr/share/doc/winland-canberra-backend");
     fs::create_dir_all(&canberra_notice).expect("Failed to create backend license directory");
     fs::write(
         canberra_notice.join("copyright"),
@@ -1639,51 +1635,51 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
     // iputils ping exits when Android refuses its PR_SET_KEEPCAPS; the
     // wrapper preloads a stand-in for that one call (see the C source).
     write_guest_binary(
-        &fs_root.join("usr/local/lib/portal/ping-keepcaps.so"),
+        &fs_root.join("usr/local/lib/winland/ping-keepcaps.so"),
         include_bytes!("../../../assets/guest-arm64/ping-keepcaps.so"),
     );
-    write_executable(&fs_root.join("usr/local/bin/ping"), PORTAL_PING);
+    write_executable(&fs_root.join("usr/local/bin/ping"), WINLAND_PING);
     write_executable(
-        &fs_root.join("usr/local/bin/portal-ime-bridge"),
-        PORTAL_IME_BRIDGE,
+        &fs_root.join("usr/local/bin/winland-ime-bridge"),
+        WINLAND_IME_BRIDGE,
     );
     write_executable(
-        &fs_root.join("usr/local/lib/portal/input-method-env.sh"),
-        include_str!("../../../assets/portal-input-method-env.sh"),
+        &fs_root.join("usr/local/lib/winland/input-method-env.sh"),
+        include_str!("../../../assets/winland-input-method-env.sh"),
     );
     write_executable(
-        &fs_root.join("usr/local/lib/portal/input-method-choice.sh"),
-        include_str!("../../../assets/portal-input-method-choice.sh"),
+        &fs_root.join("usr/local/lib/winland/input-method-choice.sh"),
+        include_str!("../../../assets/winland-input-method-choice.sh"),
     );
     // Project Anland X11/GTK input-method bridge: IBus engine routing X11
     // editable focus and host commits into GTK clients (proven: Firefox URL
     // bar/input/textarea/contenteditable, exact Unicode). Synced idempotently
     // like the ime bridge (size-gated rewrite).
     write_executable(
-        &fs_root.join("usr/local/bin/portal-ibus-engine"),
-        PORTAL_IBUS_ENGINE,
+        &fs_root.join("usr/local/bin/winland-ibus-engine"),
+        WINLAND_IBUS_ENGINE,
     );
     // Non-blocking autostart launcher for the IBus daemon/engine (see
-    // assets/portal-ibus-lazy.sh). Deployed idempotently like the engine.
+    // assets/winland-ibus-lazy.sh). Deployed idempotently like the engine.
     write_executable(
-        &fs_root.join("usr/local/bin/portal-ibus-lazy"),
-        PORTAL_IBUS_LAZY,
+        &fs_root.join("usr/local/bin/winland-ibus-lazy"),
+        WINLAND_IBUS_LAZY,
     );
     let ibus_component_path = fs_root.join("usr/share/ibus/component/portal.xml");
     if let Some(parent) = ibus_component_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let _ = fs::write(ibus_component_path, PORTAL_IBUS_COMPONENT);
-    let ime_desktop_path = fs_root.join("usr/share/applications/portal-ime.desktop");
+    let _ = fs::write(ibus_component_path, WINLAND_IBUS_COMPONENT);
+    let ime_desktop_path = fs_root.join("usr/share/applications/winland-ime.desktop");
     if let Some(parent) = ime_desktop_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let _ = fs::write(ime_desktop_path, PORTAL_IME_DESKTOP);
+    let _ = fs::write(ime_desktop_path, WINLAND_IME_DESKTOP);
     repair_virtual_keyboard_toggle(fs_root);
     // Debian's chromium launcher sources /etc/chromium.d. Under Wayland Chromium
     // reports text fields to the input method only with --enable-wayland-ime,
     // so without it no field ever opens the Android keyboard. X11 ignores it.
-    let chromium_ime = fs_root.join("etc/chromium.d/portal-wayland-ime");
+    let chromium_ime = fs_root.join("etc/chromium.d/winland-wayland-ime");
     if let Some(parent) = chromium_ime.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -1705,12 +1701,12 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
     sync_chromium_entries(fs_root);
     retire_libreoffice_launchers(fs_root);
     write_executable(
-        &fs_root.join("usr/local/bin/portal-run"),
-        include_str!("../../../assets/portal-run.py"),
+        &fs_root.join("usr/local/bin/winland-run"),
+        include_str!("../../../assets/winland-run.py"),
     );
     let _ = fs::write(
-        fs_root.join("usr/share/applications/portal-run.desktop"),
-        include_str!("../../../assets/portal-run.desktop"),
+        fs_root.join("usr/share/applications/winland-run.desktop"),
+        include_str!("../../../assets/winland-run.desktop"),
     );
     super::optional_apps::sync_steam_integration(fs_root);
     browser::sync_default_applications(fs_root);
@@ -1798,9 +1794,9 @@ fn sync_guest_host_path_alias(fs_root: &Path) {
     }
 }
 
-/// KWin only drives Portal's input method (the Android keyboard bridge) while its virtual
+/// KWin only drives Winland's input method (the Android keyboard bridge) while its virtual
 /// keyboard is enabled. Plasma's Virtual Keyboard tray toggle turns that off in kwinrc for
-/// good, after which no guest Wayland text field opens the Android keyboard again; Portal
+/// good, after which no guest Wayland text field opens the Android keyboard again; Winland
 /// has no other on-screen keyboard to offer, so a session never starts with it off.
 fn repair_virtual_keyboard_toggle(fs_root: &Path) {
     let username = get_application_context().local_config.user.username;
@@ -1840,7 +1836,7 @@ fn kconfig_value<'a>(text: &'a str, group: &str, key: &str) -> Option<&'a str> {
 
 /// Keep the Chromium/Electron entries helper current and bring entries it
 /// already derived up to its current flags. Entries must still match their
-/// vendor source plus known Portal additions; a user edit takes ownership.
+/// vendor source plus known Winland additions; a user edit takes ownership.
 ///
 /// Earlier helpers forced `--password-store=basic`. Electron's safeStorage is
 /// unavailable with that store, so apps such as Claude could not keep their
@@ -1851,7 +1847,7 @@ fn kconfig_value<'a>(text: &'a str, group: &str, key: &str) -> Option<&'a str> {
 /// options; native runtime selection now works without them.
 fn sync_chromium_entries(fs_root: &Path) {
     write_executable(
-        &fs_root.join("usr/local/bin/localdesktop-no-sandbox-entries"),
+        &fs_root.join("usr/local/bin/winland-no-sandbox-entries"),
         CHROMIUM_ENTRIES_HELPER,
     );
     let Ok(entries) = fs::read_dir(fs_root.join("home/desktop/.local/share/applications")) else {
@@ -1867,7 +1863,7 @@ fn sync_chromium_entries(fs_root: &Path) {
         };
         if !original
             .lines()
-            .any(|line| line == "X-LocalDesktop-NoSandbox=true")
+            .any(|line| line == "X-Winland-NoSandbox=true")
         {
             continue;
         }
@@ -1900,10 +1896,6 @@ fn sync_chromium_entries(fs_root: &Path) {
                 let mut added = String::new();
                 for (probe, flag) in [
                     (
-                        "--disable-features=",
-                        "--disable-features=GlobalShortcutsPortal",
-                    ),
-                    (
                         "wayland-ime",
                         "--enable-wayland-ime --wayland-text-input-version=3",
                     ),
@@ -1930,7 +1922,7 @@ fn sync_chromium_entries(fs_root: &Path) {
     }
 }
 
-/// Retire only the exact Portal-owned LibreOffice launcher generation.
+/// Retire only the exact Winland-owned LibreOffice launcher generation.
 /// Native Qt Wayland now owns scaling and event compression; independent
 /// Qt builds must never inherit a Qt 6.8 private-API input preload.
 fn retire_libreoffice_launchers(fs_root: &Path) {
@@ -1944,7 +1936,7 @@ fn retire_libreoffice_launchers(fs_root: &Path) {
 /// past the gfxInfo blocklist, without which it composited in software
 /// (`WebRender (Software)`, device-verified).
 fn sync_thunderbird_defaults(fs_root: &Path) {
-    const PREFS: &str = "// Managed by Portal: Thunderbird defaults (user settings still win).\n\
+    const PREFS: &str = "// Managed by Winland: Thunderbird defaults (user settings still win).\n\
 pref(\"widget.wayland.fractional-scale.enabled\", true);\n\
 pref(\"gfx.webrender.all\", true);\n\
 pref(\"layers.acceleration.force-enabled\", true);\n";
@@ -1965,7 +1957,7 @@ fn sync_crash_handler(fs_root: &Path) -> anyhow::Result<()> {
     // nested gdb frequently dies before it can attach under Android's PRoot;
     // this preload still records the fault PC/LR/SP, loader maps and a
     // best-effort glibc backtrace from inside KWin.
-    let crash_handler_source = fs_root.join("usr/local/lib/localdesktop-crash-handler.c");
+    let crash_handler_source = fs_root.join("usr/local/lib/winland-crash-handler.c");
     if let Some(parent) = crash_handler_source.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -1975,7 +1967,7 @@ fn sync_crash_handler(fs_root: &Path) -> anyhow::Result<()> {
     )?;
     fs::set_permissions(&crash_handler_source, fs::Permissions::from_mode(0o644))?;
 
-    let handler = fs_root.join("usr/local/lib/localdesktop-crash-handler.so");
+    let handler = fs_root.join("usr/local/lib/winland-crash-handler.so");
     let temporary = handler.with_extension("so.tmp");
     fs::write(&temporary, CRASH_HANDLER_BINARY)?;
     fs::set_permissions(&temporary, fs::Permissions::from_mode(0o755))?;
@@ -1998,7 +1990,7 @@ fn sync_anland_required_session_files(fs_root: &Path, ui_scale: i32) -> anyhow::
     // Normal launch keeps size-gated overlay checks cheap. An explicit repair
     // is the point where same-size corruption must also be replaced.
     sync_kwin_anland_overlay_for_repair(fs_root)?;
-    let drmshim = fs_root.join("usr/local/lib/portal/drmshim.so");
+    let drmshim = fs_root.join("usr/local/lib/winland/drmshim.so");
     if !fs::read(&drmshim)
         .map(|bytes| bytes == DRMSHIM_BINARY)
         .unwrap_or(false)
@@ -2126,7 +2118,7 @@ fn sync_bwrap_shim(fs_root: &Path) {
     //
     // PRoot now emulates the mount, user and pid namespaces bubblewrap uses
     // (Flatpak calls /usr/bin/bwrap directly). The session's system
-    // services probe it each start (assets/portal-system-services.sh); the
+    // services probe it each start (assets/winland-system-services.sh); the
     // shim runs the real one whenever that probe passed.
     let wrapper = r#"#!/bin/sh
 # bwrap shim for proot/Android. The real bubblewrap runs whenever it works
@@ -2134,7 +2126,7 @@ fn sync_bwrap_shim(fs_root: &Path) {
 # verdict); otherwise this strips all sandbox/namespace/bind flags and
 # exec's the target binary directly.
 if [ -x /usr/bin/bwrap ]; then
-    if [ -e /run/portal-bwrap-ok ] || { [ ! -e /run/portal-bwrap-failed ] &&
+    if [ -e /run/winland-bwrap-ok ] || { [ ! -e /run/winland-bwrap-failed ] &&
         /usr/bin/bwrap --unshare-all --share-net --die-with-parent \
             --ro-bind / / --proc /proc --dev /dev --tmpfs /tmp \
             /bin/true </dev/null >/dev/null 2>&1; }; then
@@ -2171,9 +2163,9 @@ exec "$@"
 }
 
 /// Lets the `sudo` group (the desktop user) administer the system without a
-/// password, as `/etc/sudoers.d/portal-desktop` already does for sudo.
+/// password, as `/etc/sudoers.d/winland-desktop` already does for sudo.
 const POLKIT_ADMIN_RULE: &str =
-    "// Managed by Portal: the desktop account has no password, as with sudo.\n\
+    "// Managed by Winland: the desktop account has no password, as with sudo.\n\
 polkit.addRule(function(action, subject) {\n    \
 if (subject.isInGroup(\"sudo\"))\n        return polkit.Result.YES;\n});\n";
 
@@ -2198,8 +2190,8 @@ fn setup_system_services(_: &SetupOptions) -> StageOutput {
 /// Plasma queries it.
 fn sync_upower_shim(fs_root: &Path) {
     write_executable(
-        &fs_root.join("usr/local/sbin/portal-system-services"),
-        PORTAL_SYSTEM_SERVICES,
+        &fs_root.join("usr/local/sbin/winland-system-services"),
+        WINLAND_SYSTEM_SERVICES,
     );
     write_executable(
         &fs_root.join("usr/local/bin/winland-upower-shim"),
@@ -2223,30 +2215,30 @@ fn sync_upower_shim(fs_root: &Path) {
 }
 
 /// Also run at every session start, like `sync_bwrap_shim`.
-/// Portal system-bus shims that must land on every launch, like the
+/// Winland system-bus shims that must land on every launch, like the
 /// UPower provider: the systemd-client commands and the UDisks drives
-/// service (started by portal-system-services from these paths).
-fn sync_portal_system_shims(fs_root: &Path) {
+/// service (started by winland-system-services from these paths).
+fn sync_winland_system_shims(fs_root: &Path) {
     for name in ["hostnamectl", "localectl", "timedatectl"] {
         write_executable(
             &fs_root.join("usr/local/bin").join(name),
-            PORTAL_SYSTEMD_CLIENT,
+            WINLAND_SYSTEMD_CLIENT,
         );
     }
-    // USB/SD drives (Portal): service scripts + bind mountpoints under
-    // /run/portal/drives (host parents bound in launch.rs).
+    // USB/SD drives (Winland): service scripts + bind mountpoints under
+    // /run/upstream/drives (host parents bound in launch.rs).
     write_executable(
-        &fs_root.join("usr/local/lib/portal/portal-udisks.py"),
-        PORTAL_UDISKS,
+        &fs_root.join("usr/local/lib/winland/winland-udisks.py"),
+        WINLAND_UDISKS,
     );
     write_executable(
-        &fs_root.join("usr/local/lib/portal/python/portal_objects.py"),
-        PORTAL_OBJECTS,
+        &fs_root.join("usr/local/lib/winland/python/winland_objects.py"),
+        WINLAND_OBJECTS,
     );
-    write_executable(&fs_root.join("usr/local/lib/portal/portal-bus"), PORTAL_BUS);
+    write_executable(&fs_root.join("usr/local/lib/winland/winland-bus"), WINLAND_BUS);
     for relative in [
-        "run/portal/drives/storage",
-        "run/portal/drives/mnt/media_rw",
+        "run/upstream/drives/storage",
+        "run/upstream/drives/mnt/media_rw",
     ] {
         let _ = fs::create_dir_all(fs_root.join(relative));
     }
@@ -2254,7 +2246,7 @@ fn sync_portal_system_shims(fs_root: &Path) {
 
 fn sync_system_services(fs_root: &Path) {
     sync_upower_shim(fs_root);
-    sync_portal_system_shims(fs_root);
+    sync_winland_system_shims(fs_root);
     for (relative, contents) in [
         (
             "etc/polkit-1/rules.d/49-portal-admin.rules",
@@ -2289,7 +2281,7 @@ fn setup_chromium_no_sandbox(_: &SetupOptions) -> StageOutput {
     // Keep an opt-in helper for Chromium/Electron desktop entries. Never run it
     // from session startup or apt: those hooks recreated user-removed entries.
     write_executable(
-        &fs_root.join("usr/local/bin/localdesktop-no-sandbox-entries"),
+        &fs_root.join("usr/local/bin/winland-no-sandbox-entries"),
         CHROMIUM_ENTRIES_HELPER,
     );
 
@@ -2375,7 +2367,7 @@ fn write_executable(path: &Path, contents: &str) {
     // which resolution silently falls through to stock /usr/bin/kwin_wayland,
     // which then crashes without Anland and wedges the boot. Rename is
     // atomic: concurrent execs always see the old or the new complete script.
-    let temporary = path.with_extension("portal-tmp");
+    let temporary = path.with_extension("winland-tmp");
     fs::write(&temporary, normalize_guest_text(contents))
         .expect("Failed to write executable script");
     fs::set_permissions(&temporary, fs::Permissions::from_mode(0o755))
@@ -2387,7 +2379,7 @@ fn write_executable(path: &Path, contents: &str) {
     // PRoot's fake-root extension gives a `.proot-meta-file.<name>.meta`
     // sidecar precedence over the host mode for access()/exec. A stale
     // non-executable record can send PATH lookup past this wrapper. These
-    // Portal-owned scripts are restaged before a new guest session starts, so
+    // Winland-owned scripts are restaged before a new guest session starts, so
     // remove exactly the destination sidecar after installing the replacement.
     if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
         let sidecar = parent.join(format!(".proot-meta-file.{}.meta", name.to_string_lossy()));
@@ -2395,22 +2387,22 @@ fn write_executable(path: &Path, contents: &str) {
     }
 }
 
-/// The Portal cameras for apps that read /dev/videoN or use GStreamer's
+/// The Winland cameras for apps that read /dev/videoN or use GStreamer's
 /// pipewiresrc. The cameras themselves are PipeWire nodes published by the
 /// Android-side capture helper; these pieces only let guest apps reach them.
 /// libpw-v4l2 and libgstpipewire are Debian 1.4.2-1 builds, ABI-matched to
 /// the guest's libpipewire (scripts/build_pipewire_camera_bridge.py), and
 /// step aside when the user installs the packages themselves. The session
-/// preloads portal-v4l2.so, which loads libpw-v4l2 only on a /dev/videoN
-/// open (recipe: assets/guest-arm64/portal-v4l2-recipe.txt). Optional: a
+/// preloads winland-v4l2.so, which loads libpw-v4l2 only on a /dev/videoN
+/// open (recipe: assets/guest-arm64/winland-v4l2-recipe.txt). Optional: a
 /// failure here only costs camera access.
 fn install_camera_bridge(fs_root: &Path) {
     let dpkg_info = fs_root.join("var/lib/dpkg/info");
     let pieces: [(&str, Option<&str>, &[u8]); 3] = [
         (
-            "usr/local/lib/portal/portal-v4l2.so",
+            "usr/local/lib/winland/winland-v4l2.so",
             None,
-            include_bytes!("../../../assets/guest-arm64/portal-v4l2.so"),
+            include_bytes!("../../../assets/guest-arm64/winland-v4l2.so"),
         ),
         (
             "usr/lib/aarch64-linux-gnu/pipewire-0.3/v4l2/libpw-v4l2.so",
@@ -2435,7 +2427,7 @@ fn install_camera_bridge(fs_root: &Path) {
             log::warn!("camera bridge piece {guest_path} not installed: {error:#}");
         }
     }
-    let notice = fs_root.join("usr/share/doc/portal-pipewire-camera");
+    let notice = fs_root.join("usr/share/doc/winland-pipewire-camera");
     if fs::create_dir_all(&notice).is_ok() {
         let _ = fs::write(
             notice.join("copyright"),
@@ -2455,7 +2447,7 @@ fn write_guest_binary(path: &Path, contents: &[u8]) {
 }
 
 fn sync_screen_inhibition(fs_root: &Path) {
-    let path = fs_root.join("usr/local/lib/portal/kwin-idle-inhibit.so");
+    let path = fs_root.join("usr/local/lib/winland/kwin-idle-inhibit.so");
     let binary = include_bytes!("../../../assets/guest-arm64/kwin-idle-inhibit.so");
     if !fs::read(&path).is_ok_and(|current| current == binary.as_slice()) {
         if let Err(error) = write_guest_binary_result(&path, binary.as_slice()) {
@@ -2463,8 +2455,8 @@ fn sync_screen_inhibition(fs_root: &Path) {
         }
     }
     write_executable(
-        &fs_root.join("usr/local/bin/portal-screen-inhibit"),
-        include_str!("../../../assets/portal-screen-inhibit.py"),
+        &fs_root.join("usr/local/bin/winland-screen-inhibit"),
+        include_str!("../../../assets/winland-screen-inhibit.py"),
     );
     let services = fs_root.join("usr/local/share/dbus-1/services");
     for name in [
@@ -2474,7 +2466,7 @@ fn sync_screen_inhibition(fs_root: &Path) {
     ] {
         write_default_file(
             &services.join(format!("{name}.service")),
-            &format!("[D-BUS Service]\nName={name}\nExec=/usr/local/bin/portal-screen-inhibit\n"),
+            &format!("[D-BUS Service]\nName={name}\nExec=/usr/local/bin/winland-screen-inhibit\n"),
         );
     }
 }
@@ -2486,7 +2478,7 @@ fn sync_screen_inhibition(fs_root: &Path) {
 fn sync_qt_anim_rate(fs_root: &Path) {
     const QT_ANIM_RATE_BINARY: &[u8] =
         include_bytes!("../../../assets/guest-arm64/qt-anim-rate.so");
-    let path = fs_root.join("usr/local/lib/portal/qt-anim-rate.so");
+    let path = fs_root.join("usr/local/lib/winland/qt-anim-rate.so");
     if fs::read(&path).is_ok_and(|current| current == QT_ANIM_RATE_BINARY) {
         return;
     }
@@ -2498,11 +2490,11 @@ fn sync_qt_anim_rate(fs_root: &Path) {
 /// Zeroes the loader's leftovers below `main()` in every process (the session
 /// preloads it first). Steam's `steam-launch-wrapper` reads an uninitialised
 /// path buffer and exits 255 once three libraries are preloaded, so no game
-/// started. Source: `assets/guest-arm64/portal-stackclean.c`.
+/// started. Source: `assets/guest-arm64/winland-stackclean.c`.
 fn sync_stackclean(fs_root: &Path) {
     const STACKCLEAN_BINARY: &[u8] =
-        include_bytes!("../../../assets/guest-arm64/portal-stackclean.so");
-    let path = fs_root.join("usr/local/lib/portal/portal-stackclean.so");
+        include_bytes!("../../../assets/guest-arm64/winland-stackclean.so");
+    let path = fs_root.join("usr/local/lib/winland/winland-stackclean.so");
     if fs::read(&path).is_ok_and(|current| current == STACKCLEAN_BINARY) {
         return;
     }
@@ -2518,7 +2510,7 @@ fn write_guest_binary_result(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let temporary = path.with_extension("portal-tmp");
+    let temporary = path.with_extension("winland-tmp");
     super::payload::write_file(&temporary, contents)?;
     fs::set_permissions(&temporary, fs::Permissions::from_mode(0o755))?;
     fs::File::open(&temporary)?.sync_all()?;
@@ -2742,7 +2734,7 @@ fn repair_base_files_runtime_links(fs_root: &Path) -> bool {
             complete = false;
             continue;
         }
-        let backup = path.with_extension(format!("portal-old-{}", process::id()));
+        let backup = path.with_extension(format!("winland-old-{}", process::id()));
         if fs::symlink_metadata(&backup).is_ok() || fs::rename(&path, &backup).is_err() {
             complete = false;
             continue;
@@ -2757,7 +2749,7 @@ fn repair_base_files_runtime_links(fs_root: &Path) -> bool {
     complete
 }
 
-const DPKG_INFO_MIGRATION_MARKER: &str = "var/lib/localdesktop/dpkg-info-multiarch-v1";
+const DPKG_INFO_MIGRATION_MARKER: &str = "var/lib/winland/dpkg-info-multiarch-v1";
 fn dpkg_multiarch_same_packages(status: &str) -> Vec<(String, String)> {
     let mut packages = Vec::new();
     for stanza in status.split("\n\n") {
@@ -2795,13 +2787,13 @@ fn dpkg_multiarch_same_packages(status: &str) -> Vec<(String, String)> {
     packages
 }
 
-/// Repair the package-info names emitted by old Portal images.  dpkg expects
+/// Repair the package-info names emitted by old Winland images.  dpkg expects
 /// every sidecar of Multi-Arch:same packages to use `pkg:arch.*`; moving the
 /// unqualified files makes `dpkg --audit` and future maintainer scripts work.
 /// Each rename stays within the guest filesystem and is atomic.  A qualified
 /// destination is never overwritten: apt may already have upgraded that
 /// package and created authoritative `pkg:arch.*` metadata.  In that case the
-/// obsolete unqualified image metadata is retained in Portal-owned quarantine
+/// obsolete unqualified image metadata is retained in Winland-owned quarantine
 /// rather than being allowed to confuse dpkg or being destroyed.
 fn migrate_multiarch_dpkg_info(fs_root: &Path) -> bool {
     let marker = fs_root.join(DPKG_INFO_MIGRATION_MARKER);
@@ -2824,7 +2816,7 @@ fn migrate_multiarch_dpkg_info(fs_root: &Path) -> bool {
         );
         return false;
     }
-    let quarantine_dir = fs_root.join("var/lib/localdesktop/dpkg-info-unqualified-v1");
+    let quarantine_dir = fs_root.join("var/lib/winland/dpkg-info-unqualified-v1");
     if let Err(error) = fs::create_dir_all(&quarantine_dir) {
         log::error!(
             "Cannot create dpkg metadata quarantine {}: {}",
@@ -3039,7 +3031,7 @@ fn sync_debian_package_management(fs_root: &Path) {
         .expect("Failed to seed Debian package sources");
     }
     super::system_updates::sync_apt_policy(fs_root)
-        .expect("Failed to pin Portal's platform packages away from Debian");
+        .expect("Failed to pin Winland's platform packages away from Debian");
 }
 
 fn sync_initial_desktop_defaults(fs_root: &Path) {
@@ -3055,10 +3047,10 @@ fn sync_initial_desktop_defaults(fs_root: &Path) {
     .expect("Failed to install desktop cache tools");
     browser::sync_firefox_config(fs_root);
     seed_plasma_locale(fs_root);
-    // Repair Portal's own launcher to use Debian's installed browser/icon name.
+    // Repair Winland's own launcher to use Debian's installed browser/icon name.
     // `firefox` itself stays: it is Mozilla's Firefox once setup installs it,
     // and Debian's firefox-esr wrapper until then.
-    let docs_entry = home_dir.join("Desktop/localdesktop-online-docs.desktop");
+    let docs_entry = home_dir.join("Desktop/winland-online-docs.desktop");
     if fs_root.join("usr/bin/firefox-esr").exists() {
         if let Ok(text) = fs::read_to_string(&docs_entry) {
             let text = text.replace("Icon=firefox\n", "Icon=firefox-esr\n");
@@ -3116,7 +3108,7 @@ fn sync_initial_desktop_defaults(fs_root: &Path) {
 
     // These KCMs configure Linux-owned hardware/services that do not exist in
     // a nested Android PRoot session. Keep the KWin touchscreen-gestures KCM
-    // and Portal's narrowly supported touchpad KCM visible.
+    // and Winland's narrowly supported touchpad KCM visible.
     for desktop_file in [
         "kcm_clock.desktop",
         "kcm_tablet.desktop",
@@ -3164,13 +3156,13 @@ fn sync_initial_desktop_defaults(fs_root: &Path) {
     let disabled_touchpad_plugin = touchpad_plugin.with_extension("so.portal-disabled");
     if !touchpad_plugin.exists() && disabled_touchpad_plugin.is_file() {
         fs::rename(&disabled_touchpad_plugin, &touchpad_plugin)
-            .expect("Failed to restore Portal touchpad settings module");
+            .expect("Failed to restore Winland touchpad settings module");
     }
 
     // Plasma's stock panel pins Discover even when this deliberately minimal
     // image has no package-management backend. Migrate that one dead launcher
     // to Dolphin once, then leave subsequent user panel customisation alone.
-    let panel_marker = home_dir.join(".local/state/portal/panel-launchers-v2");
+    let panel_marker = home_dir.join(".local/state/upstream/panel-launchers-v2");
     if !panel_marker.exists()
         && config_dir
             .join("plasma-org.kde.plasma.desktop-appletsrc")
@@ -3351,7 +3343,7 @@ fn sync_desktop_file_manager_config(fs_root: &Path) {
         // open before their media pipeline is configured, and the
         // guest has no /dev/video* for it to enumerate. GNOME
         // Snapshot fares no better: it drives the xdg-desktop-portal
-        // Camera interface, which our portal-kde build does not
+        // Camera interface, which our winland-kde build does not
         // implement, so its enumeration stays empty too. Hide both
         // entries; the working camera app below (PipeWire nodes
         // directly) is named Camera instead.
@@ -3477,7 +3469,7 @@ fn sync_desktop_file_manager_config(fs_root: &Path) {
     // the next sync hides them again.
     for helper in ["testparm", "net"] {
         let bin = fs_root.join("usr/bin").join(helper);
-        let disabled = bin.with_extension("portal-disabled");
+        let disabled = bin.with_extension("winland-disabled");
         if bin.is_file() && !disabled.exists() {
             let _ = fs::rename(&bin, &disabled);
         }
@@ -3593,7 +3585,9 @@ fn session_sync_value(fs_root: &Path) -> String {
     // pass, then goes back to the fast path.
     // gen 4: Firefox GPU-process default changed (see guest_browser).
     // gen 5: input-method choice persistence assets (choice helper).
-    const SESSION_SYNC_GENERATION: u32 = 5;
+    // gen 6: force the first-run pass after the great rename
+    // so every asset lands under its winland name on existing installs.
+    const SESSION_SYNC_GENERATION: u32 = 6;
     format!("{VERSION}\n{SESSION_SYNC_GENERATION}\n{}\n", fs_root.display())
 }
 
@@ -3614,7 +3608,7 @@ pub fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) {
     // Cheap, idempotent, and required before the system-services script runs:
     // do not put this behind the first-run marker.
     sync_upower_shim(fs_root);
-    sync_portal_system_shims(fs_root);
+    sync_winland_system_shims(fs_root);
     // Small, idempotent Dolphin/X11 and Places guards. They must run on every
     // launch because a committed desktop no longer receives the first-run
     // defaults pass, and because Dolphin rewrites its own cache/session.
@@ -3633,7 +3627,7 @@ pub fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) {
     if first_run {
         sync_portal_runtime_assets(fs_root, ui_scale);
         if let Err(error) = super::system_updates::sync_apt_policy(fs_root) {
-            log::error!("Could not pin Portal's platform packages: {error:#}");
+            log::error!("Could not pin Winland's platform packages: {error:#}");
         }
         // Existing installs also need dependency repair after an APK upgrade.
         // Fresh setup owns apt in its ordered stages; never race those jobs.
@@ -3654,7 +3648,7 @@ pub fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) {
     }
 }
 
-/// Run Portal-owned session support behind the same recoverable boundary used
+/// Run Winland-owned session support behind the same recoverable boundary used
 /// by first setup. User desktop defaults are applied only before commitment.
 pub fn try_sync_session_runtime_files(fs_root: &Path, ui_scale: i32) -> anyhow::Result<()> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3770,7 +3764,7 @@ pub fn prepare_desktop_login(migrate_legacy: bool) -> anyhow::Result<()> {
     // Mozilla's Firefox and the everyday extras are downloads the desktop
     // does not need to start: see `spawn_background_installs`.
     let caches = PRootRuntime::active().execute(
-        ProcessSpec::new("/usr/local/bin/localdesktop-system-caches"),
+        ProcessSpec::new("/usr/local/bin/winland-system-caches"),
         None,
         None,
     );
@@ -3793,7 +3787,7 @@ pub fn prepare_desktop_login(migrate_legacy: bool) -> anyhow::Result<()> {
     } else {
         "--prepare"
     };
-    let command = format!("/usr/local/bin/localdesktop-prepare-login {mode}");
+    let command = format!("/usr/local/bin/winland-prepare-login {mode}");
     let output = PRootRuntime::active().execute(ProcessSpec::new(command), None, None);
     anyhow::ensure!(
         output.status.success(),
@@ -3802,7 +3796,7 @@ pub fn prepare_desktop_login(migrate_legacy: bool) -> anyhow::Result<()> {
     );
     let validation = PRootRuntime::active().execute(
         ProcessSpec::new(
-            "test \"$(id -u)\" = 1000 && test \"$(id -g)\" = 1000 && test \"$HOME\" = /home/desktop && test -w /run/user/1000 && test -w /var/lib/localdesktop/session"
+            "test \"$(id -u)\" = 1000 && test \"$(id -g)\" = 1000 && test \"$HOME\" = /home/desktop && test -w /run/user/1000 && test -w /var/lib/winland/session"
         )
         .with_user(DESKTOP_USER),
         None,
@@ -3827,7 +3821,7 @@ const DESKTOP_SERVICE_PACKAGES: &[&str] = &[
 /// boundary. A later user removal is respected: the marker prevents cold
 /// launches from reinstalling packages or rewriting desktop preferences.
 fn ensure_desktop_services(root: &Path) -> anyhow::Result<()> {
-    let marker = root.join("var/lib/localdesktop/desktop-services-v1");
+    let marker = root.join("var/lib/winland/desktop-services-v1");
     if marker.is_file() {
         return Ok(());
     }
@@ -3856,7 +3850,7 @@ fn ensure_desktop_services(root: &Path) -> anyhow::Result<()> {
         );
         anyhow::ensure!(
             output.status.success(),
-            "Debian portal/desktop service installation failed: {}",
+            "Debian upstream/desktop service installation failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
     }
@@ -3886,7 +3880,7 @@ fn ensure_desktop_services(root: &Path) -> anyhow::Result<()> {
 /// `/usr/bin/firefox` there, so Mozilla's `firefox` lands on `firefox.real`
 /// and `firefox` starts it. The image unpacks ESR without running its preinst,
 /// so the diversion is added here (`--no-rename`: the file in place is ESR's
-/// own wrapper). Earlier Portal builds diverted on behalf of `firefox` to
+/// own wrapper). Earlier Winland builds diverted on behalf of `firefox` to
 /// `/usr/bin/firefox.debian-esr` instead, which made ESR's preinst fail on
 /// every ESR upgrade; that layout is moved over.
 const FIREFOX_ESR_DIVERSION: &str = r#"if dpkg-divert --list /usr/bin/firefox | grep -q ' by firefox$'; then
@@ -3898,7 +3892,7 @@ const FIREFOX_ESR_DIVERSION: &str = r#"if dpkg-divert --list /usr/bin/firefox | 
         dpkg-divert --package firefox-esr --no-rename --divert /usr/bin/firefox.real --add /usr/bin/firefox
     fi"#;
 
-/// Mozilla's Firefox from packages.mozilla.org, the browser Portal defaults
+/// Mozilla's Firefox from packages.mozilla.org, the browser Winland defaults
 /// to (see `guest_browser::BROWSER_DESKTOP_IDS`); the image's Debian
 /// `firefox-esr` stays as the fallback (see `FIREFOX_ESR_DIVERSION` for how
 /// the two share `/usr/bin/firefox`). The signing key must be exactly
@@ -3906,15 +3900,15 @@ const FIREFOX_ESR_DIVERSION: &str = r#"if dpkg-divert --list /usr/bin/firefox | 
 /// launch retries; once installed, the marker keeps a user's removal from
 /// being undone.
 const MOZILLA_FIREFOX_INSTALL: &str = r#"curl --fail --location --retry 2 --proto '=https' --proto-redir '=https' --tlsv1.2 \
-        --output /tmp/portal-mozilla-key.asc.part \
+        --output /tmp/winland-mozilla-key.asc.part \
         https://packages.mozilla.org/apt/repo-signing-key.gpg &&
-    gpg --batch --with-colons --show-keys /tmp/portal-mozilla-key.asc.part >/tmp/portal-mozilla-key.colons &&
-    test "$(grep -c '^pub:' /tmp/portal-mozilla-key.colons)" = 1 &&
-    test "$(grep '^fpr:' /tmp/portal-mozilla-key.colons | head -n 1 | cut -d: -f10)" = 35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3 &&
-    rm -f /tmp/portal-mozilla-key.colons &&
+    gpg --batch --with-colons --show-keys /tmp/winland-mozilla-key.asc.part >/tmp/winland-mozilla-key.colons &&
+    test "$(grep -c '^pub:' /tmp/winland-mozilla-key.colons)" = 1 &&
+    test "$(grep '^fpr:' /tmp/winland-mozilla-key.colons | head -n 1 | cut -d: -f10)" = 35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3 &&
+    rm -f /tmp/winland-mozilla-key.colons &&
     install -d -m 0755 /etc/apt/keyrings &&
-    install -m 0644 /tmp/portal-mozilla-key.asc.part /etc/apt/keyrings/packages.mozilla.org.asc &&
-    rm -f /tmp/portal-mozilla-key.asc.part &&
+    install -m 0644 /tmp/winland-mozilla-key.asc.part /etc/apt/keyrings/packages.mozilla.org.asc &&
+    rm -f /tmp/winland-mozilla-key.asc.part &&
     printf '%s\n' 'deb [arch=arm64 signed-by=/etc/apt/keyrings/packages.mozilla.org.asc] https://packages.mozilla.org/apt mozilla main' \
         >/etc/apt/sources.list.d/mozilla.list &&
     apt-get update &&
@@ -3923,7 +3917,7 @@ const MOZILLA_FIREFOX_INSTALL: &str = r#"curl --fail --location --retry 2 --prot
 /// Everyday tools the runtime image lacks, installed once.
 ///
 /// `pipewire-alsa` routes ALSA-only programs (some games, Java and Wine
-/// builds, `aplay`) to Portal's PipeWire; without it they find no default
+/// builds, `aplay`) to Winland's PipeWire; without it they find no default
 /// sound device. `python3-tk` is what Python courses' turtle and GUI
 /// exercises import. The rest are what terminal tutorials and scripts take
 /// for granted. Not fatal: offline, the desktop starts and a later launch
@@ -3963,7 +3957,7 @@ fn finish_interrupted_package_work(root: &Path) {
         return;
     }
     log::info!("dpkg was interrupted; finishing its work before installing");
-    // Portal's .l2s layer can leave /var/lib/dpkg/status-old as an absolute
+    // Winland's .l2s layer can leave /var/lib/dpkg/status-old as an absolute
     // symlink into the host path. Inside PRoot that path does not exist, so
     // dpkg fails with "error removing old backup file". Remove the link and
     // let dpkg recreate a regular backup.
@@ -3975,7 +3969,7 @@ fn finish_interrupted_package_work(root: &Path) {
         if let Err(error) = fs::remove_file(&status_old) {
             // Some Android SELinux policies deny unlinking symlinks in app
             // data. Renaming still gives dpkg a clean name to recreate.
-            let backup = status_old.with_extension("portal-broken");
+            let backup = status_old.with_extension("winland-broken");
             if let Err(rename_error) = fs::rename(&status_old, &backup) {
                 log::warn!(
                     "could not remove or rename broken dpkg status-old link: {error}; {rename_error}"
@@ -4028,7 +4022,7 @@ fn ensure_proot_apt_policy(root: &Path) {
 }
 
 fn repair_package_dependencies(root: &Path) {
-    let marker = root.join("var/lib/localdesktop/package-dependencies-v1");
+    let marker = root.join("var/lib/winland/package-dependencies-v1");
     if marker.is_file() {
         return;
     }
@@ -4078,7 +4072,7 @@ fn repair_package_dependencies(root: &Path) {
 }
 
 fn desktop_extras_attempt_recent(root: &Path) -> bool {
-    let path = root.join("var/lib/localdesktop/desktop-extras-attempt");
+    let path = root.join("var/lib/winland/desktop-extras-attempt");
     let Ok(meta) = fs::metadata(&path) else {
         return false;
     };
@@ -4092,14 +4086,14 @@ fn desktop_extras_attempt_recent(root: &Path) -> bool {
 }
 
 fn ensure_desktop_extras(root: &Path) {
-    let marker = root.join("var/lib/localdesktop/desktop-extras-v1");
+    let marker = root.join("var/lib/winland/desktop-extras-v1");
     if marker.is_file() {
         return;
     }
     if desktop_extras_attempt_recent(root) {
         return;
     }
-    let attempt = root.join("var/lib/localdesktop/desktop-extras-attempt");
+    let attempt = root.join("var/lib/winland/desktop-extras-attempt");
     let _ = fs::write(&attempt, b"attempted\n");
     let (missing, pulseaudio_installed): (Vec<&str>, bool) = match installed_dpkg_packages(root) {
         Ok(installed) => (
@@ -4216,7 +4210,7 @@ fn sync_firefox_esr_diversion(root: &Path) -> bool {
 }
 
 /// apt in the guest waits for a busy dpkg lock instead of failing at once:
-/// Portal's background installs (IBus, extras, Firefox, deferred apps) and
+/// Winland's background installs (IBus, extras, Firefox, deferred apps) and
 /// the user's own apt can then overlap safely.
 fn ensure_apt_lock_wait(root: &Path) {
     let path = root.join("etc/apt/apt.conf.d/50portal-lock-wait");
@@ -4304,7 +4298,7 @@ const FIREFOX_ESR_MENU_ENTRY: &str = "usr/share/applications/firefox-esr.desktop
 
 fn firefox_esr_menu_override(esr_entry: &str) -> String {
     let mut text = String::from(
-        "# Managed by Portal: Mozilla's Firefox is installed; ESR stays as its fallback.\n",
+        "# Managed by Winland: Mozilla's Firefox is installed; ESR stays as its fallback.\n",
     );
     for line in esr_entry
         .lines()
@@ -4332,7 +4326,7 @@ fn sync_firefox_esr_menu_entry(root: &Path) {
         }
         fs::create_dir_all(path.parent().expect("override path has a parent"))
             .and_then(|()| fs::write(&path, wanted))
-    } else if current.is_some_and(|text| text.contains("Managed by Portal")) {
+    } else if current.is_some_and(|text| text.contains("Managed by Winland")) {
         fs::remove_file(&path)
     } else {
         return;
@@ -4348,7 +4342,7 @@ fn install_mozilla_firefox(root: &Path) {
 }
 
 fn install_mozilla_firefox_package(root: &Path) {
-    let marker = root.join("var/lib/localdesktop/mozilla-firefox-v1");
+    let marker = root.join("var/lib/winland/mozilla-firefox-v1");
     if marker.is_file() {
         return;
     }
@@ -4385,7 +4379,7 @@ fn setup_desktop_login(_: &SetupOptions) -> StageOutput {
 
 fn validate_required_session_files(fs_root: &Path) -> anyhow::Result<()> {
     // Ubuntu uses lfdevs' distro Anland KWin (ABI-matched to its Qt private
-    // API), so Portal's Debian-built overlay is intentionally absent there.
+    // API), so Winland's Debian-built overlay is intentionally absent there.
     let ubuntu_guest = fs::read_to_string(fs_root.join("usr/lib/os-release"))
         .map(|os| os.lines().any(|line| line == "ID=ubuntu"))
         .unwrap_or(false);
@@ -4393,13 +4387,13 @@ fn validate_required_session_files(fs_root: &Path) -> anyhow::Result<()> {
         "tmp/.X11-unix",
         "tmp/.ICE-unix",
         "var/tmp",
-        "usr/local/bin/startplasma-localdesktop",
-        "usr/local/bin/localdesktop-plasmashell-supervisor",
+        "usr/local/bin/startplasma-winland",
+        "usr/local/bin/winland-plasmashell-supervisor",
         "etc/xdg/autostart/org.kde.plasmashell.desktop",
         "usr/local/bin/kwin_wayland",
-        "usr/local/bin/start-localdesktop-recovery",
-        "usr/local/bin/localdesktop-retry-plasma",
-        "usr/local/bin/portal-ime-bridge",
+        "usr/local/bin/start-winland-recovery",
+        "usr/local/bin/winland-retry-plasma",
+        "usr/local/bin/winland-ime-bridge",
         "usr/local/bin/wl-copy",
         "usr/local/bin/wl-paste",
         PIPEWIRE_CLIENT_NO_RT_PATHS[0],
@@ -4415,12 +4409,12 @@ fn validate_required_session_files(fs_root: &Path) -> anyhow::Result<()> {
     // (see sync_kwin_overlay): the distro libkwin is ABI-matched to
     // the distro kwin_wayland binary there.
     if !ubuntu_guest {
-        let kwin_dir = fs_root.join("usr/local/lib/portal");
+        let kwin_dir = fs_root.join("usr/local/lib/winland");
         anyhow::ensure!(
             fs::metadata(kwin_dir.join("libkwin.so.6.3.6"))
                 .map(|metadata| metadata.len() == KWIN_LIBRARY.len)
                 .unwrap_or(false),
-            "Required Portal KWin overlay is incomplete"
+            "Required Winland KWin overlay is incomplete"
         );
         for (link, target) in [
             ("libkwin.so.6", "libkwin.so.6.3.6"),
@@ -4428,13 +4422,13 @@ fn validate_required_session_files(fs_root: &Path) -> anyhow::Result<()> {
         ] {
             anyhow::ensure!(
                 fs::read_link(kwin_dir.join(link)).ok().as_deref() == Some(Path::new(target)),
-                "Required Portal KWin symlink is incomplete: {link}"
+                "Required Winland KWin symlink is incomplete: {link}"
             );
         }
     }
 
     if crate::android::anland::is_anland_requested() && !ubuntu_guest {
-        let anland_dir = fs_root.join("usr/local/lib/portal-anland");
+        let anland_dir = fs_root.join("usr/local/lib/winland-anland");
         anyhow::ensure!(
             fs::metadata(anland_dir.join("libkwin.so.6.3.6"))
                 .map(|metadata| metadata.len() == KWIN_ANLAND_LIBRARY.len)
@@ -4459,7 +4453,7 @@ fn validate_anland_repair_state(fs_root: &Path) -> anyhow::Result<()> {
     let classification = artifact.classify_runtime(fs_root);
     anyhow::ensure!(
         classification.is_trusted_recovery(),
-        "Portal runtime lost its completion marker during Anland repair"
+        "Winland runtime lost its completion marker during Anland repair"
     );
     anyhow::ensure!(
         matches!(
@@ -4476,26 +4470,26 @@ fn validate_anland_repair_state(fs_root: &Path) -> anyhow::Result<()> {
     validate_required_session_files(fs_root)?;
     validate_firefox_anland_config(fs_root)?;
 
-    let anland_library = fs_root.join("usr/local/lib/portal-anland/libkwin.so.6.3.6");
+    let anland_library = fs_root.join("usr/local/lib/winland-anland/libkwin.so.6.3.6");
     anyhow::ensure!(
         KWIN_ANLAND_LIBRARY.matches_file(&anland_library),
-        "Anland KWin overlay does not match the pinned Portal asset"
+        "Anland KWin overlay does not match the pinned Winland asset"
     );
-    let drmshim = fs_root.join("usr/local/lib/portal/drmshim.so");
+    let drmshim = fs_root.join("usr/local/lib/winland/drmshim.so");
     anyhow::ensure!(
         fs::read(&drmshim)
             .map(|bytes| bytes == DRMSHIM_BINARY)
             .unwrap_or(false),
-        "Portal drmshim is missing or corrupt"
+        "Winland drmshim is missing or corrupt"
     );
     for relative in [
-        "usr/local/lib/localdesktop-crash-handler.so",
-        "usr/local/bin/portal-ibus-engine",
-        "usr/local/lib/portal/input-method-env.sh",
-        "usr/local/lib/portal/input-method-choice.sh",
-        "usr/local/bin/portal-ibus-lazy",
+        "usr/local/lib/winland-crash-handler.so",
+        "usr/local/bin/winland-ibus-engine",
+        "usr/local/lib/winland/input-method-env.sh",
+        "usr/local/lib/winland/input-method-choice.sh",
+        "usr/local/bin/winland-ibus-lazy",
         "usr/share/ibus/component/portal.xml",
-        "usr/share/applications/portal-ime.desktop",
+        "usr/share/applications/winland-ime.desktop",
     ] {
         anyhow::ensure!(
             fs_root.join(relative).is_file(),
@@ -4505,7 +4499,7 @@ fn validate_anland_repair_state(fs_root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Launch-time freshness of a payload Portal copies into the guest. Size
+/// Launch-time freshness of a payload Winland copies into the guest. Size
 /// alone misses same-size rebuilds (two libkwin builds from pinned source
 /// matched to the byte count), so each copy carries a stamp of the embedded
 /// payload's hash. Hashing the embedded bytes is cheaper than reading the
@@ -4529,7 +4523,7 @@ fn payload_stamp_path(target: &Path) -> PathBuf {
     target.with_file_name(format!(".{name}.portal-stamp"))
 }
 
-/// Install Portal's ABI-matched Debian KWin overlay and migrate the
+/// Install Winland's ABI-matched Debian KWin overlay and migrate the
 /// pre-Anland layout. Runs on every provisioning pass AND every session
 /// launch (via `sync_session_runtime_files`), so existing runtimes converge
 /// without re-provisioning.
@@ -4538,10 +4532,10 @@ fn payload_stamp_path(target: &Path) -> PathBuf {
 /// `/usr/local/lib`) so it can never shadow the distro libkwin through the
 /// default loader path. The kwin wrapper adds the portal dir to
 /// LD_LIBRARY_PATH only for QPainter sessions; Anland sessions resolve the
-/// unified Anland libkwin from `/usr/local/lib/portal-anland`
+/// unified Anland libkwin from `/usr/local/lib/winland-anland`
 /// (see `sync_kwin_anland_overlay`).
 fn sync_kwin_overlay(fs_root: &Path) {
-    let kwin_dir = fs_root.join("usr/local/lib/portal");
+    let kwin_dir = fs_root.join("usr/local/lib/winland");
     let _ = fs::create_dir_all(&kwin_dir);
     // Ubuntu guests use the distro/lfdevs libkwin (ABI-matched to the
     // distro kwin_wayland binary): the Debian-built QPainter overlay
@@ -4642,25 +4636,25 @@ fn sync_kwin_overlay(fs_root: &Path) {
             let _ = fs::rename(&damage_tmp, &damage_path);
         }
     }
-    // Project Anland unified KWin library (Anland backend + Portal Touchpad).
+    // Project Anland unified KWin library (Anland backend + Winland Touchpad).
     // Served from its own dir so the QPainter overlay above is never shadowed.
     sync_kwin_anland_overlay(fs_root);
-    // Portal XWayland and the xinput diagnostic (own dirs, stock fallback).
+    // Winland XWayland and the xinput diagnostic (own dirs, stock fallback).
     sync_xwayland_overlay(fs_root);
     sync_library_overlays(fs_root);
     sync_glew_library(fs_root);
 }
 
-/// Stage Portal's rebuilt Debian libraries (see `LibraryOverlay`). Inert by
+/// Stage Winland's rebuilt Debian libraries (see `LibraryOverlay`). Inert by
 /// themselves: `library_overlay_binds` decides per launch whether each one
 /// replaces the stock library.
 fn sync_library_overlays(fs_root: &Path) {
     for overlay in &LIBRARY_OVERLAYS {
         stage_library(&fs_root.join(overlay.dir), overlay.file, overlay.payload);
     }
-    let notice = fs_root.join("usr/share/doc/portal-qtwayland");
+    let notice = fs_root.join("usr/share/doc/winland-qtwayland");
     if fs::create_dir_all(&notice).is_ok() {
-        let _ = fs::write(notice.join("README.md"), include_str!("../../../assets/qtwayland-portal/README.md"));
+        let _ = fs::write(notice.join("README.md"), include_str!("../../../assets/qtwayland-winland/README.md"));
     }
 }
 
@@ -4683,8 +4677,8 @@ fn stage_library(dir: &Path, file: &str, payload: &[u8]) -> bool {
     false
 }
 
-/// Stage Portal's GLEW (see `GLEW_LIBRARY`) and put its directory on the
-/// library path. portal-system-services runs ldconfig when the cache is
+/// Stage Winland's GLEW (see `GLEW_LIBRARY`) and put its directory on the
+/// library path. winland-system-services runs ldconfig when the cache is
 /// older than either.
 fn sync_glew_library(fs_root: &Path) {
     if !stage_library(&fs_root.join(GLEW_DIR), GLEW_FILE, GLEW_LIBRARY) {
@@ -4697,7 +4691,7 @@ fn sync_glew_library(fs_root: &Path) {
     }
 }
 
-/// Bind each of Portal's rebuilt libraries over the stock one when the guest
+/// Bind each of Winland's rebuilt libraries over the stock one when the guest
 /// still has the exact Debian build it was made from. Any other version (an
 /// update, a user rebuild) is left alone.
 pub fn library_overlay_binds(fs_root: &Path) -> Vec<crate::core::runtime::BindMount> {
@@ -4708,7 +4702,7 @@ pub fn library_overlay_binds(fs_root: &Path) -> Vec<crate::core::runtime::BindMo
         let tag = overlay.tag;
         let staged = fs_root.join(overlay.dir).join(overlay.file);
         if !payload_is_current(&staged, overlay.payload) {
-            log::warn!("{tag}: Portal library not staged; using stock");
+            log::warn!("{tag}: Winland library not staged; using stock");
             continue;
         }
         let stock = match fs::read(fs_root.join(overlay.stock)) {
@@ -4736,12 +4730,12 @@ pub fn library_overlay_binds(fs_root: &Path) -> Vec<crate::core::runtime::BindMo
     binds
 }
 
-/// Install Portal's Anland-unified KWin library for GPU sessions. Runs on
+/// Install Winland's Anland-unified KWin library for GPU sessions. Runs on
 /// every provisioning pass AND every session launch (via
 /// `sync_session_runtime_files`), so existing runtimes converge without
 /// re-provisioning and the setting survives restarts and reinstalls.
 ///
-/// Layout: `/usr/local/lib/portal-anland` (NOT `/usr/local/lib/portal`, NOT
+/// Layout: `/usr/local/lib/winland-anland` (NOT `/usr/local/lib/portal`, NOT
 /// `/usr/lib`) so neither the QPainter overlay nor the distro libkwin is
 /// shadowed. The kwin wrapper puts this dir first on LD_LIBRARY_PATH only
 /// for Anland sessions; the AnlandBackend symbol resolves from the unified
@@ -4762,18 +4756,18 @@ fn sync_kwin_anland_overlay_for_repair(fs_root: &Path) -> anyhow::Result<()> {
 fn sync_kwin_anland_overlay_inner(fs_root: &Path, verify_bytes: bool) -> anyhow::Result<()> {
     // The bundled overlay is built against Debian trixie's Qt private API. On
     // Ubuntu 26.04 it fails with undefined Qt_6_PRIVATE_API symbols, while
-    // lfdevs' Ubuntu Anland KWin already carries the essential Portal input
+    // lfdevs' Ubuntu Anland KWin already carries the essential Winland input
     // patches (0001-0006). Use the distro binary there and drop any overlay
     // copied by an earlier launch.
     if fs::read_to_string(fs_root.join("usr/lib/os-release"))
         .map(|os| os.lines().any(|line| line == "ID=ubuntu"))
         .unwrap_or(false)
     {
-        let _ = fs::remove_dir_all(fs_root.join("usr/local/lib/portal-anland"));
+        let _ = fs::remove_dir_all(fs_root.join("usr/local/lib/winland-anland"));
         log::info!("Ubuntu guest: using lfdevs Anland libkwin, skipping Debian KWin overlay");
         return Ok(());
     }
-    let kwin_dir = fs_root.join("usr/local/lib/portal-anland");
+    let kwin_dir = fs_root.join("usr/local/lib/winland-anland");
     fs::create_dir_all(&kwin_dir)?;
     let kwin_library = kwin_dir.join("libkwin.so.6.3.6");
     let fresh = if verify_bytes {
@@ -4811,8 +4805,8 @@ fn sync_kwin_anland_overlay_inner(fs_root: &Path, verify_bytes: bool) -> anyhow:
     Ok(())
 }
 
-/// Stage Portal's default XWayland into `/usr/local/lib/portal-xwayland-default`
-/// and the xinput diagnostic into `/usr/local/lib/portal-xwayland`, and
+/// Stage Winland's default XWayland into `/usr/local/lib/winland-xwayland-default`
+/// and the xinput diagnostic into `/usr/local/lib/winland-xwayland`, and
 /// remove the retired 0005 touchpad-source candidate build that older
 /// versions staged beside it (NOT `/usr/bin`, NOT the default loader
 /// path). Runs on every provisioning pass AND every session launch, so
@@ -4824,17 +4818,17 @@ fn sync_kwin_anland_overlay_inner(fs_root: &Path, verify_bytes: bool) -> anyhow:
 /// Sync is idempotent (size-freshness, atomic temp+rename, 0755) mirroring
 /// the KWin overlay above.
 fn sync_xwayland_overlay(fs_root: &Path) {
-    let retired = fs_root.join("usr/local/lib/portal-xwayland/Xwayland");
+    let retired = fs_root.join("usr/local/lib/winland-xwayland/Xwayland");
     let _ = fs::remove_file(payload_stamp_path(&retired));
     let _ = fs::remove_file(retired);
     let payloads: [(&str, &str, &dyn GuestPayload); 2] = [
         (
-            "usr/local/lib/portal-xwayland-default",
+            "usr/local/lib/winland-xwayland-default",
             "Xwayland",
-            &XWAYLAND_PORTAL_BINARY,
+            &XWAYLAND_WINLAND_BINARY,
         ),
         (
-            "usr/local/lib/portal-xwayland",
+            "usr/local/lib/winland-xwayland",
             "xinput",
             &XWAYLAND_XINPUT_BINARY,
         ),
@@ -4855,7 +4849,7 @@ fn sync_xwayland_overlay(fs_root: &Path) {
     }
 }
 
-/// Select Portal's profile once for runtimes that previously defaulted to the
+/// Select Winland's profile once for runtimes that previously defaulted to the
 /// extracted Debian `Profile 1.profile`.  After this migration the user's
 /// selected profile is authoritative; later launches never rewrite `konsolerc`
 /// or any profile launch keys.
@@ -4863,8 +4857,8 @@ fn migrate_konsole_profile(home_dir: &Path, guest_home: &str) {
     let config_dir = home_dir.join(".config");
     let config_path = config_dir.join("konsolerc");
     let profile_dir = home_dir.join(".local/share/konsole");
-    let profile_path = profile_dir.join("LocalDesktop.profile");
-    let marker = home_dir.join(".local/state/portal/konsole-profile-v2");
+    let profile_path = profile_dir.join("Winland.profile");
+    let marker = home_dir.join(".local/state/upstream/konsole-profile-v2");
 
     write_default_file(&config_path, KONSOLE_CONFIG);
     write_default_file(
@@ -4891,7 +4885,7 @@ fn migrate_konsole_profile(home_dir: &Path, guest_home: &str) {
         if is_legacy_default {
             let prefix_len = line.len() - trimmed.len();
             lines.push(format!(
-                "{}DefaultProfile=LocalDesktop.profile",
+                "{}DefaultProfile=Winland.profile",
                 &line[..prefix_len]
             ));
             changed = true;
@@ -4970,7 +4964,7 @@ pub fn sync_guest_network_config(fs_root: &Path) {
     let resolv_conf = etc_dir.join("resolv.conf");
     let current_content = fs::read_to_string(&resolv_conf).unwrap_or_default();
     if dns_servers.is_empty() {
-        // No active network: Portal is in the background (Android blocks its
+        // No active network: Winland is in the background (Android blocks its
         // network then) or Wi-Fi is switching. Keep the last network's
         // servers; networks that block public DNS (campus and work Wi-Fi)
         // would otherwise fail every lookup until the next good sync.
@@ -4981,14 +4975,14 @@ pub fn sync_guest_network_config(fs_root: &Path) {
     }
 
     let mut resolv_content =
-        String::from("# Generated by Portal from Android ConnectivityManager\n");
+        String::from("# Generated by Winland from Android ConnectivityManager\n");
     for srv in &dns_servers {
         resolv_content.push_str(&format!("nameserver {srv}\n"));
     }
-    // Follow Android network changes only while this file is still Portal-owned.
+    // Follow Android network changes only while this file is still Winland-owned.
     // A manually replaced resolver configuration survives the next launch.
     if (current_content.is_empty()
-        || current_content.starts_with("# Generated by Portal from Android ConnectivityManager\n"))
+        || current_content.starts_with("# Generated by Winland from Android ConnectivityManager\n"))
         && current_content != resolv_content
     {
         if let Ok(()) = fs::write(&resolv_conf, normalize_guest_text(&resolv_content)) {
@@ -5101,7 +5095,7 @@ fn provision_ibus_packages(fs_root: &Path) {
         }
         let _reset = Reset;
         let output = PRootRuntime::new(&root).execute(
-            ProcessSpec::new("DEBIAN_FRONTEND=noninteractive apt-get update >>/tmp/portal-ibus-provision.log 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y ibus gir1.2-ibus-1.0 python3-gi libqt5gui5t64 qt6-qpa-plugins >>/tmp/portal-ibus-provision.log 2>&1"),
+            ProcessSpec::new("DEBIAN_FRONTEND=noninteractive apt-get update >>/tmp/winland-ibus-provision.log 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y ibus gir1.2-ibus-1.0 python3-gi libqt5gui5t64 qt6-qpa-plugins >>/tmp/winland-ibus-provision.log 2>&1"),
             None,
             None,
         );
@@ -5136,7 +5130,7 @@ fn setup_mesa_layer(options: &SetupOptions) -> StageOutput {
             // Mesa keeps detailed failure text in native diagnostics. Do not
             // let its low-level error string briefly become installer copy.
             let display_message = if message.starts_with("Mesa layer unavailable:") {
-                "Preparing Portal graphics…".to_string()
+                "Preparing Winland graphics…".to_string()
             } else {
                 message
             };
@@ -5149,7 +5143,7 @@ fn setup_mesa_layer(options: &SetupOptions) -> StageOutput {
     }))
 }
 
-/// Portal's KGSL Mesa for Flatpak apps (the GL.portal extension, every
+/// Winland's KGSL Mesa for Flatpak apps (the GL.portal extension, every
 /// supported runtime branch), installed before the desktop first starts so
 /// a Flatpak app the user installs later gets GPU GL from its first launch
 /// instead of the runtime's CPU-bound llvmpipe. Never fails setup: each
@@ -5163,7 +5157,7 @@ fn setup_flatpak_gl(_: &SetupOptions) -> StageOutput {
         // them) are synced.
         sync_guest_network_config(production_fs_root());
         let output = PRootRuntime::active().execute(
-            ProcessSpec::new("/usr/local/sbin/portal-system-services flatpak-gl"),
+            ProcessSpec::new("/usr/local/sbin/winland-system-services flatpak-gl"),
             None,
             None,
         );
@@ -5240,8 +5234,8 @@ fn setup_plasma_wayland(options: &SetupOptions) -> StageOutput {
     )
     .expect("Failed to write Plasma session defaults");
     fs::write(
-        autostart_dir.join("portal-ibus-daemon.desktop"),
-        "[Desktop Entry]\nType=Application\nName=Portal IBus Daemon\nExec=/usr/local/bin/portal-ibus-lazy\nX-GNOME-Autostart-enabled=true\nX-KDE-autostart-after=panel\nNoDisplay=true\n",
+        autostart_dir.join("winland-ibus-daemon.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Winland IBus Daemon\nExec=/usr/local/bin/winland-ibus-lazy\nX-GNOME-Autostart-enabled=true\nX-KDE-autostart-after=panel\nNoDisplay=true\n",
     )
     .expect("Failed to write first-run IBus autostart entry");
     fs::write(
@@ -5256,7 +5250,7 @@ fn setup_plasma_wayland(options: &SetupOptions) -> StageOutput {
         &kwinrc,
         "Wayland",
         "InputMethod",
-        "/usr/share/applications/portal-ime.desktop",
+        "/usr/share/applications/winland-ime.desktop",
     );
     upsert_kconfig_value(&kwinrc, "Wayland", "VirtualKeyboardMode", "1");
 
@@ -5275,7 +5269,7 @@ fn setup_plasma_wayland(options: &SetupOptions) -> StageOutput {
     None
 }
 
-/// Files of the `Stuff` Desktop folder: the Portal GitHub link and the
+/// Files of the `Stuff` Desktop folder: the Winland GitHub link and the
 /// optional Cloud Dark rice. Plasma itself starts with its stock look.
 const DESKTOP_STUFF_FILES: &[&str] = include!(concat!(env!("OUT_DIR"), "/desktop_stuff_files.rs"));
 
@@ -5331,7 +5325,7 @@ fn fix_xkb_symlink(_options: &SetupOptions) -> StageOutput {
                     // symlink over the old one is atomic on the Android
                     // filesystem, so a failed repair leaves the known-good
                     // old link intact.
-                    let temporary = xkb_path.with_extension("portal-tmp");
+                    let temporary = xkb_path.with_extension("winland-tmp");
                     let _ = fs::remove_file(&temporary);
                     if let Err(error) = symlink(&rel_target, &temporary) {
                         let message = format!("Failed to stage relative symlink for xkb: {error}");
@@ -5379,7 +5373,7 @@ fn publish_snapshot(registration: &SetupRegistration, snapshot: ProvisioningSnap
 
 fn publish_failure(registration: &SetupRegistration, failure: &SetupFailure) {
     log::error!(
-        "Portal setup stage {} failed ({:?}): {}",
+        "Winland setup stage {} failed ({:?}): {}",
         failure.stage,
         failure.kind,
         failure.diagnostic
@@ -5438,7 +5432,7 @@ fn publish_repair_snapshot(registration: &SetupRegistration, snapshot: Provision
 }
 
 const ANLAND_REPAIR_ERROR_MESSAGE: &str =
-    "Portal is installed, but Anland graphics repair could not complete. Tap Retry Plasma.";
+    "Winland is installed, but Anland graphics repair could not complete. Tap Retry Plasma.";
 
 fn publish_repair_failure(registration: &SetupRegistration, diagnostic: impl Into<String>) {
     PREPARED_ANLAND_LAUNCH.store(false, Ordering::Release);
@@ -5488,7 +5482,7 @@ fn run_anland_repair_inner(registration: &SetupRegistration) -> anyhow::Result<(
     let initial_classification = artifact.classify_runtime(root);
     anyhow::ensure!(
         initial_classification.is_trusted_recovery(),
-        "explicit Anland repair requires an existing Portal completion marker (found {initial_classification:?})"
+        "explicit Anland repair requires an existing Winland completion marker (found {initial_classification:?})"
     );
 
     publish_repair_snapshot(
@@ -5518,7 +5512,7 @@ fn run_anland_repair_inner(registration: &SetupRegistration) -> anyhow::Result<(
         ProvisioningSnapshot::update(
             ProvisioningPhase::Configuring,
             76,
-            "Checking Portal's Mesa/KGSL graphics layer…",
+            "Checking Winland's Mesa/KGSL graphics layer…",
         ),
     );
     if super::mesa_layer::is_provisioned() {
@@ -5538,7 +5532,7 @@ fn run_anland_repair_inner(registration: &SetupRegistration) -> anyhow::Result<(
             let display_message = if message.starts_with("Mesa layer unavailable:")
                 || message.to_ascii_lowercase().contains("failed")
             {
-                "Preparing Portal graphics…".to_string()
+                "Preparing Winland graphics…".to_string()
             } else {
                 message
             };
@@ -5557,7 +5551,7 @@ fn run_anland_repair_inner(registration: &SetupRegistration) -> anyhow::Result<(
             "Refreshing Anland session integration…",
         ),
     );
-    // This scoped helper writes only Portal-owned runtime assets. In
+    // This scoped helper writes only Winland-owned runtime assets. In
     // particular it does not call the broad normal-launch sync that edits
     // Plasma defaults, package metadata, or files in the user's home.
     sync_anland_required_session_files(root, 1)?;
@@ -5572,15 +5566,15 @@ fn run_anland_repair_inner(registration: &SetupRegistration) -> anyhow::Result<(
     );
     validate_anland_repair_state(root)?;
 
-    // A legacy two-line Portal marker is already an installed runtime. Once
+    // A legacy two-line Winland marker is already an installed runtime. Once
     // the targeted repair has succeeded, upgrade only that marker to the
     // modern durable form so the normal committed handoff can use it. The
     // Debian tree itself is never reprovisioned or replaced.
-    if initial_classification == crate::core::provisioning::RuntimeClassification::LegacyPortal {
+    if initial_classification == crate::core::provisioning::RuntimeClassification::LegacyWinland {
         artifact.mark_installation_complete(root)?;
         anyhow::ensure!(
             artifact.is_bootable(root),
-            "legacy Portal marker did not migrate after Anland repair"
+            "legacy Winland marker did not migrate after Anland repair"
         );
     } else {
         artifact.validate_compatible(root)?;
@@ -5717,7 +5711,7 @@ fn run_all_stages(
             ProvisioningSnapshot::update(
                 ProvisioningPhase::Configuring,
                 start,
-                format!("Configuring Portal ({name})…"),
+                format!("Configuring Winland ({name})…"),
             ),
         );
         let output = invoke_stage(index + 1, name, &stage, options)?;
@@ -5730,7 +5724,7 @@ fn run_all_stages(
             ProvisioningSnapshot::update(
                 ProvisioningPhase::Configuring,
                 end,
-                format!("Portal setup stage complete: {name}"),
+                format!("Winland setup stage complete: {name}"),
             ),
         );
     }
@@ -5786,7 +5780,7 @@ fn finalise_installation(registration: &SetupRegistration) -> Result<(), SetupFa
         ProvisioningSnapshot::update(
             ProvisioningPhase::Finalising,
             99,
-            "Finalising Portal installation…",
+            "Finalising Winland installation…",
         ),
     );
     let renderer = crate::android::anland::ensure_renderer_mode()
@@ -6168,10 +6162,10 @@ fn prepare_compatibility_renderer_retry(
 /// How long Android gets to take the old surface away.
 const SURFACE_RECYCLE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Anland connects Portal's window to the CPU buffer API and Android has no
+/// Anland connects Winland's window to the CPU buffer API and Android has no
 /// public call that disconnects it, so QPainter's EGL surface cannot be made
 /// on it. Ask the activity for a fresh surface and wait until the old one is
-/// released and, unless Portal went to the background meanwhile, the new one
+/// released and, unless Winland went to the background meanwhile, the new one
 /// is attached. A surface that comes back later is fresh either way.
 fn recycle_native_surface(android_app: &AndroidApp) -> bool {
     crate::android::utils::ndk::recycle_native_surface(android_app);
@@ -6265,7 +6259,7 @@ fn run_installation(registration: SetupRegistration) {
         let delay = if offline {
             offline_waits += 1;
             log::warn!(
-                "Portal setup is offline at stage {}; waiting",
+                "Winland setup is offline at stage {}; waiting",
                 failure.stage
             );
             publish_snapshot(
@@ -6280,7 +6274,7 @@ fn run_installation(registration: SetupRegistration) {
         } else if automatic_retries < 1 {
             automatic_retries += 1;
             log::warn!(
-                "Portal setup stage {} failed ({:?}), re-running once: {}",
+                "Winland setup stage {} failed ({:?}), re-running once: {}",
                 failure.stage,
                 failure.kind,
                 failure.diagnostic
@@ -6356,7 +6350,7 @@ fn finish_installation(
             mark_active_plan_complete();
             queue_deferred_optional_apps();
             crate::android::utils::webview_handoff::cancel_initial_preferences_handoff();
-            let snapshot = ProvisioningSnapshot::complete("Portal installed. Starting Plasma…");
+            let snapshot = ProvisioningSnapshot::complete("Winland installed. Starting Plasma…");
             if let Ok(mut coordinator) = setup_coordinator().lock() {
                 coordinator.state = InstallOperationState::Complete;
                 coordinator.snapshot = snapshot.clone();
@@ -6379,7 +6373,7 @@ fn finish_installation(
                         }))
                     {
                         log::error!(
-                            "Portal setup handoff callback panicked after installation commit: {}",
+                            "Winland setup handoff callback panicked after installation commit: {}",
                             panic_text(payload.as_ref())
                         );
                     }
@@ -6424,7 +6418,7 @@ fn set_registration(
 }
 
 fn set_operation_complete(registration: &SetupRegistration) {
-    let snapshot = ProvisioningSnapshot::complete("Portal installation is complete.");
+    let snapshot = ProvisioningSnapshot::complete("Winland installation is complete.");
     if let Ok(mut coordinator) = setup_coordinator().lock() {
         coordinator.state = InstallOperationState::Complete;
         coordinator.snapshot = snapshot.clone();
@@ -6436,7 +6430,7 @@ fn start_installation_worker(registration: SetupRegistration, plan: InstallPlan)
     let snapshot = ProvisioningSnapshot::update(
         ProvisioningPhase::Preparing,
         0,
-        "Preparing Portal installation…",
+        "Preparing Winland installation…",
     );
     {
         let Ok(mut coordinator) = setup_coordinator().lock() else {
@@ -6577,7 +6571,7 @@ pub fn retry_install() -> bool {
 /// Start or attach to the one explicit existing-install Anland repair.
 ///
 /// This is intentionally a native action rather than a Compose coroutine.
-/// It is accepted only for a currently marked Portal runtime, never invokes
+/// It is accepted only for a currently marked Winland runtime, never invokes
 /// Debian provisioning/extraction, and leaves the installation coordinator
 /// and completion marker alone. A caller may invoke it again after a consumed
 /// failure/result; while the worker is active all callers attach to it.
@@ -6587,7 +6581,7 @@ pub fn repair_enable_anland() -> bool {
             return false;
         };
         if coordinator.state == InstallOperationState::Running {
-            log::warn!("Ignoring Anland repair while Portal installation is running");
+            log::warn!("Ignoring Anland repair while Winland installation is running");
             return false;
         }
         let Some(registration) = coordinator.registration.clone() else {
@@ -6598,7 +6592,7 @@ pub fn repair_enable_anland() -> bool {
         let classification = artifact.classify_runtime(production_fs_root());
         if !classification.is_trusted_recovery() {
             log::warn!(
-                "Ignoring Anland repair because the runtime is not a completed Portal install: {classification:?}"
+                "Ignoring Anland repair because the runtime is not a completed Winland install: {classification:?}"
             );
             return false;
         }
@@ -6770,7 +6764,7 @@ pub fn fail_initial_preferences_handoff(reason: &str) -> bool {
         };
         coordinator.initial_preferences_handoff = InitialPreferencesHandoff::Failed(reason.clone());
         coordinator.pending_initial_preferences_failure = Some(
-            "Portal couldn’t apply your appearance and display size. Tap Try again.".to_string(),
+            "Winland couldn’t apply your appearance and display size. Tap Try again.".to_string(),
         );
         Some(plan)
     } else {
@@ -6876,7 +6870,7 @@ pub fn build_committed_wayland_backend(
     let artifact = crate::core::provisioning::RuntimeArtifact::production();
     anyhow::ensure!(
         artifact.is_bootable(production_fs_root()),
-        "Committed Portal runtime is no longer bootable"
+        "Committed Winland runtime is no longer bootable"
     );
     // The completion marker is not enough to choose a renderer: a process
     // could have died after an older install committed but before this config
@@ -6946,7 +6940,7 @@ fn is_truly_fresh_runtime(root: &Path) -> bool {
 }
 
 /// A committed desktop retains its own Plasma and application settings.
-/// Refresh only Portal-owned runtime support and perform the one-time login
+/// Refresh only Winland-owned runtime support and perform the one-time login
 /// migration; the first-run provisioning stages must never be replayed here.
 fn prepare_committed_runtime(registration: &SetupRegistration) -> Result<(), SetupFailure> {
     let root = production_fs_root();
@@ -6962,14 +6956,14 @@ fn prepare_committed_runtime(registration: &SetupRegistration) -> Result<(), Set
                 ProvisioningSnapshot::update(
                     ProvisioningPhase::Configuring,
                     78,
-                    "Preparing Portal graphics…",
+                    "Preparing Winland graphics…",
                 ),
             );
         })
         .map_err(|error| SetupFailure::from_detail(9, "mesa-kgsl-layer", format!("{error:#}")))?;
     }
     try_sync_session_runtime_files(root, 1)
-        .map_err(|error| SetupFailure::from_detail(10, "portal-runtime", format!("{error:#}")))?;
+        .map_err(|error| SetupFailure::from_detail(10, "winland-runtime", format!("{error:#}")))?;
     sync_crash_handler(root)
         .map_err(|error| SetupFailure::from_detail(10, "crash-handler", format!("{error:#}")))?;
     prepare_desktop_login(true)
@@ -6992,13 +6986,13 @@ pub fn setup_with_completion(
     let files_dir = get_application_context().data_dir;
     if !crate::core::config::runs_in_primary_profile(&files_dir, Path::new(APP_FILES_ROOT)) {
         log::error!(
-            "Portal runs outside the primary Android profile: files dir {}",
+            "Winland runs outside the primary Android profile: files dir {}",
             files_dir.display()
         );
         diagnostics::host_event("setup-unsupported", "not the primary Android profile");
         return PolarBearBackend::Status(StatusBackend::unsupported(
             android_app,
-            "Portal only runs in your device's main profile. Open it there instead of a work \
+            "Winland only runs in your device's main profile. Open it there instead of a work \
              profile, Private Space or another user.",
         ));
     }
@@ -7007,7 +7001,7 @@ pub fn setup_with_completion(
         diagnostics::host_event("setup-unsupported", "guest engine support probe failed");
         return PolarBearBackend::Status(StatusBackend::unsupported(
             android_app,
-            "This device can't run Portal's Linux environment.",
+            "This device can't run Winland's Linux environment.",
         ));
     }
     let registration = SetupRegistration::new(android_app.clone(), progress.clone(), on_complete);
@@ -7039,7 +7033,7 @@ pub fn setup_with_completion(
             ProvisioningSnapshot::update(
                 ProvisioningPhase::Preparing,
                 0,
-                "Reconnecting to Portal installation…",
+                "Reconnecting to Winland installation…",
             ),
         );
         return PolarBearBackend::Status(StatusBackend::build());
@@ -7056,7 +7050,7 @@ pub fn setup_with_completion(
                 .lock()
                 .ok()
                 .and_then(|coordinator| coordinator.snapshot.error.clone())
-                .unwrap_or_else(|| "Portal setup paused. Tap Try again.".to_string()),
+                .unwrap_or_else(|| "Winland setup paused. Tap Try again.".to_string()),
         );
         return PolarBearBackend::Status(backend);
     }
@@ -7074,7 +7068,7 @@ pub fn setup_with_completion(
         }
         Err(error) => {
             let message = format!(
-                "Portal found a damaged first-run plan and preserved the existing runtime. Export diagnostics or restore the accepted plan before retrying. ({error:#})"
+                "Winland found a damaged first-run plan and preserved the existing runtime. Export diagnostics or restore the accepted plan before retrying. ({error:#})"
             );
             return setup_failure_backend(&registration, None, &message);
         }
@@ -7096,11 +7090,11 @@ pub fn setup_with_completion(
         }
         // A committed runtime has crossed the first-run transaction boundary.
         // Keep its marker and user configuration intact while refreshing only
-        // Portal-owned support and migrating the login once.
+        // Winland-owned support and migrating the login once.
         let initial = ProvisioningSnapshot::update(
             ProvisioningPhase::Configuring,
             70,
-            "Checking the existing Portal installation…",
+            "Checking the existing Winland installation…",
         );
         set_registration(
             registration.clone(),
@@ -7148,11 +7142,11 @@ pub fn setup_with_completion(
                 return setup_failure_backend(
                     &registration,
                     Some(record.plan().clone()),
-                    "Portal has a completed setup plan but its runtime marker is missing. The existing guest was preserved; export diagnostics before recovery.",
+                    "Winland has a completed setup plan but its runtime marker is missing. The existing guest was preserved; export diagnostics before recovery.",
                 );
             }
             InstallPlanState::Failed | InstallPlanState::InProgress => {
-                // Reopening Portal continues setup, whether it was stopped
+                // Reopening Winland continues setup, whether it was stopped
                 // by Android or failed last time: that is what Retry would
                 // do, and the user already said Begin.
                 let retrying = record.state() == InstallPlanState::Failed;
@@ -7163,7 +7157,7 @@ pub fn setup_with_completion(
                         | crate::core::provisioning::RuntimeClassification::ValidatedImageOnly
                 ) {
                     let message = format!(
-                        "Portal found a partial runtime for the accepted setup plan ({classification:?}) and preserved it. Export diagnostics before recovery."
+                        "Winland found a partial runtime for the accepted setup plan ({classification:?}) and preserved it. Export diagnostics before recovery."
                     );
                     return setup_failure_backend(
                         &registration,
@@ -7175,7 +7169,7 @@ pub fn setup_with_completion(
                     Ok(plan) => plan,
                     Err(error) => {
                         let message = format!(
-                            "Portal could not resume the accepted setup plan; the guest was preserved. Export diagnostics before recovery. ({error:#})"
+                            "Winland could not resume the accepted setup plan; the guest was preserved. Export diagnostics before recovery. ({error:#})"
                         );
                         return setup_failure_backend(
                             &registration,
@@ -7188,7 +7182,7 @@ pub fn setup_with_completion(
                     return setup_failure_backend(
                         &registration,
                         Some(record.plan().clone()),
-                        "Portal could not restart its accepted setup worker. The guest and choices were preserved; tap Try again or export diagnostics.",
+                        "Winland could not restart its accepted setup worker. The guest and choices were preserved; tap Try again or export diagnostics.",
                     );
                 }
                 return PolarBearBackend::Status(StatusBackend::build());
@@ -7200,13 +7194,13 @@ pub fn setup_with_completion(
         return setup_failure_backend(
             &registration,
             None,
-            "Portal found an existing or partial runtime without its accepted setup plan. It was preserved; export diagnostics or restore the plan before retrying.",
+            "Winland found an existing or partial runtime without its accepted setup plan. It was preserved; export diagnostics or restore the plan before retrying.",
         );
     }
     let initial = ProvisioningSnapshot::update(
         ProvisioningPhase::Idle,
         0,
-        "Portal setup is ready to begin.",
+        "Winland setup is ready to begin.",
     );
     set_registration(registration, InstallOperationState::Idle, initial);
     PolarBearBackend::Status(StatusBackend::build())
@@ -7233,7 +7227,7 @@ mod tests {
             supervised,
             distro.replace(
                 "Exec=/usr/bin/plasmashell",
-                "Exec=/usr/local/bin/localdesktop-plasmashell-supervisor"
+                "Exec=/usr/local/bin/winland-plasmashell-supervisor"
             )
         );
         assert_eq!(
@@ -7243,3 +7237,5 @@ mod tests {
         assert!(supervise_plasmashell_autostart("[Desktop Entry]\nExec=/tmp/other\n").is_err());
     }
 }
+
+// Naming: all legacy upstream identifiers renamed to Winland (2026-12-25, marker-sync follow-up).

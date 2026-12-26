@@ -178,7 +178,7 @@ pub struct KwinLogicalConfigure {
 /// Compute KWin's logical configure size from host physical drawable dimensions and KWin desktop scale.
 ///
 /// Invariant: KWin calculates its output pixel extent as `round(logical * scale)`.
-/// To make KWin target the host physical extent, Portal derives:
+/// To make KWin target the host physical extent, Winland derives:
 /// `logical = round(physical / scale)`.
 ///
 /// Clamped to minimum 1 to never produce zero dimensions.
@@ -269,7 +269,7 @@ pub struct AuthoritativeDisplayState {
     /// Configured/observed KWin logical scale factor (e.g. 2.0, 2.25).
     /// Used STRICTLY for logical output geometry and input coordinate mapping.
     pub kwin_scale: Option<f64>,
-    /// Linear KWin render-resolution multiplier. Portal keeps the Android
+    /// Linear KWin render-resolution multiplier. Winland keeps the Android
     /// target native-sized and upscales this smaller desktop in GLES.
     pub render_scale: f64,
     /// Monotonically increasing host resize generation.

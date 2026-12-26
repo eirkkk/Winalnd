@@ -68,9 +68,9 @@
  * __errno_location (resolved from the already-loaded libc at process start).
  *
  * Preloaded ONLY when ANLAND_SOCKET is set (see
- * assets/localdesktop-startplasma.sh, which preloads it for the whole Plasma
+ * assets/winland-startplasma.sh, which preloads it for the whole Plasma
  * session so every client sees a working render node, and
- * assets/localdesktop-kwin-wrapper-v2.sh); never in QPainter mode. Session-
+ * assets/winland-kwin-wrapper-v2.sh); never in QPainter mode. Session-
  * wide preload is quiet: the audit lines below are written only when
  * DRMSHIM_VERBOSE is set in the process environment (the KWin wrapper sets it
  * so kwin.log keeps the audit trail).
@@ -743,7 +743,7 @@ int fcntl64(int fd, int cmd, ...) {
  * kgsl-backed) fd itself. "msm" would select the MSM winsys whose GEM
  * ioctls cannot work here. Version numbers are unused on the kgsl path. */
 static const char version_name[] = "kgsl";
-static const char version_desc[] = "KGSL-backed DRM node (portal-shimmed)";
+static const char version_desc[] = "KGSL-backed DRM node (winland-shimmed)";
 
 static size_t bounded_copy(char *dst, size_t dst_len, const char *src, size_t src_len) {
     size_t n = dst_len < src_len ? dst_len : src_len;

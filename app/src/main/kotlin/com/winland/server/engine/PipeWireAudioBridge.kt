@@ -6,7 +6,7 @@ import java.io.File
 
 /**
  * Runs the Android-native PipeWire stack that gives the guest desktop real
- * audio output, microphone and cameras (ported from Portal).
+ * audio output, microphone and cameras (ported from Winland).
  *
  * Why it lives on this side: a proot/chroot guest has no audio or camera
  * device. PipeWire, WirePlumber, pipewire-pulse and our two clients are

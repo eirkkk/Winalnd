@@ -2,10 +2,10 @@
 {
   "compat_tools"
   {
-    "portal-proton-arm64"
+    "winland-proton-arm64"
     {
       "install_path" "."
-      "display_name" "Portal Proton (ARM64 + FEX)"
+      "display_name" "Winland Proton (ARM64 + FEX)"
       "from_oslist" "windows"
       "to_oslist" "linux"
     }

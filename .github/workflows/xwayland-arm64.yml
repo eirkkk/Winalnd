@@ -33,13 +33,13 @@ on:
   pull_request:
     paths:
       - .github/workflows/xwayland-arm64.yml
-      - portal/patches/xwayland/**
+      - upstream/patches/xwayland/**
   push:
     branches:
       - main
     paths:
       - .github/workflows/xwayland-arm64.yml
-      - portal/patches/xwayland/**
+      - upstream/patches/xwayland/**
 
 permissions:
   contents: read
@@ -111,12 +111,12 @@ jobs:
           git --version
 
       - name: Check out Winland (patch + pins source)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
 
       - name: Check out pinned lfdevs xwayland source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: lfdevs/xwayland
           ref: ${{ env.LFDEVS_XWAYLAND_SHA }}
@@ -144,8 +144,8 @@ jobs:
         if: matrix.variant == 'candidate'
         run: |
           set -eu
-          test -f "portal/$PORTAL_PATCH"
-          cp "portal/$PORTAL_PATCH" xwayland-src/debian/patches/0005-xwayland-preserve-finger-axis-source.patch
+          test -f "upstream/$PORTAL_PATCH"
+          cp "upstream/$PORTAL_PATCH" xwayland-src/debian/patches/0005-xwayland-preserve-finger-axis-source.patch
           printf '%s\n' '0005-xwayland-preserve-finger-axis-source.patch' >> xwayland-src/debian/patches/series
           # Distinct Portal revision: never -92 (reserved for lfdevs).
           sed -i '1s/xwayland (2:24.1.6-91)/xwayland (2:24.1.6-91portal1)/' xwayland-src/debian/changelog
@@ -157,8 +157,8 @@ jobs:
         run: |
           set -eu
           for patch in "$LEAK_PATCH" "$OPAQUE_PATCH"; do
-            test -f "portal/$patch"
-            cp "portal/$patch" xwayland-src/debian/patches/
+            test -f "upstream/$patch"
+            cp "upstream/$patch" xwayland-src/debian/patches/
             basename "$patch" >> xwayland-src/debian/patches/series
           done
           sed -i '1s/xwayland (2:24.1.6-91)/xwayland (2:24.1.6-91portal3)/' xwayland-src/debian/changelog
@@ -185,7 +185,7 @@ jobs:
           if git diff --name-only | grep -Ev 'debian/(patches/series|changelog)$'; then
             echo "unexpected files modified"; exit 1
           fi
-          patch="../portal/$PORTAL_PATCH"
+          patch="../upstream/$PORTAL_PATCH"
           # The 0005 patch itself must touch only the input path.
           echo "--- files in 0005:"
           grep -E '^(---|\+\+\+) [ab]/' "$patch" | sort -u

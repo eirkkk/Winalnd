@@ -2,7 +2,7 @@
 #
 # Adapted from Portal's mesa-kgsl-flatpak-arm64.yml workflow. Builds
 # org.freedesktop.Platform.GL.portal for each supported freedesktop
-# runtime branch with portal/patches/mesa/kgsl-layer-26.3.0/flatpak/build.sh
+# runtime branch with upstream/patches/mesa/kgsl-layer-26.3.0/flatpak/build.sh
 # on a native ARM64 runner, and uploads the single-file bundles and
 # their SHA-256 sums.
 #
@@ -14,13 +14,13 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - portal/patches/mesa/kgsl-layer-26.3.0/**
+      - upstream/patches/mesa/kgsl-layer-26.3.0/**
       - .github/workflows/mesa-kgsl-flatpak-arm64.yml
   push:
     branches:
       - main
     paths:
-      - portal/patches/mesa/kgsl-layer-26.3.0/**
+      - upstream/patches/mesa/kgsl-layer-26.3.0/**
       - .github/workflows/mesa-kgsl-flatpak-arm64.yml
 
 permissions:
@@ -40,7 +40,7 @@ jobs:
       matrix:
         branch: ['24.08', '25.08', '26.08']
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Install flatpak-builder
         run: |
@@ -51,7 +51,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Build
-        run: portal/patches/mesa/kgsl-layer-26.3.0/flatpak/build.sh portal out "${{ matrix.branch }}"
+        run: upstream/patches/mesa/kgsl-layer-26.3.0/flatpak/build.sh portal out "${{ matrix.branch }}"
 
       - uses: actions/upload-artifact@v7
         with:

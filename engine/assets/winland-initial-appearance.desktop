@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Winland Initial Appearance Setup
+Comment=Apply and verify the pending Winland first-run appearance and output scale
+Exec=/usr/local/bin/winland-apply-initial-appearance
+OnlyShowIn=KDE;
+X-KDE-autostart-after=panel

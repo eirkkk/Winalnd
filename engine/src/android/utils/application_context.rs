@@ -60,7 +60,7 @@ impl ApplicationContext {
         let mut local_config = parse_config(full_config_path);
         if local_config.user.username != DESKTOP_USER {
             log::warn!(
-                "Ignoring legacy graphical username {}; Portal Plasma uses the persistent desktop account",
+                "Ignoring legacy graphical username {}; Winland Plasma uses the persistent desktop account",
                 local_config.user.username
             );
             local_config.user.username = DESKTOP_USER.to_owned();

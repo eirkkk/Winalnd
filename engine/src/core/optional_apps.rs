@@ -1,4 +1,4 @@
-//! Install, removal and availability policy for Portal's optional apps.
+//! Install, removal and availability policy for Winland's optional apps.
 //!
 //! The first-run installer and the Return screen's app manager share these
 //! commands. Every shell fragment is fixed text chosen by the
@@ -11,10 +11,10 @@ use crate::core::{
 use std::collections::HashSet;
 
 /// Guest log for every optional-app apt run.
-pub const OPTIONAL_APPS_LOG: &str = "/tmp/portal-optional-apps-v1.log";
-/// Present while Steam is installed; Portal keeps its launcher, compat tool
+pub const OPTIONAL_APPS_LOG: &str = "/tmp/winland-optional-apps-v1.log";
+/// Present while Steam is installed; Winland keeps its launcher, compat tool
 /// and lsof shim in sync only then.
-pub const STEAM_MARKER_REL: &str = "var/lib/localdesktop/steam-installed-v1";
+pub const STEAM_MARKER_REL: &str = "var/lib/winland/steam-installed-v1";
 /// Steam's data root for the desktop user, relative to their home.
 pub const STEAM_ROOT_HOME_REL: &str = ".local/share/Steam";
 
@@ -37,7 +37,7 @@ pub struct DeviceCapabilities {
 pub fn unavailable_reason(app: OptionalApp, caps: DeviceCapabilities) -> Option<&'static str> {
     match app.requirement() {
         AppRequirement::None => None,
-        // Proton, DXVK and VKD3D need hardware Vulkan, which Portal has only
+        // Proton, DXVK and VKD3D need hardware Vulkan, which Winland has only
         // through Turnip on KGSL. FEX supports only 4 KiB pages.
         AppRequirement::GpuGaming if !caps.kgsl => Some("Needs an Adreno GPU"),
         AppRequirement::GpuGaming if caps.page_size != 4096 => {
@@ -52,7 +52,7 @@ pub fn unavailable_reason(app: OptionalApp, caps: DeviceCapabilities) -> Option<
 /// is extracted without maintainer scripts, so gawk's awk alternative is
 /// missing until restored here.
 /// Finishes Debian work an earlier run left half-done. A logout, a crash or
-/// Android can end Portal while dpkg is unpacking or configuring; from then
+/// Android can end Winland while dpkg is unpacking or configuring; from then
 /// on every apt install fails until this runs. With nothing to finish it
 /// returns at once. The image has no maintainer scripts, so gawk's awk
 /// alternative, which they call, is restored first. Conffile questions keep
@@ -81,20 +81,20 @@ pub fn install_command(app: OptionalApp) -> String {
             r#"({APT_INSTALL} curl &&
             echo 'dlstatus:0:0:Downloading chatgpt_arm64.deb' >&3 &&
             curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' --tlsv1.2 \
-                --dump-header /tmp/portal-chatgpt.headers \
-                --output /tmp/portal-chatgpt_arm64.deb.part \
+                --dump-header /tmp/winland-chatgpt.headers \
+                --output /tmp/winland-chatgpt_arm64.deb.part \
                 {CHATGPT_DEB_URL} &&
-            test "$(dpkg-deb --field /tmp/portal-chatgpt_arm64.deb.part Package)" = chatgpt &&
-            test "$(dpkg-deb --field /tmp/portal-chatgpt_arm64.deb.part Architecture)" = arm64 &&
-            mv -f /tmp/portal-chatgpt_arm64.deb.part /tmp/portal-chatgpt_arm64.deb &&
-            {APT_INSTALL} /tmp/portal-chatgpt_arm64.deb git ripgrep python3-venv &&
-            rm -f /tmp/portal-chatgpt_arm64.deb &&
+            test "$(dpkg-deb --field /tmp/winland-chatgpt_arm64.deb.part Package)" = chatgpt &&
+            test "$(dpkg-deb --field /tmp/winland-chatgpt_arm64.deb.part Architecture)" = arm64 &&
+            mv -f /tmp/winland-chatgpt_arm64.deb.part /tmp/winland-chatgpt_arm64.deb &&
+            {APT_INSTALL} /tmp/winland-chatgpt_arm64.deb git ripgrep python3-venv &&
+            rm -f /tmp/winland-chatgpt_arm64.deb &&
             {{ {{ mkdir -p "$(dirname /{CHATGPT_STAMP_REL})" &&
-                etag=$(tr -d '\r' </tmp/portal-chatgpt.headers | sed -n 's/^[Ee][Tt][Aa][Gg]: *//p' | tail -n 1) &&
-                modified=$(tr -d '\r' </tmp/portal-chatgpt.headers | sed -n 's/^[Ll]ast-[Mm]odified: *//p' | tail -n 1) &&
+                etag=$(tr -d '\r' </tmp/winland-chatgpt.headers | sed -n 's/^[Ee][Tt][Aa][Gg]: *//p' | tail -n 1) &&
+                modified=$(tr -d '\r' </tmp/winland-chatgpt.headers | sed -n 's/^[Ll]ast-[Mm]odified: *//p' | tail -n 1) &&
                 printf '%s\n%s\n' "$etag" "$modified" >/{CHATGPT_STAMP_REL}.part &&
                 mv -f /{CHATGPT_STAMP_REL}.part /{CHATGPT_STAMP_REL} ; }} || true ; }} ;
-            portal_status=$? ; rm -f /tmp/portal-chatgpt.headers ; exit $portal_status)"#
+            winland_status=$? ; rm -f /tmp/winland-chatgpt.headers ; exit $winland_status)"#
         ),
         // Anthropic's signed apt repository, as its Linux install guide
         // describes, so apt resolves the newest release now and delivers
@@ -105,14 +105,14 @@ pub fn install_command(app: OptionalApp) -> String {
         OptionalApp::Claude => format!(
             r#"({APT_INSTALL} curl gnupg ca-certificates &&
             curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' --tlsv1.2 \
-                --output /tmp/portal-claude-desktop-key.asc.part \
+                --output /tmp/winland-claude-desktop-key.asc.part \
                 https://downloads.claude.ai/claude-desktop/key.asc &&
-            test "$(gpg --batch --with-colons --show-keys /tmp/portal-claude-desktop-key.asc.part |
+            test "$(gpg --batch --with-colons --show-keys /tmp/winland-claude-desktop-key.asc.part |
                 awk -F: '$1 == "pub" {{ keys++ }} $1 == "fpr" && primary == "" {{ primary = $10 }}
                     END {{ if (keys == 1) print primary }}')" = 31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE &&
-            install -m 0644 /tmp/portal-claude-desktop-key.asc.part \
+            install -m 0644 /tmp/winland-claude-desktop-key.asc.part \
                 /usr/share/keyrings/claude-desktop-archive-keyring.asc &&
-            rm -f /tmp/portal-claude-desktop-key.asc.part &&
+            rm -f /tmp/winland-claude-desktop-key.asc.part &&
             printf '%s\n' 'deb [arch=arm64 signed-by=/usr/share/keyrings/claude-desktop-archive-keyring.asc] https://downloads.claude.ai/claude-desktop/apt/stable stable main' \
                 >/etc/apt/sources.list.d/claude-desktop.list &&
             apt-get update &&
@@ -125,7 +125,7 @@ pub fn install_command(app: OptionalApp) -> String {
 /// Guest shell that removes `app`'s own packages, then whatever apt pulled
 /// in only for them. Shared helpers listed in `required_packages` (git,
 /// fonts, Python modules) stay: another app or the user may rely on them.
-/// Steam has no Debian side to remove; its files are Portal's.
+/// Steam has no Debian side to remove; its files are Winland's.
 pub fn remove_command(app: OptionalApp) -> Option<String> {
     let packages = match app {
         OptionalApp::Steam => return None,
@@ -151,7 +151,7 @@ pub fn remove_command(app: OptionalApp) -> Option<String> {
 }
 
 /// Whether `app` counts as installed. Debian apps need their own package;
-/// Steam needs Portal's marker.
+/// Steam needs Winland's marker.
 pub fn is_installed(app: OptionalApp, dpkg_installed: &HashSet<String>, steam_marker: bool) -> bool {
     match app.package_name() {
         Some(package) => dpkg_installed.contains(package),
@@ -181,7 +181,7 @@ pub fn installed_packages(dpkg_status: &str) -> HashSet<String> {
     installed
 }
 
-/// Progress line printed by `portal-steam-bootstrap.py`: `PROGRESS done total`.
+/// Progress line printed by `winland-steam-bootstrap.py`: `PROGRESS done total`.
 pub fn parse_bootstrap_progress(line: &str) -> Option<(u64, u64)> {
     let mut fields = line.strip_prefix("PROGRESS ")?.split_whitespace();
     let done = fields.next()?.parse().ok()?;

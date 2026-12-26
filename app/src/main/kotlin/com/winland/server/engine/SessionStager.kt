@@ -10,7 +10,7 @@ import java.io.File
  *
  * The engine's service normally does this on startup; the Anland activity
  * also calls it directly because it is the entry point that requests the
- * session (there is no Portal engine in this build to sequence the two).
+ * session (there is no Winland engine in this build to sequence the two).
  * Both callers share one process-wide lock so a service start and an
  * activity start cannot interleave half-written files.
  */
@@ -26,7 +26,7 @@ object SessionStager {
     fun stageSessionFiles(context: Context, rootfsDir: File) {
         val staged = File(context.filesDir, "guest-libs").apply { mkdirs() }
         for ((asset, name) in arrayOf(
-            "guest/startplasma-localdesktop.sh" to "startplasma-localdesktop.sh",
+            "guest/startplasma-winland.sh" to "startplasma-winland.sh",
             "guest/libwinland-usb.so" to "libwinland-usb.so",
             "guest/winland-lsusb" to "winland-lsusb"
         )) {
@@ -39,12 +39,12 @@ object SessionStager {
             target.setExecutable(true, false)
         }
         runCatching {
-            File(staged, "startplasma-localdesktop.sh").copyTo(
-                File(rootfsDir, "usr/local/bin/startplasma-localdesktop"), overwrite = true
+            File(staged, "startplasma-winland.sh").copyTo(
+                File(rootfsDir, "usr/local/bin/startplasma-winland"), overwrite = true
             ).setExecutable(true, false)
         }.onFailure { Log.w(TAG, "could not stage session launcher early", it) }
         runCatching {
-            val portal = File(rootfsDir, "usr/local/lib/portal").apply { mkdirs() }
+            val portal = File(rootfsDir, "usr/local/lib/winland").apply { mkdirs() }
             File(staged, "libwinland-usb.so").copyTo(
                 File(portal, "libwinland-usb.so"), overwrite = true
             ).setExecutable(true, false)
@@ -96,7 +96,7 @@ object SessionStager {
     }
 
     /**
-     * Camera support: Portal's lazy V4L2 front lives in the APK and is
+     * Camera support: Winland's lazy V4L2 front lives in the APK and is
      * bound into the guest, where the session preloads it for every process.
      * Only opens of /dev/videoN are routed through PipeWire's libpw-v4l2.
      */
@@ -104,22 +104,22 @@ object SessionStager {
     fun ensureGuestLibs(context: Context, rootfsDir: File) {
         val dir = File(context.filesDir, "guest-libs").apply { mkdirs() }
         val libs = arrayOf(
-            "pipewire/portal-v4l2.so" to "portal-v4l2.so",
+            "pipewire/winland-v4l2.so" to "winland-v4l2.so",
             "pipewire/qt-anim-rate.so" to "qt-anim-rate.so",
             "guest/anland-damage.so" to "anland-damage.so",
-            // Portal guest preloads used by startplasma-localdesktop.
+            // Winland guest preloads used by startplasma-winland.
             "guest/drmshim.so" to "drmshim.so",
-            "guest/portal-stackclean.so" to "portal-stackclean.so",
-            "guest/portal-v4l2.so" to "portal-v4l2.so",
+            "guest/winland-stackclean.so" to "winland-stackclean.so",
+            "guest/winland-v4l2.so" to "winland-v4l2.so",
             "guest/qt-anim-rate.so" to "qt-anim-rate.so",
             // Rootless USB: the guest preload asks the host broker for the
             // Android usbfs fd (see UsbBroker.kt).
             "guest/libwinland-usb.so" to "libwinland-usb.so",
-            // Portal's desktop boot scripts, installed into the rootfs by the
-            // session script (same launcher/supervisor Portal itself uses).
-            "guest/startplasma-localdesktop.sh" to "startplasma-localdesktop.sh",
-            "guest/localdesktop-plasmashell-supervisor.sh" to "localdesktop-plasmashell-supervisor.sh",
-            "guest/portal-input-method-env.sh" to "portal-input-method-env.sh",
+            // Winland's desktop boot scripts, installed into the rootfs by the
+            // session script (same launcher/supervisor Winland itself uses).
+            "guest/startplasma-winland.sh" to "startplasma-winland.sh",
+            "guest/winland-plasmashell-supervisor.sh" to "winland-plasmashell-supervisor.sh",
+            "guest/winland-input-method-env.sh" to "winland-input-method-env.sh",
             // Anland relay daemon sources: built inside the Debian guest where
             // glibc is available (the APK's daemon is Android-linked).
             "guest/anland/anland.c" to "anland.c",
@@ -188,9 +188,9 @@ object SessionStager {
             }.onFailure { Log.w(TAG, "could not refresh guest shim $name", it) }
         }
         runCatching {
-            val launcher = File(dir, "startplasma-localdesktop.sh")
+            val launcher = File(dir, "startplasma-winland.sh")
             if (launcher.isFile) {
-                val dst = File(rootfsDir, "usr/local/bin/startplasma-localdesktop")
+                val dst = File(rootfsDir, "usr/local/bin/startplasma-winland")
                 launcher.copyTo(dst, overwrite = true)
                 dst.setExecutable(true, false)
             }
@@ -199,7 +199,7 @@ object SessionStager {
         val usbShim = File(dir, "libwinland-usb.so")
         if (usbShim.isFile) {
             runCatching {
-                val dst = File(rootfsDir, "usr/local/lib/portal/libwinland-usb.so")
+                val dst = File(rootfsDir, "usr/local/lib/winland/libwinland-usb.so")
                 dst.parentFile?.mkdirs()
                 usbShim.copyTo(dst, overwrite = true)
                 dst.setReadable(true, false)
@@ -227,7 +227,7 @@ object SessionStager {
         }
         // Patched Turnip: bound by MesaKgslLayer.binds() over the layer's
         // vanilla libvulkan_freedreno.so (KGSL priority + Xwayland fences).
-        val turnip = File(context.filesDir, "portal-turnip/libvulkan_freedreno.so")
+        val turnip = File(context.filesDir, "winland-turnip/libvulkan_freedreno.so")
         if (!turnip.isFile || turnip.length() < 1_000_000L) {
             runCatching {
                 turnip.parentFile?.mkdirs()

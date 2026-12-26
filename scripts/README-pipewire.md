@@ -1,6 +1,6 @@
 # PipeWire على أندرويد: البناء والتشغيل (Winland)
 
-هذا الملف يشرح **كيف تُبنى وتُشغَّل** حزمة الصوت/الكاميرا التي نُقلت من Portal.
+هذا الملف يشرح **كيف تُبنى وتُشغَّل** حزمة الصوت/الكاميرا التي نُقلت من Winland.
 القاعدة المتبعة: **لا شحن ملفات `.so` جاهزة**. كل ما يخصّنا (عميل الإخراج
 AAudio وعميل الميكروفون/الكاميرا) يُبنى من المصدر في هذا المستودع، وPipeWire
 نفسه يأتي من حزم المصدر (Termux / أوبنتو) لا من نسخة مرفقة.
@@ -10,8 +10,8 @@ AAudio وعميل الميكروفون/الكاميرا) يُبنى من الم�
 | المكوّن | من أين | أين يعمل |
 | --- | --- | --- |
 | `pipewire` / `wireplumber` / `pipewire-pulse` | حزم Termux (تُبنى من المصدر) | جانب أندرويد |
-| `libwinland-pipewire-aaudio-sink.so` | نسخة Portal المبنية مسبقاً من `native/assets/libs/arm64-v8a/liblocaldesktop_pipewire_aaudio_sink.so` | جانب أندرويد |
-| `libwinland-pipewire-capture.so` | نسخة Portal المبنية مسبقاً من `native/assets/libs/arm64-v8a/liblocaldesktop_pipewire_capture.so` | جانب أندرويد |
+| `libwinland-pipewire-aaudio-sink.so` | نسخة Winland المبنية مسبقاً من `native/assets/libs/arm64-v8a/libwinland_pipewire_aaudio_sink.so` | جانب أندرويد |
+| `libwinland-pipewire-capture.so` | نسخة Winland المبنية مسبقاً من `native/assets/libs/arm64-v8a/libwinland_pipewire_capture.so` | جانب أندرويد |
 | `pipewire-v4l2` + `gstreamer1.0-pipewire` | `apt` داخل الضيف | داخل لينكس |
 | `libspa-0.2-bluetooth` | `apt` داخل الضيف | داخل لينكس (سماعات البلوتوث) |
 
@@ -96,7 +96,7 @@ PULSE_SERVER=unix:/tmp/pulse/native
 cat /etc/winland-audio          # يجب أن يكون: pipewire
 pactl info                      # Server Name: PulseAudio (on PipeWire ...)
 pactl list short sinks          # winland-audio-output
-pactl list short sources        # Portal Microphone (من عميل capture)
+pactl list short sources        # Winland Microphone (من عميل capture)
 . /usr/local/bin/winland-camera-env && cheese   # كاميرا عبر /dev/videoN
 ```
 

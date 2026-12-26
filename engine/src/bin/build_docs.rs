@@ -1,4 +1,4 @@
-//! build_docs — render Portal's offline PDF manuals, fully in Rust.
+//! build_docs — render Winland's offline PDF manuals, fully in Rust.
 //!
 //! No pandoc, no LaTeX, no Python: markdown is converted to Typst markup and
 //! rendered to PDF via the embedded Typst compiler (`typst-as-lib`). Images
@@ -103,9 +103,9 @@ impl Opts {
 
     fn out_path(&self) -> PathBuf {
         let mut name = String::from(if self.manual == Manual::User {
-            "Portal - User Manual"
+            "Winland - User Manual"
         } else {
-            "Portal - Developer Manual"
+            "Winland - Developer Manual"
         });
         let mut quals: Vec<&str> = Vec::new();
         if self.manual == Manual::Developer && self.callgraph {
@@ -553,7 +553,7 @@ fn fonts(family: &str, subdir: &str) -> Result<Vec<Vec<u8>>> {
 
 /// Recolour the monochrome brand logo to `hex` on transparent, return repo-relative path.
 fn cover_logo(hex: &str) -> Result<String> {
-    let src = repo_root().join("assets/portal-icon.png");
+    let src = repo_root().join("assets/winland-icon.png");
     let dir = repo_root().join("build/docs");
     fs::create_dir_all(&dir)?;
     let dst = dir.join(format!("cover-logo-{hex}.png"));
@@ -1331,9 +1331,9 @@ fn cover_and_toc(opts: &Opts, version: &str) -> Result<String> {
         ));
     }
     let title = if opts.manual == Manual::User {
-        "Portal — User Manual"
+        "Winland — User Manual"
     } else {
-        "Portal — Developer Manual"
+        "Winland — Developer Manual"
     };
     let subtitle = if opts.manual == Manual::User {
         format!("Running Linux on Android · v{version}")
@@ -1385,7 +1385,7 @@ fn assemble(opts: &Opts) -> Result<String> {
         );
     } else {
         // Developer manual: README, maintained repository docs, then architecture.
-        doc.push_str(&part("Portal"));
+        doc.push_str(&part("Winland"));
         let readme = repo_root().join("README.md");
         let md = clean_markdown(&readme)?;
         doc.push_str(&MdToTypst::new(repo_root(), 1, &mut images).convert(&md));

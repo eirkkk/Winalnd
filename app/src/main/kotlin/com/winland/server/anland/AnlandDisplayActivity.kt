@@ -204,7 +204,7 @@ class AnlandDisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         prefs = getSharedPreferences("winland_prefs", Context.MODE_PRIVATE)
         // Input mode is chosen from the dashboard (Settings -> Input Mode).
         // Do not force a value here; mirror whatever the dashboard stored.
-        // Default: direct touch, like Portal — a tablet's native path. The
+        // Default: direct touch, like Winland — a tablet's native path. The
         // trackpad mode stays available because a bare desktop still needs a
         // precise pointer.
         inputMode = prefs.getInt("input_mode_mask", MODE_TOUCH)
@@ -453,7 +453,7 @@ class AnlandDisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         sendPointerDelta(dx, dy)
     }
 
-    /** Mirror input into Portal's engine (stage 4 of the migration) without
+    /** Mirror input into Winland's engine (stage 4 of the migration) without
      *  ever breaking the Anland path if that library is unavailable. */
 
     private fun sendPointerDelta(dxPx: Float, dyPx: Float) {
@@ -601,7 +601,7 @@ class AnlandDisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         val vh = holder.surfaceFrame.height().coerceAtLeast(1)
         scaleX = if (logicalWidth > 0) logicalWidth.toFloat() / vw else 1f
         scaleY = if (logicalHeight > 0) logicalHeight.toFloat() / vh else 1f
-        // Portal resolves the panel's preferred high refresh rate from
+        // Winland resolves the panel's preferred high refresh rate from
         // Display.getSupportedModes() and votes for it on the compositing
         // Surface. Tell the native consumer/guest too so KWin paces X11
         // window drags at the same rate instead of a slow 60 Hz cadence.

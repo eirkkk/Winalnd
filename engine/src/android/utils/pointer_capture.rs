@@ -3,9 +3,9 @@
 //! The host cursor is absolute: it stops at the screen edges (so a game's
 //! view stops turning there) and stays visible over the game. KWin sends
 //! `CONSUMER_VAR_CAPTURE_MOUSE` while a client holds a zwp_locked_pointer_v1
-//! lock; Portal then takes Android pointer capture, which hides the system
+//! lock; Winland then takes Android pointer capture, which hides the system
 //! cursor and delivers raw relative mouse motion with no edges.
-//! `PortalActivity` hands the captured motion, buttons and wheel back through
+//! `WinlandActivity` hands the captured motion, buttons and wheel back through
 //! the natives below, straight into the Anland session.
 //!
 //! Requests come from the Anland event thread, so the JNI call runs on a
@@ -41,7 +41,7 @@ fn worker() -> Option<&'static Mutex<mpsc::Sender<bool>>> {
         .get_or_init(|| {
             let (tx, rx) = mpsc::channel::<bool>();
             std::thread::Builder::new()
-                .name("portal-capture".into())
+                .name("winland-capture".into())
                 .spawn(move || {
                     while let Ok(mut capture) = rx.recv() {
                         // Only the newest request matters.

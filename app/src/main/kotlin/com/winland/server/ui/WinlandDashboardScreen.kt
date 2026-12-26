@@ -183,6 +183,7 @@ import com.winland.server.ui.theme.WinlandPillText
 private val RunGreen = ActionGreen
 private val RestartBlue = ActionBlue
 private val StopRed = ActionRed
+private val UpdateOrange = Color(0xFFFF9800)
 
 data class WinlandDashboardActions(
     val onRequestUsb: () -> Unit,
@@ -1483,6 +1484,13 @@ private fun SettingsPanel(
 
                 fun checkForUpdates() {
                     if (checkingUpdate) return
+                    val ratePrefs = appContext.getSharedPreferences("winland_update_check", android.content.Context.MODE_PRIVATE)
+                    val limitedUntilMs = ratePrefs.getLong("rate_limited_until_ms", 0L)
+                    if (System.currentTimeMillis() < limitedUntilMs) {
+                        val whenText = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(limitedUntilMs))
+                        viewModel.showMessage("GitHub limit reached — try again after $whenText", true)
+                        return
+                    }
                     checkingUpdate = true
                     updateScope.launch {
                         try {
@@ -1497,9 +1505,21 @@ private fun SettingsPanel(
                                     val code = conn.responseCode
                                     val body = (if (code == 200) conn.inputStream else conn.errorStream)
                                         ?.bufferedReader()?.use { it.readText() } ?: ""
+                                    val rateRemaining = conn.getHeaderField("X-RateLimit-Remaining")
+                                    val rateResetSec = conn.getHeaderField("X-RateLimit-Reset")?.toLongOrNull() ?: 0L
+                                    if (code == 403 && rateRemaining == "0" && rateResetSec > 0) {
+                                        val resetMs = rateResetSec * 1000L
+                                        appContext.getSharedPreferences("winland_update_check", android.content.Context.MODE_PRIVATE)
+                                            .edit().putLong("rate_limited_until_ms", resetMs).apply()
+                                        val whenText = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(resetMs))
+                                        error("GitHub limit reached — try again after $whenText")
+                                    }
                                     if (code != 200) error("HTTP $code")
                                     val json = JSONObject(body)
                                     val tag = json.optString("tag_name").trim().removePrefix("v")
+                                    appContext.getSharedPreferences("winland_update_check", android.content.Context.MODE_PRIVATE)
+                                        .edit().remove("rate_limited_until_ms")
+                                        .putLong("last_check_ms", System.currentTimeMillis()).apply()
                                     var apkUrl = ""
                                     var apkDigest = ""
                                     var sumsUrl = ""
@@ -1763,6 +1783,13 @@ private fun DistroCard(
     val refreshSignal by viewModel.perDistroRefreshSignal.collectAsState()
     val distroChrootState = perDistroStates[distro.id]
     val storageAccess by viewModel.storageAccess.collectAsState()
+    val updateSpin = rememberInfiniteTransition(label = "distroUpdateSpin")
+    val updateSpinRot by updateSpin.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart),
+        label = "distroUpdateSpinRot"
+    )
 
     LaunchedEffect(distro.id, refreshSignal) {
         viewModel.refreshChrootRuntimeStateForDistro(distro.id)
@@ -1941,9 +1968,15 @@ private fun DistroCard(
                         shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                         enabled = !operationLocked && !isSettingUp && !isRunLaunching,
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.White)
+                        colors = ButtonDefaults.buttonColors(containerColor = UpdateOrange, contentColor = Color.White, disabledContainerColor = UpdateOrange.copy(alpha = 0.45f), disabledContentColor = Color.White.copy(alpha = 0.85f))
                     ) {
-                        Icon(Icons.Default.Refresh, "Update system")
+                        Icon(
+                            Icons.Default.Refresh,
+                            "Update system",
+                            modifier = Modifier.graphicsLayer {
+                                if (isSettingUp) rotationZ = updateSpinRot
+                            }
+                        )
                         Spacer(Modifier.width(6.dp))
                         Text("Update", maxLines = 1)
                     }

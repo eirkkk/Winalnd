@@ -128,7 +128,7 @@ pub extern "system" fn Java_com_winland_server_desktop_WinlandSessionControls_na
 fn release_desktop_input_for_controls() {
     crate::android::accessibility::release_service_keys();
     if let Some(proxy) = crate::android::accessibility::event_loop_proxy() {
-        let _ = proxy.send_event(crate::android::accessibility::AppUserEvent::PortalControlsOpened);
+        let _ = proxy.send_event(crate::android::accessibility::AppUserEvent::WinlandControlsOpened);
     }
 }
 
@@ -454,7 +454,7 @@ pub extern "system" fn Java_com_winland_server_desktop_WinlandSessionControls_na
     };
     crate::android::accessibility::release_service_keys();
     if let Some(proxy) = crate::android::accessibility::event_loop_proxy() {
-        let _ = proxy.send_event(crate::android::accessibility::AppUserEvent::PortalControlsOpened);
+        let _ = proxy.send_event(crate::android::accessibility::AppUserEvent::WinlandControlsOpened);
     }
     show_compose_overlay_with(&app, "showSession");
     1
@@ -591,7 +591,7 @@ pub fn publish_system_update_state(
     );
 }
 
-/// Hand a verified Portal APK to `AppUpdateInstaller` through the overlay
+/// Hand a verified Winland APK to `AppUpdateInstaller` through the overlay
 /// object. The result comes back through `nativeOnAppInstallResult`.
 pub fn request_app_install(android_app: &AndroidApp, apk: &std::path::Path) -> bool {
     let path = apk.to_string_lossy().into_owned();
@@ -744,7 +744,7 @@ pub fn dismiss_for_runtime_recovery(android_app: &AndroidApp) {
     }
 }
 
-/// Latch the authoritative native readiness proof: Portal produced and
+/// Latch the authoritative native readiness proof: Winland produced and
 /// presented a valid KWin desktop frame (generation-safe readiness plus the
 /// Android present proof). This only publishes state to Compose. It never
 /// translates, fades, dismisses, or removes the overlay.

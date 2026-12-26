@@ -1,21 +1,21 @@
-# Portal icon
+# Winland icon
 
 The mark is an oblique ivory aperture with a detached ember-orange threshold,
 on warm charcoal. Its open form should remain legible without lettering.
 
-- `portal-icon.svg`: legacy icon and repository artwork.
-- `portal-icon-foreground.svg`: transparent Android adaptive foreground.
-- `portal-icon-monochrome.svg`: the same silhouette for themed icons.
-- `portal-icon-foreground.xml`: resolution-independent Android foreground.
-- `portal-icon-monochrome.xml`: resolution-independent Android themed icon.
-- `portal-debug-icon.svg`: legacy debug icon with a blue code badge.
-- `portal-debug-icon-foreground.svg`: badged adaptive foreground.
-- `portal-debug-icon-monochrome.svg`: badged themed-icon silhouette.
+- `winland-icon.svg`: legacy icon and repository artwork.
+- `winland-icon-foreground.svg`: transparent Android adaptive foreground.
+- `winland-icon-monochrome.svg`: the same silhouette for themed icons.
+- `winland-icon-foreground.xml`: resolution-independent Android foreground.
+- `winland-icon-monochrome.xml`: resolution-independent Android themed icon.
+- `winland-debug-icon.svg`: legacy debug icon with a blue code badge.
+- `winland-debug-icon-foreground.svg`: badged adaptive foreground.
+- `winland-debug-icon-monochrome.svg`: badged themed-icon silhouette.
 
 Regenerate PNGs with Node.js and `sharp` available:
 
 ```sh
-node scripts/render-icon.cjs target/portal-icon-preview.png
+node scripts/render-icon.cjs target/winland-icon-preview.png
 ```
 
 The renderer generates and checks both normal and debug artwork against

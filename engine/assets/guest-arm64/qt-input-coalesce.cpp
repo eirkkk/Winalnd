@@ -1,5 +1,5 @@
 /*
- * Portal Qt input coalescing — guest-native ARM64 glibc preload for Qt 6
+ * Winland Qt input coalescing — guest-native ARM64 glibc preload for Qt 6
  * Wayland clients that paint synchronously per input event (LibreOffice).
  *
  * LibreOffice's Qt VCL plugin repaints inside every scroll/drag event

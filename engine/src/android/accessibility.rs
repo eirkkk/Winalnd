@@ -16,7 +16,7 @@ use winit::{event::ElementState, event_loop::EventLoopProxy};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppUserEvent {
     AccessibilityInputReady,
-    PortalControlsOpened,
+    WinlandControlsOpened,
     /// Virtual keyboard edges share event ordering with the controls-release
     /// barrier; unrelated frame/traffic wakes cannot drain them early.
     DesktopKey {
@@ -51,8 +51,8 @@ struct AccessibilityBridgeState {
     proxy: Option<EventLoopProxy<AppUserEvent>>,
     runtime_active: bool,
     /// The service filters hardware keys system-wide. In split screen or a
-    /// freeform window Portal stays resumed while another app has focus, so
-    /// keys are only taken while Portal's own window is focused.
+    /// freeform window Winland stays resumed while another app has focus, so
+    /// keys are only taken while Winland's own window is focused.
     window_unfocused: bool,
     /// Android key codes whose press went to the guest. Their release is
     /// still forwarded after focus moves, so no guest key is left held down.
@@ -116,7 +116,7 @@ pub fn set_anland_key_sink(sink: AnlandKeySink) {
     bridge.anland_keys = Some(sink);
 }
 
-/// Follow the Portal window's input focus (winit `WindowEvent::Focused`).
+/// Follow the Winland window's input focus (winit `WindowEvent::Focused`).
 pub fn set_window_focused(focused: bool) {
     let mut bridge = bridge()
         .lock()
@@ -223,7 +223,7 @@ pub extern "system" fn Java_com_winland_server_desktop_WinlandSessionControls_na
 }
 
 /// Winland's own on-screen bar: send an evdev edge without requiring the
-/// Portal accessibility service or its floating utility keyboard. The guest
+/// Winland accessibility service or its floating utility keyboard. The guest
 /// receives it through the same ordered `DesktopKey` path, so Anland and the
 /// Smithay fallback both see it.
 #[no_mangle]

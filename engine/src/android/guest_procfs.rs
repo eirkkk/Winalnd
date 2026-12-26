@@ -46,7 +46,7 @@ pub fn session_binds() -> Vec<BindMount> {
 }
 
 /// Rewrite the live files (uptime, CPU time, load) and the Steam scan in
-/// one pass over Portal's own processes in `/proc`. Listing `/proc` is the
+/// one pass over Winland's own processes in `/proc`. Listing `/proc` is the
 /// expensive part (the kernel walks every task on the device), so the Steam
 /// detection shares this walk instead of making its own.
 pub fn refresh() {

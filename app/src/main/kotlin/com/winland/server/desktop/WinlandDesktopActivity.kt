@@ -250,7 +250,7 @@ open class WinlandDesktopActivity : GameActivity() {
     private var clipboardResyncArmed = false
 
     // Trackpad-mode gesture state. The guest cursor is moved with relative
-    // motion (the same pointer sink Portal uses for captured mice), so KWin
+    // motion (the same pointer sink Winland uses for captured mice), so KWin
     // draws and moves its own cursor.
     private var tpLastX = 0f
     private var tpLastY = 0f
@@ -307,7 +307,7 @@ open class WinlandDesktopActivity : GameActivity() {
             }
         }
         // Overlay only wraps its content and sits at the bottom, so touches
-        // on the desktop reach Portal's SurfaceView instead of being consumed
+        // on the desktop reach Winland's SurfaceView instead of being consumed
         // by the Compose layer.
         val params = android.widget.FrameLayout.LayoutParams(
             android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -689,7 +689,7 @@ open class WinlandDesktopActivity : GameActivity() {
 
     fun setAudioEffectSession(session: Int) {}
 
-    // Portal's native core calls these on the Activity for 120 Hz switching
+    // Winland's native core calls these on the Activity for 120 Hz switching
     // and pointer capture. Without them every input event throws a JNI
     // exception, which shows up as a stuck/hanging desktop.
     fun highRefreshTargetMillihz(): Int = 120_000
@@ -702,7 +702,7 @@ open class WinlandDesktopActivity : GameActivity() {
         WinlandBatteryBridge.stop(this)
         WinlandSensorBridge.stop(this)
         WinlandGpsBridge.stop(this)
-        // Portal reference: GameActivity's native onDestroy blocks until
+        // Winland reference: GameActivity's native onDestroy blocks until
         // android_main returns (it never does), so end the process instead
         // and let the next Run start a clean native host.
         hosted = false
@@ -848,7 +848,7 @@ open class WinlandDesktopActivity : GameActivity() {
         return sum / event.pointerCount.coerceAtLeast(1)
     }
 
-    // Portal reference: captured mouse / trackpad input goes straight to the
+    // Winland reference: captured mouse / trackpad input goes straight to the
     // Anland session. Normal finger input is delivered by GameActivity's
     // native SurfaceView itself.
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =

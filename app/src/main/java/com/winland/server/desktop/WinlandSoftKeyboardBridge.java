@@ -40,7 +40,7 @@ import java.util.regex.Pattern;
  * steal pointer input or appear as a second control in the accessibility tree.
  */
 public final class WinlandSoftKeyboardBridge {
-    private static final String TAG = "LocalDesktopIme";
+    private static final String TAG = "WinlandIme";
     // Chunks stay under the native queue's 64 KiB per-commit byte cap at any UTF-8 width.
     private static final int MAX_COMMIT_CHARS = 16 * 1024;
     private static final int MAX_MIRROR_CHARS = 4096;
@@ -65,7 +65,7 @@ public final class WinlandSoftKeyboardBridge {
     /**
      * Temporary IME diagnostics: append every Android-side text edit to
      * files/ime-debug.log. Release native builds filter INFO logs out, so this
-     * is the only reliable record of what the IME delivers to Portal.
+     * is the only reliable record of what the IME delivers to Winland.
      */
     private static void debugLog(Context context, String message) {
         if (context == null) {
@@ -200,7 +200,7 @@ public final class WinlandSoftKeyboardBridge {
 
     /**
      * Android's own verdict that no hardware keyboard can be used (none attached, or a lid or
-     * folio keyboard closed away); it then shows soft input itself, and so must Portal.
+     * folio keyboard closed away); it then shows soft input itself, and so must Winland.
      */
     private static boolean isHardKeyboardHidden() {
         Context context = configContext;
@@ -293,10 +293,10 @@ public final class WinlandSoftKeyboardBridge {
                     activity,
                     "show force=" + force + " guestTextFocus=" + wants
                         + " physical=" + hasPhysicalKeyboard()
-                        + " portalKeyboard=" + WinlandSessionControls.showPortalKeyboard()
+                        + " portalKeyboard=" + WinlandSessionControls.showWinlandKeyboard()
                 );
                 final BridgeEditText input = ensureEditor(activity);
-                // A queued guest-focus request may arrive after Portal controls opened.
+                // A queued guest-focus request may arrive after Winland controls opened.
                 // Keep the guest focus signal, but never cover native controls with its IME.
                 // An explicit button press bypasses it: the bridge still accepts every
                 // character through its InputConnection, and commits wait for the guest.
@@ -309,7 +309,7 @@ public final class WinlandSoftKeyboardBridge {
                     hide(activity);
                     return;
                 }
-                if (!force && WinlandSessionControls.showPortalKeyboard()) {
+                if (!force && WinlandSessionControls.showWinlandKeyboard()) {
                     hide(activity);
                     return;
                 }
@@ -423,7 +423,7 @@ public final class WinlandSoftKeyboardBridge {
                             || input.isImeShown()) {
                             return;
                         }
-                        if (WinlandSessionControls.showPortalKeyboard()) {
+                        if (WinlandSessionControls.showWinlandKeyboard()) {
                             return;
                         }
                         Log.i(TAG, "Tap on the desktop with a focused guest field; showing soft input");

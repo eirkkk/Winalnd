@@ -1,12 +1,12 @@
-# Winland's graphics driver, adapted from Portal's graphics-driver.yml.
+# Winland's graphics driver, adapted from the upstream graphics-driver.yml.
 #
-# One source (portal/patches/mesa/source.env + series/, synced from Portal)
+# One source (upstream/patches/mesa/source.env + series/, synced from upstream)
 # becomes the Debian (trixie) driver tarball the app pins, plus Flatpak GL
 # bundles and the patched source archive. The publish job only runs when
 # dispatched by hand with publish on; the shipped pin in mesa_layer.rs must
 # match the published asset's SHA-256.
 #
-# The old kgsl-layer-26.3.0 tree below portal/patches/mesa is retained for
+# The old kgsl-layer-26.3.0 tree below upstream/patches/mesa is retained for
 # the flatpak/va workflows that still reference it.
 
 name: Mesa KGSL layer ARM64
@@ -22,7 +22,7 @@ on:
     branches:
       - main
     paths:
-      - portal/patches/mesa/**
+      - upstream/patches/mesa/**
       - .github/workflows/mesa-kgsl-layer-arm64.yml
 
 permissions:
@@ -43,7 +43,7 @@ jobs:
       tag: ${{ steps.pick.outputs.tag }}
       version: ${{ steps.pick.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Pick the Mesa tag
         id: pick
@@ -53,10 +53,10 @@ jobs:
           PUBLISH: ${{ inputs.publish || false }}
         run: |
           set -euo pipefail
-          . portal/patches/mesa/source.env
-          release=mesa-${DRIVER_VERSION%-*}-devel-portal-${DRIVER_VERSION#*-}
+          . upstream/patches/mesa/source.env
+          release=mesa-${DRIVER_VERSION%-*}-devel-winland-${DRIVER_VERSION#*-}
           if [[ $PUBLISH == true ]] && gh release view "$release" >/dev/null 2>&1; then
-            echo "::error::$release is already published; move the date in portal/patches/mesa/source.env"
+            echo "::error::$release is already published; move the date in upstream/patches/mesa/source.env"
             exit 1
           fi
           {
@@ -70,7 +70,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Apply the patches
-        run: portal/patches/mesa/build-source.sh out
+        run: upstream/patches/mesa/build-source.sh out
 
       - uses: actions/upload-artifact@v7
         with:
@@ -95,7 +95,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends git ca-certificates xz-utils
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: actions/download-artifact@v7
         with:
@@ -103,7 +103,7 @@ jobs:
           path: source
 
       - name: Build
-        run: portal/patches/mesa/build-debian.sh source/portal-mesa-*.tar.xz out
+        run: upstream/patches/mesa/build-debian.sh source/portal-mesa-*.tar.xz out
 
       - uses: actions/upload-artifact@v7
         with:
@@ -121,7 +121,7 @@ jobs:
       matrix:
         branch: ['24.08', '25.08', '26.08']
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: actions/download-artifact@v7
         with:
@@ -137,7 +137,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Build
-        run: portal/patches/mesa/build-flatpak.sh source/portal-mesa-*.tar.xz out "${{ matrix.branch }}"
+        run: upstream/patches/mesa/build-flatpak.sh source/portal-mesa-*.tar.xz out "${{ matrix.branch }}"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -151,7 +151,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: actions/download-artifact@v7
         with:
@@ -160,7 +160,7 @@ jobs:
 
       - name: Package
         run: |
-          portal/patches/mesa/package.sh builds release
+          upstream/patches/mesa/package.sh builds release
           cat release/portal-driver.release >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
@@ -193,6 +193,6 @@ jobs:
           set -euo pipefail
           (cd release && sha256sum -c SHA256SUMS)
           # Never the "latest" release: that one is the app.
-          gh release create "mesa-${VERSION%-*}-devel-portal-${VERSION#*-}" release/* \
+          gh release create "mesa-${VERSION%-*}-devel-winland-${VERSION#*-}" release/* \
             --latest=false --target "$GITHUB_SHA" --title "Graphics driver $VERSION" \
-            --notes "Winland's graphics driver (Portal Mesa series on $MESA_TAG). Built by this repository's Mesa KGSL layer workflow from portal/patches/mesa."
+            --notes "Winland's graphics driver (Winland Mesa series on $MESA_TAG). Built by this repository's Mesa KGSL layer workflow from upstream/patches/mesa."

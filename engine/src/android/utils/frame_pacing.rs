@@ -1,7 +1,7 @@
 //! Choreographer-aligned redraw scheduling for the Android-owned surface.
 //!
 //! Wayland traffic remains event-driven. This layer only coalesces an already
-//! requested redraw onto Android's next display frame callback so Portal does
+//! requested redraw onto Android's next display frame callback so Winland does
 //! not enter a vsynced EGL swap arbitrarily early and wait in the buffer queue.
 
 use crate::android::accessibility::AppUserEvent;
@@ -179,7 +179,7 @@ pub struct AndroidFramePacer {
 
 impl AndroidFramePacer {
     /// Resolve the API dynamically so the APK remains loadable below API 29.
-    /// Portal's Pad 3 path uses `AChoreographer_postFrameCallback64`; older
+    /// Winland's Pad 3 path uses `AChoreographer_postFrameCallback64`; older
     /// Android versions retain the immediate event-driven fallback.
     pub fn new(proxy: EventLoopProxy<AppUserEvent>) -> Option<Self> {
         let library = unsafe { Library::new("libandroid.so") }.ok()?;
@@ -281,7 +281,7 @@ extern "C" fn choreographer_vsync_callback(data: *const FrameCallbackData, state
 /// Give a frame-producing thread the priority Android gives a foreground
 /// app's UI thread and RenderThread, after guest/audio workers have been
 /// spawned so they keep normal scheduling. THREAD_PRIORITY_DISPLAY (-4) put
-/// the vsync and select threads below Portal's own idle helpers (-10), and a
+/// the vsync and select threads below Winland's own idle helpers (-10), and a
 /// busy guest (nice 0) then delayed selects by milliseconds. These threads
 /// use little CPU, so they cannot starve the system. Failure is harmless and
 /// leaves the platform default unchanged.

@@ -1,11 +1,11 @@
 /*
- * Managed by Portal: lets iputils `ping` start inside Android's app sandbox.
+ * Managed by Winland: lets iputils `ping` start inside Android's app sandbox.
  *
  * ping calls prctl(PR_SET_KEEPCAPS, 1) before dropping capabilities and
  * exits on failure. Android locks the securebits of every app process
  * (SECBIT_KEEP_CAPS_LOCKED), so that call fails with EPERM even though ping
  * holds no capabilities to keep: it then pings through an unprivileged ICMP
- * socket, which Android allows. This preload, used only by Portal's
+ * socket, which Android allows. This preload, used only by Winland's
  * /usr/local/bin/ping wrapper, makes that one request succeed without
  * effect and passes every other prctl through.
  *

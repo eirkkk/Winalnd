@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plasma 6.3 (Portal) version of rice-tray-prune. Run while plasmashell is down.
+"""Plasma 6.3 (Winland) version of rice-tray-prune. Run while plasmashell is down.
 
 panel-layout.js writes the tray's item lists to the tray applet's [General] (where Plasma 6.7 reads
 them). Plasma 6.3 reads them from the tray's own containment (SystrayContainmentId), so copy them

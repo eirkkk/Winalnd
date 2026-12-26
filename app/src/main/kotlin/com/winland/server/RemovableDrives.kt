@@ -19,9 +19,9 @@ import java.io.File
 
 /**
  * USB drives and SD cards Android has mounted, written to each guest's
- * run/portal/drives.json where portal-udisks.py publishes them to the
- * file managers. Adapted from Portal's RemovableDrives (GPL-3.0,
- * Retrorerr/Portal contributors); Winland writes the file directly
+ * run/upstream/drives.json where winland-udisks.py publishes them to the
+ * file managers. Adapted from Winland's RemovableDrives (GPL-3.0,
+ * upstream contributors); Winland writes the file directly
  * instead of going through a native call.
  */
 internal object RemovableDrives {
@@ -72,7 +72,7 @@ internal object RemovableDrives {
         val json = runCatching { describe(context, manager) }.getOrDefault("[]")
         val distros = context.getInstalledDistros().ifEmpty { listOf("ubuntu") }
         for (distro in distros) {
-            val dest = File(context.getUnifiedRootfsDir(distro), "run/portal/drives.json")
+            val dest = File(context.getUnifiedRootfsDir(distro), "run/upstream/drives.json")
             runCatching {
                 dest.parentFile?.mkdirs()
                 dest.writeText(json)

@@ -66,20 +66,20 @@ pub fn take_failure() -> Option<String> {
 
 fn clear_failure_markers() {
     let runtime = crate::android::runtime::proot::PRootRuntime::active();
-    let state_dir = runtime.rootfs_path().join("var/lib/localdesktop/session");
+    let state_dir = runtime.rootfs_path().join("var/lib/winland/session");
     for marker in ["plasma-failed", "kwin-crash", "plasma-ready"] {
         let _ = fs::remove_file(state_dir.join(marker));
     }
 }
 
-/// Tell the guest's startup wait whether Android has given Portal a window
+/// Tell the guest's startup wait whether Android has given Winland a window
 /// to show the desktop in. Without a window no frame can prove Plasma ready,
 /// so that time must not count against the startup timeout.
 pub fn set_display_paused(paused: bool) {
     let runtime = crate::android::runtime::proot::PRootRuntime::active();
     let marker = runtime
         .rootfs_path()
-        .join("var/lib/localdesktop/session/display-paused");
+        .join("var/lib/winland/session/display-paused");
     let result = if paused {
         marker
             .parent()
@@ -113,7 +113,7 @@ fn marker_reason(path: &Path, name: &str) -> String {
     format!("Plasma startup failed ({name}): {details}")
 }
 
-/// When this app process started: Portal's "boot" for the guest.
+/// When this app process started: Winland's "boot" for the guest.
 static PROCESS_STARTED: OnceLock<SystemTime> = OnceLock::new();
 static GUEST_TMP_CLEARED: AtomicBool = AtomicBool::new(false);
 
@@ -144,9 +144,9 @@ pub fn clear_stale_guest_tmp(rootfs: &Path) {
 /// wakes the waiting winit loop as soon as a KWin startup attempt enters graphical recovery, so a
 /// blank/suspended surface cannot hide the actionable Android error page.
 fn spawn_failure_monitor(cancel: Arc<AtomicBool>) -> JoinHandle<()> {
-    spawn_named("portal-monitor", move || {
+    spawn_named("winland-monitor", move || {
         let runtime = crate::android::runtime::proot::PRootRuntime::active();
-        let state_dir = runtime.rootfs_path().join("var/lib/localdesktop/session");
+        let state_dir = runtime.rootfs_path().join("var/lib/winland/session");
         // The DNS sync below calls into Java every 5 s. Stay attached for the
         // whole session: attaching and detaching each time built a new Java
         // thread object per call. The attachment ends with this thread.
@@ -254,7 +254,7 @@ pub fn launch() {
         // interrupted download leaves no error page otherwise, and
         // `sync_session_runtime_files` never runs to attempt repair.
         report_failure(
-            "Debian runtime is incomplete or incompatible. Portal preserved it instead of replacing user data; export diagnostics before repairing the guest.",
+            "Debian runtime is incomplete or incompatible. Winland preserved it instead of replacing user data; export diagnostics before repairing the guest.",
         );
         return;
     }
@@ -263,16 +263,16 @@ pub fn launch() {
     }
     log::info!("launch: active runtime rootfs is {}", rootfs.display());
     if crate::android::proot::setup::take_prepared_anland_launch() {
-        // The explicit Anland repair worker already refreshed Portal-owned
+        // The explicit Anland repair worker already refreshed Winland-owned
         // session support. A normal launch below now preserves the committed
         // user's home and Plasma configuration too.
         log::info!("launch: using validated Anland repair handoff assets");
     } else if let Err(error) =
         crate::android::proot::setup::try_sync_session_runtime_files(rootfs, 1)
     {
-        log::error!("Portal session integration repair failed: {error:#}");
+        log::error!("Winland session integration repair failed: {error:#}");
         report_failure(
-            "Portal could not repair its desktop session files. Tap Retry Plasma to try again.",
+            "Winland could not repair its desktop session files. Tap Retry Plasma to try again.",
         );
         return;
     }
@@ -303,7 +303,7 @@ pub fn launch() {
         if let Err(error) = crate::android::proot::setup::prepare_desktop_login(committed) {
             log::error!("Refusing graphical launch: {error:#}");
             report_failure(format!(
-                "Portal could not prepare the persistent Debian desktop user: {error:#}"
+                "Winland could not prepare the persistent Debian desktop user: {error:#}"
             ));
             return;
         }
@@ -364,28 +364,28 @@ pub fn launch() {
                 "/external_storage",
             ));
         }
-        // Removable drives (Portal): Android's volume parents bind under
-        // /run/portal/drives; portal-udisks publishes each mounted drive
+        // Removable drives (Winland): Android's volume parents bind under
+        // /run/upstream/drives; winland-udisks publishes each mounted drive
         // from the parent matching its path. Skipped when absent.
         for (host, guest) in [
-            ("/storage", "/run/portal/drives/storage"),
-            ("/mnt/media_rw", "/run/portal/drives/mnt/media_rw"),
+            ("/storage", "/run/upstream/drives/storage"),
+            ("/mnt/media_rw", "/run/upstream/drives/mnt/media_rw"),
         ] {
             let host_path = std::path::Path::new(host);
             if host_path.is_dir() {
                 extra_binds.push(crate::core::runtime::BindMount::new(host_path, guest));
             }
         }
-        // Abstract AF_UNIX listener owned by ScreenInhibition in PortalActivity.
+        // Abstract AF_UNIX listener owned by ScreenInhibition in WinlandActivity.
         extra_env.push((
-            "PORTAL_SCREEN_INHIBIT_SOCKET".into(),
-            format!("portal-screen-inhibit.{}", std::process::id()),
+            "WINLAND_SCREEN_INHIBIT_SOCKET".into(),
+            format!("winland-screen-inhibit.{}", std::process::id()),
         ));
         let broker_environment = broker_environment.into_iter().chain(extra_env);
         let output = ArchProcess {
             // Graphical login is a fixed, validated unprivileged boundary;
             // legacy config commands must not restore a root Plasma session.
-            command: "/usr/local/bin/startplasma-localdesktop".into(),
+            command: "/usr/local/bin/startplasma-winland".into(),
             user: Some(username),
             log: Some(Arc::new(|it| log::info!("guest-session: {}", it))),
         }
@@ -413,7 +413,7 @@ pub fn launch() {
             report_failure(format!("Desktop session exited with status {status:?}"));
         } else if output.status.success() && !thread_cancel.load(Ordering::Acquire) {
             // The launcher exits 0 only when the user ended the session
-            // (Log out / Restart / Shut down): close Portal.
+            // (Log out / Restart / Shut down): close Winland.
             SESSION_ENDED.store(true, Ordering::Release);
             diagnostics::host_event("desktop-logout", "session ended by the user");
             webview_handoff::wake_event_loop();

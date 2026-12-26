@@ -1,7 +1,7 @@
 //! Android RECORD_AUDIO / CAMERA for the guest's microphone and cameras.
 //!
-//! Portal asks only when a Linux app first records or opens a camera: the
-//! capture helper (`localdesktop_pipewire_capture`) reports `demand`, and
+//! Winland asks only when a Linux app first records or opens a camera: the
+//! capture helper (`winland_pipewire_capture`) reports `demand`, and
 //! `CapturePermissions.kt` shows Android's prompt, or answers at once when
 //! the permission is already granted. The answer goes back to the helper
 //! through `pipewire_standalone_aaudio::set_capture_permission`; without a
@@ -30,7 +30,7 @@ fn worker() -> Option<&'static Mutex<mpsc::Sender<CaptureKind>>> {
         .get_or_init(|| {
             let (tx, rx) = mpsc::channel::<CaptureKind>();
             std::thread::Builder::new()
-                .name("portal-capture-perm".into())
+                .name("winland-capture-perm".into())
                 .spawn(move || {
                     while let Ok(kind) = rx.recv() {
                         ask(kind);

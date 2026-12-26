@@ -13,13 +13,13 @@ use std::{
     time::Duration,
 };
 
-pub const IMAGE_MARKER: &str = "etc/portal-runtime-version";
-pub const READY_MARKER: &str = ".portal-runtime-complete";
-/// Marker for an extracted, validated image that is not yet a usable Portal
+pub const IMAGE_MARKER: &str = "etc/winland-runtime-version";
+pub const READY_MARKER: &str = ".winland-runtime-complete";
+/// Marker for an extracted, validated image that is not yet a usable Winland
 /// installation.  It is intentionally different from `READY_MARKER` so a
 /// process death after extraction cannot make Plasma boot early.
-pub const IMAGE_READY_MARKER: &str = ".portal-runtime-image-ready";
-const INSTALLATION_MARKER: &str = "portal-installation-v1";
+pub const IMAGE_READY_MARKER: &str = ".winland-runtime-image-ready";
+const INSTALLATION_MARKER: &str = "winland-installation-v1";
 /// A body read that stalls this long is a dead connection, not a slow one.
 /// reqwest's blocking timeout applies per read, so this never caps the
 /// length of a whole download on a slow link.
@@ -112,7 +112,7 @@ impl ProvisioningPhase {
             Self::Verifying => "Verifying",
             Self::Extracting => "Extracting",
             Self::Promoting => "Promoting",
-            Self::Configuring => "Configuring Portal",
+            Self::Configuring => "Configuring Winland",
             Self::Finalising => "Finalising",
             Self::Complete => "Complete",
             Self::Failed => "Failed",
@@ -204,38 +204,38 @@ enum CompletionMarkerKind {
 
 /// Runtime ownership and readiness classification used by promotion and
 /// recovery.  A valid Debian layout alone is deliberately not enough to
-/// enter a recovery slot: it has to carry Portal provenance as well.
+/// enter a recovery slot: it has to carry Winland provenance as well.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuntimeClassification {
     /// The named runtime path is not present.
     Absent,
-    /// A compatible Debian runtime with the final three-line Portal marker.
-    BootablePortal,
-    /// A compatible Debian runtime with Portal's older two-line marker.
-    LegacyPortal,
+    /// A compatible Debian runtime with the final three-line Winland marker.
+    BootableWinland,
+    /// A compatible Debian runtime with Winland's older two-line marker.
+    LegacyWinland,
     /// A layout validated against the exact pinned image identity, but with
     /// no final installation completion marker yet.
     ValidatedImageOnly,
-    /// A structurally valid Debian tree without accepted Portal provenance.
+    /// A structurally valid Debian tree without accepted Winland provenance.
     Unknown,
     /// Missing required layout or otherwise invalid runtime contents.
     Invalid,
 }
 
 impl RuntimeClassification {
-    /// A runtime in this set is proven Portal-owned and is safe to use as a
+    /// A runtime in this set is proven Winland-owned and is safe to use as a
     /// recovery point for replacing another proven recovery runtime.
     pub const fn is_trusted_recovery(self) -> bool {
-        matches!(self, Self::BootablePortal | Self::LegacyPortal)
+        matches!(self, Self::BootableWinland | Self::LegacyWinland)
     }
 
     /// An exact image marker or a completion marker proves that the tree is
-    /// Portal-owned installation state.  Only the completion-marker variants
+    /// Winland-owned installation state.  Only the completion-marker variants
     /// are strong enough to replace a user-runtime recovery backup.
     pub const fn is_portal_owned(self) -> bool {
         matches!(
             self,
-            Self::BootablePortal | Self::LegacyPortal | Self::ValidatedImageOnly
+            Self::BootableWinland | Self::LegacyWinland | Self::ValidatedImageOnly
         )
     }
 
@@ -259,7 +259,7 @@ impl RuntimeArtifact {
         format!("{}\n{}\n", self.version, self.sha256)
     }
 
-    /// Validate a guest layout. Winland supports Portal's Debian 13 runtime
+    /// Validate a guest layout. Winland supports Winland's Debian 13 runtime
     /// and the Ubuntu 26.04 (resolute) base provisioned by setup_ubuntu.sh;
     /// both use the same multiarch layout and the same session scripts.
     fn validate_layout(root: &Path) -> anyhow::Result<()> {
@@ -343,7 +343,7 @@ impl RuntimeArtifact {
         ) && Self::validate_layout(root).is_ok()
     }
 
-    /// Older Portal releases used a two-line completion marker. Treat a
+    /// Older Winland releases used a two-line completion marker. Treat a
     /// structurally valid one as an already-owned runtime so the setup owner
     /// can migrate it in place without downloading or replacing user data.
     pub fn is_legacy_complete(&self, root: &Path) -> bool {
@@ -352,7 +352,7 @@ impl RuntimeArtifact {
 
     /// Validate a persistent Debian 13 runtime whose required setup stages
     /// have completed. The marker's third line is the durable distinction
-    /// between a usable Portal installation and an old/image-only marker.
+    /// between a usable Winland installation and an old/image-only marker.
     pub fn validate_compatible(&self, root: &Path) -> anyhow::Result<()> {
         Self::validate_installation_marker(root)?;
         Self::validate_layout(root)
@@ -363,14 +363,14 @@ impl RuntimeArtifact {
     }
 
     /// Whether this exact artifact is fully extracted and safe to promote.
-    /// This does not mean that Portal setup is complete.
+    /// This does not mean that Winland setup is complete.
     pub fn is_image_ready(&self, root: &Path) -> bool {
         fs::read_to_string(root.join(IMAGE_READY_MARKER)).ok().as_deref()
             == Some(self.identity().as_str())
             && self.validate_image(root).is_ok()
     }
 
-    /// Classify a runtime without inferring Portal ownership from Debian
+    /// Classify a runtime without inferring Winland ownership from Debian
     /// binaries alone.  The exact image marker is sufficient for disposable
     /// installation state; a completion marker is required for a trusted
     /// recovery root.
@@ -379,10 +379,10 @@ impl RuntimeArtifact {
             return RuntimeClassification::Absent;
         }
         if self.is_bootable(root) {
-            return RuntimeClassification::BootablePortal;
+            return RuntimeClassification::BootableWinland;
         }
         if self.is_legacy_runtime(root) {
-            return RuntimeClassification::LegacyPortal;
+            return RuntimeClassification::LegacyWinland;
         }
         if self.is_image_ready(root) {
             return RuntimeClassification::ValidatedImageOnly;
@@ -395,7 +395,7 @@ impl RuntimeArtifact {
     }
 
     /// Kept as the image-stage compatibility name used by existing callers.
-    /// It intentionally does not imply a bootable Portal installation.
+    /// It intentionally does not imply a bootable Winland installation.
     pub fn is_ready(&self, root: &Path) -> bool {
         self.is_image_ready(root)
     }
@@ -415,7 +415,7 @@ impl RuntimeArtifact {
             format!("{version}\n{digest}\n")
         } else {
             anyhow::bail!(
-                "Cannot mark Portal installed: the validated Debian image is unavailable"
+                "Cannot mark Winland installed: the validated Debian image is unavailable"
             );
         };
 
@@ -582,7 +582,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let marker = temp.path().join(READY_MARKER);
         let old = b"debian-v1\n0000000000000000000000000000000000000000000000000000000000000000\n";
-        let new = b"debian-v1\n0000000000000000000000000000000000000000000000000000000000000000\nportal-installation-v1\n";
+        let new = b"debian-v1\n0000000000000000000000000000000000000000000000000000000000000000\nwinland-installation-v1\n";
         fs::write(&marker, old).unwrap();
 
         let error = write_atomic_with(&marker, new, |_temporary, _destination| {
@@ -596,7 +596,7 @@ mod tests {
 
         write_atomic(&marker, new).unwrap();
         assert_eq!(fs::read(&marker).unwrap(), new);
-        assert!(!path_exists(&temp.path().join(".portal-runtime-complete.tmp")));
+        assert!(!path_exists(&temp.path().join(".winland-runtime-complete.tmp")));
     }
 
     #[cfg(not(windows))]
@@ -605,7 +605,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let marker = temp.path().join(READY_MARKER);
         let old = b"debian-v1\n0000000000000000000000000000000000000000000000000000000000000000\n";
-        let new = b"debian-v1\n0000000000000000000000000000000000000000000000000000000000000000\nportal-installation-v1\n";
+        let new = b"debian-v1\n0000000000000000000000000000000000000000000000000000000000000000\nwinland-installation-v1\n";
         fs::write(&marker, old).unwrap();
 
         let error = write_atomic_with(&marker, new, |temporary, destination| {
@@ -661,7 +661,7 @@ mod tests {
         assert_eq!(
             artifact.classify_runtime(&root),
             RuntimeClassification::Unknown,
-            "an Ubuntu-shaped tree without a Portal marker is not trusted"
+            "an Ubuntu-shaped tree without a Winland marker is not trusted"
         );
 
         fs::write(
@@ -671,7 +671,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             artifact.classify_runtime(&root),
-            RuntimeClassification::LegacyPortal
+            RuntimeClassification::LegacyWinland
         );
 
         fs::write(
@@ -684,7 +684,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             artifact.classify_runtime(&root),
-            RuntimeClassification::BootablePortal
+            RuntimeClassification::BootableWinland
         );
 
         fs::remove_file(root.join("usr/bin/apt")).unwrap();

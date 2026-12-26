@@ -12,7 +12,7 @@
 //! `anland` selects this path, while an explicit QPainter/Smithay value keeps
 //! the known-good fallback. A missing flag is initialized by the native setup
 //! owner: fresh/image-only installs select Anland, while a completed legacy
-//! or older v1 Portal marker without this flag stays on QPainter compatibility
+//! or older v1 Winland marker without this flag stays on QPainter compatibility
 //! and is recorded explicitly. There is deliberately **no silent renderer
 //! migration** after a choice exists.
 //!
@@ -43,15 +43,15 @@ pub enum RendererKind {
     Anland,
 }
 
-/// Debug builds only: while this file exists in app files, Portal behaves as
+/// Debug builds only: while this file exists in app files, Winland behaves as
 /// if the device had no KGSL GPU, so a GPU-less first install can be tested
 /// on an Adreno device.
-#[cfg(feature = "portal-debug")]
+#[cfg(feature = "winland-debug")]
 pub const EMULATE_NO_GPU_FILE: &str = "emulate-no-gpu";
 
 /// Whether the Adreno KGSL device Anland and Turnip drive exists.
 pub fn kgsl_available() -> bool {
-    #[cfg(feature = "portal-debug")]
+    #[cfg(feature = "winland-debug")]
     if std::path::Path::new(crate::core::config::APP_FILES_ROOT)
         .join(EMULATE_NO_GPU_FILE)
         .exists()
@@ -77,7 +77,7 @@ pub fn mode_flag_path() -> std::path::PathBuf {
 }
 
 /// Resolve the active renderer. Missing state defaults to Anland only for
-/// fresh/uninitialised state; a completed Portal runtime without the flag
+/// fresh/uninitialised state; a completed Winland runtime without the flag
 /// keeps the historical QPainter compatibility path. Installation setup calls
 /// [`ensure_renderer_mode`] to make that choice durable before the completion
 /// marker is committed.
@@ -111,7 +111,7 @@ pub fn active_renderer() -> RendererKind {
 /// Initialize or validate the durable renderer selection used by setup and
 /// committed-install handoff. Existing values, including explicit fallback
 /// values and malformed legacy values, are preserved; only missing state is
-/// initialized according to the runtime's Portal classification.
+/// initialized according to the runtime's Winland classification.
 pub fn ensure_renderer_mode() -> anyhow::Result<RendererKind> {
     let artifact = crate::core::provisioning::RuntimeArtifact::production();
     let runtime = artifact.classify_runtime(std::path::Path::new(
@@ -124,7 +124,7 @@ pub fn ensure_renderer_mode() -> anyhow::Result<RendererKind> {
     }))
 }
 
-/// Explicit repair action: select Anland even when an existing Portal install
+/// Explicit repair action: select Anland even when an existing Winland install
 /// previously chose (or implicitly fell back to) QPainter. Normal startup
 /// must continue through [`ensure_renderer_mode`]; only the user-requested
 /// graphics repair, and first setup undoing its own compatibility retry,
@@ -190,7 +190,7 @@ pub fn guest_socket_path() -> &'static str {
 /// set here so the compositor advertises no DRM device (dmabuf main device
 /// 0:0), like DroidDeck; KGSL clients that need it still use the fake node.
 ///
-/// Emergency software fallback: if `<guest>/var/lib/localdesktop/kwin-glmode`
+/// Emergency software fallback: if `<guest>/var/lib/winland/kwin-glmode`
 /// contains `sw`, the KWin wrapper forces surfaceless software rendering
 /// instead (see `software_gl_fallback_requested`). That mode is explicitly
 /// labelled everywhere (bare-frame READY evidence, relaxed first-frame
@@ -213,14 +213,14 @@ pub fn guest_mesa_env() -> Vec<(String, String)> {
         // Chrome/Ozone does not resolve a render node and FATAL on KGSL's
         // missing DRM_IOCTL_VERSION (main device 0:0, as in DroidDeck).
         ("ANLAND_NO_DRM_DEVICE".into(), "1".into()),
-        // Flatpak apps get Portal's KGSL Mesa through the
-        // org.freedesktop.Platform.GL.portal extension (installed by
-        // portal-system-services) and the runtime's own Mesa (llvmpipe)
+        // Flatpak apps get Winland's KGSL Mesa through the
+        // org.freedesktop.Platform.GL.winland extension (installed by
+        // winland-system-services) and the runtime's own Mesa (llvmpipe)
         // otherwise. The extension derives the kgsl driver from
         // FD_FORCE_KGSL, since the session's MESA_LOADER_DRIVER_OVERRIDE
         // and GALLIUM_DRIVER are unset in sandboxes: stock Mesa can't use
         // them.
-        ("FLATPAK_GL_DRIVERS".into(), "portal:default:host".into()),
+        ("FLATPAK_GL_DRIVERS".into(), "winland:default:host".into()),
         // Firefox backend selection: native Wayland. With the forced
         // WebRender prefs (see core::guest_browser), Firefox 140 on
         // Wayland composites on the GPU (about:support `Compositing:
@@ -239,7 +239,7 @@ pub fn guest_mesa_env() -> Vec<(String, String)> {
         ("MOZ_DRM_DEVICE".into(), "/dev/dri/renderD128".into()),
         // Gecko's gfxInfo can't identify the Adreno (no real DRM device) and
         // falls back to software WebRender unless forced. The prefs in
-        // core::guest_browser cover the profiles Portal finds, but a profile's
+        // core::guest_browser cover the profiles Winland finds, but a profile's
         // first start (a just-installed Flatpak, tarball or fork such as Zen
         // or LibreWolf) only sees the environment: Zen's Flatpak pegged its
         // Renderer thread on software WebRender playing 1080p60 YouTube.
@@ -274,17 +274,17 @@ pub fn guest_mesa_env() -> Vec<(String, String)> {
         // via xinput). Without this Firefox X11 only sees KWin's pointer
         // emulation (tap works, drag/scroll/pinch don't).
         ("MOZ_USE_XINPUT2".into(), "1".into()),
-        // XWayland build selection consumed by the KWin wrapper (Portal
+        // XWayland build selection consumed by the KWin wrapper (Winland
         // build default; staged builds only after SHA validation, otherwise
         // deterministic stock fallback before Plasma).
         (
-            "LOCALDESKTOP_XWAYLAND_VARIANT".into(),
+            "WINLAND_XWAYLAND_VARIANT".into(),
             xwayland_variant().as_env().to_string(),
         ),
         // GTK_IM_MODULE is deliberately unset. GTK then picks per display:
         // native Wayland clients (Firefox) use text-input-v3 through KWin
-        // and portal-ime-bridge like Qt does, X11 clients get IBus (its
-        // locale default "*"), whose Portal engine bridges editable focus
+        // and winland-ime-bridge like Qt does, X11 clients get IBus (its
+        // locale default "*"), whose Winland engine bridges editable focus
         // to the Android IME. "ibus" sent Wayland GTK through IBus too, so
         // they had no keyboard whenever ibus-daemon was not up, and
         // "wayland:ibus" crashes GTK 3 on X11 (verified on device).
@@ -293,7 +293,7 @@ pub fn guest_mesa_env() -> Vec<(String, String)> {
         ("ANLAND_SKIP_IMPLICIT_SYNC_WAIT".into(), "1".into()),
         // The audio engine has no host counterpart yet; skip it entirely.
         ("ANLAND_DISABLE_AUDIO".into(), "1".into()),
-        // The Portal Stylus is a tablet tool; KWin gives it to clients
+        // The Winland Stylus is a tablet tool; KWin gives it to clients
         // without zwp_tablet_v2 as pointer motion and left clicks instead of
         // dropping it.
         ("KWIN_WAYLAND_EMULATE_TABLET".into(), "1".into()),
@@ -376,7 +376,7 @@ pub fn validate_launch_contract() -> anyhow::Result<()> {
 /// means hardware: genuine fenced evidence is required as usual.
 pub fn kwin_glmode_flag_path() -> std::path::PathBuf {
     std::path::Path::new(crate::core::config::production_fs_root())
-        .join("var/lib/localdesktop/kwin-glmode")
+        .join("var/lib/winland/kwin-glmode")
 }
 
 /// True only when the explicit emergency software fallback is requested.
@@ -389,21 +389,21 @@ pub fn software_gl_fallback_requested() -> bool {
         .unwrap_or(false)
 }
 
-/// XWayland build selection. `Portal` (default) serves the pinned -91 build
-/// with Portal 0006 (no window-buffer leak in the KGSL frame-callback
-/// recovery) from `/usr/local/lib/portal-xwayland-default`; `Stock` is the untouched `/usr/bin/Xwayland`, which the wrapper also uses
+/// XWayland build selection. `Winland` (default) serves the pinned -91 build
+/// with Winland 0006 (no window-buffer leak in the KGSL frame-callback
+/// recovery) from `/usr/local/lib/winland-xwayland-default`; `Stock` is the untouched `/usr/bin/Xwayland`, which the wrapper also uses
 /// whenever a staged build fails its SHA gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum XwaylandVariant {
-    Portal,
+    Winland,
     Stock,
 }
 
 impl XwaylandVariant {
-    /// Value passed to the guest as `LOCALDESKTOP_XWAYLAND_VARIANT`.
+    /// Value passed to the guest as `WINLAND_XWAYLAND_VARIANT`.
     pub fn as_env(self) -> &'static str {
         match self {
-            XwaylandVariant::Portal => "portal",
+            XwaylandVariant::Winland => "portal",
             XwaylandVariant::Stock => "stock",
         }
     }
@@ -411,27 +411,27 @@ impl XwaylandVariant {
 
 /// Parse an xwayland-variant flag value (case-insensitive, trimmed): the
 /// word `stock` selects stock; anything else, including absent/unreadable
-/// and the retired `candidate`, is `Portal`. Pure function for unit tests.
+/// and the retired `candidate`, is `Winland`. Pure function for unit tests.
 pub fn parse_xwayland_variant(raw: &str) -> XwaylandVariant {
     match raw.trim().to_ascii_lowercase().as_str() {
         "stock" => XwaylandVariant::Stock,
-        _ => XwaylandVariant::Portal,
+        _ => XwaylandVariant::Winland,
     }
 }
 
 /// App-private flag file selecting the XWayland variant (content `stock`;
-/// absent or anything else means the Portal build).
+/// absent or anything else means the Winland build).
 pub fn xwayland_variant_flag_path() -> std::path::PathBuf {
     std::path::Path::new(crate::core::config::APP_FILES_ROOT).join("xwayland-variant")
 }
 
 /// Resolve the active XWayland variant, logging the decision. The guest
-/// session receives it as `LOCALDESKTOP_XWAYLAND_VARIANT`; the KWin wrapper
+/// session receives it as `WINLAND_XWAYLAND_VARIANT`; the KWin wrapper
 /// enforces stock-on-any-doubt (missing/corrupt/wrong-SHA staging).
 pub fn xwayland_variant() -> XwaylandVariant {
     let variant = std::fs::read_to_string(xwayland_variant_flag_path())
         .map(|s| parse_xwayland_variant(&s))
-        .unwrap_or(XwaylandVariant::Portal);
+        .unwrap_or(XwaylandVariant::Winland);
     log::info!(
         "anland.xwayland={} (write 'stock' to xwayland-variant to switch; wrapper SHA-gates staging)",
         variant.as_env()
@@ -456,7 +456,7 @@ pub fn session_binds() -> Vec<crate::core::runtime::BindMount> {
     let lib = mesa.join("usr/lib/aarch64-linux-gnu");
     let share = mesa.join("usr/share");
     // The gallium core is named after its Mesa version, which changes when
-    // Portal refreshes the layer; its drivers link it by that name.
+    // Winland refreshes the layer; its drivers link it by that name.
     let gallium = crate::core::mesa_layer::gallium_library(&mesa)
         .unwrap_or_else(|_| "libgallium-26.3.0-devel.so".to_owned());
     let gallium_guest = format!("/usr/lib/aarch64-linux-gnu/{gallium}");
@@ -544,9 +544,9 @@ pub fn session_binds() -> Vec<crate::core::runtime::BindMount> {
     binds
 }
 
-/// `/dev/video0..3` for the Portal cameras.
+/// `/dev/video0..3` for the Winland cameras.
 ///
-/// Apps find cameras by opening these names; the session's portal-v4l2.so
+/// Apps find cameras by opening these names; the session's winland-v4l2.so
 /// preload hands the opens to PipeWire's V4L2 emulation, which maps
 /// `/dev/videoN` to the N-th camera node. The emulation `realpath()`s the
 /// name first, so it must be a real file and not a symlink: `/dev/null` is

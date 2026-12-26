@@ -13,7 +13,7 @@ Builds the Kali-native Anland KWin `.deb` set shipped in
 ## How it is built
 
 GitHub Actions (`.github/workflows/build-kali-kwin.yml`, adapted from
-Portal's `kwin-anland-arm64.yml` pattern) runs on a native ARM64 runner
+Winland's `kwin-anland-arm64.yml` pattern) runs on a native ARM64 runner
 inside a `kalilinux/kali-rolling` container and executes
 `guest-build.sh` from this directory:
 

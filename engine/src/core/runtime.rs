@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn runtime_layout_defaults_to_ubuntu() {
-        let temp_dir = std::env::temp_dir().join(format!("portal-test-{}", std::process::id()));
+        let temp_dir = std::env::temp_dir().join(format!("winland-test-{}", std::process::id()));
         let layout = RuntimeLayout::new(&temp_dir);
         let active = layout.active_slot();
         assert_eq!(active.id, "slot-b");

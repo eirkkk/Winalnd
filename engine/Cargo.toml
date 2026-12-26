@@ -12,7 +12,7 @@ crate-type = ["lib", "cdylib"]
 
 # The standalone PipeWire client that feeds the Android AAudio output stream. Off
 # by default: it links libpipewire-0.3, so it needs an Android PipeWire sysroot
-# that the normal APK build does not. See scripts/build-pipewire-aaudio-sink.sh.
+# that the normal APK build does not. See scripts/build-winland-pipewire.sh.
 [[bin]]
 name = "winland_pipewire_aaudio_sink"
 path = "src/bin/winland_pipewire_aaudio_sink.rs"

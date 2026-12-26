@@ -224,7 +224,7 @@ class WinlandService : LifecycleService() {
                             Log.e(TAG, "Native libraries not loaded; service running in degraded mode")
                         }
                         // Audio/camera: prefer the PipeWire stack (its clients are
-                        // built from source by scripts/build-pipewire-aaudio-sink.sh).
+                        // built from source by scripts/build-winland-pipewire.sh).
                         // When the AAudio client is not packaged this returns false
                         // and the Oboe FIFO bridge stays authoritative.
                         val audioRootfs = File(getUnifiedRootfsDir(activeDistroId))

@@ -16,7 +16,7 @@ import java.io.File
  *   /tmp/pipewire-0     native protocol
  *   /tmp/pulse/native   PulseAudio protocol (PULSE_SERVER target)
  *
- * The clients are built from source by `scripts/build-pipewire-aaudio-sink.sh`
+ * The clients are built from source by `scripts/build-winland-pipewire.sh`
  * and land in `nativeLibraryDir` as lib*.so; PipeWire/WirePlumber themselves
  * come from the Termux package repository (also source-built, never bundled).
  *

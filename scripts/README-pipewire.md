@@ -10,8 +10,8 @@ AAudio وعميل الميكروفون/الكاميرا) يُبنى من الم�
 | المكوّن | من أين | أين يعمل |
 | --- | --- | --- |
 | `pipewire` / `wireplumber` / `pipewire-pulse` | حزم Termux (تُبنى من المصدر) | جانب أندرويد |
-| `libwinland-pipewire-aaudio-sink.so` | نسخة Winland المبنية مسبقاً من `native/assets/libs/arm64-v8a/libwinland_pipewire_aaudio_sink.so` | جانب أندرويد |
-| `libwinland-pipewire-capture.so` | نسخة Winland المبنية مسبقاً من `native/assets/libs/arm64-v8a/libwinland_pipewire_capture.so` | جانب أندرويد |
+| `libwinland-pipewire-aaudio-sink.so` | نسخة Winland المبنية مسبقاً من `engine/assets/libs/arm64-v8a/libwinland_pipewire_aaudio_sink.so` | جانب أندرويد |
+| `libwinland-pipewire-capture.so` | نسخة Winland المبنية مسبقاً من `engine/assets/libs/arm64-v8a/libwinland_pipewire_capture.so` | جانب أندرويد |
 | `pipewire-v4l2` + `gstreamer1.0-pipewire` | `apt` داخل الضيف | داخل لينكس |
 | `libspa-0.2-bluetooth` | `apt` داخل الضيف | داخل لينكس (سماعات البلوتوث) |
 
@@ -31,10 +31,10 @@ export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/android-ndk-r29
 cd winland-archives
 
 # عميل الإخراج (مكبّر الصوت)
-./scripts/build-pipewire-aaudio-sink.sh
+./scripts/build-winland-pipewire.sh
 
 # عميل الميكروفون + الكاميرا
-BIN=capture ./scripts/build-pipewire-aaudio-sink.sh
+BIN=capture ./scripts/build-winland-pipewire.sh
 ```
 
 الناتج:
@@ -56,7 +56,7 @@ sudo pm install -r app/build/outputs/apk/debug/app-debug.apk
 
 ```bash
 PIPEWIRE_PREFIX=/path/to/sysroot API=31 ABI=arm64-v8a \
-  ./scripts/build-pipewire-aaudio-sink.sh
+  ./scripts/build-winland-pipewire.sh
 ```
 
 ## 4. التشغيل (تلقائي من التطبيق)

@@ -22,7 +22,7 @@
 //!
 //! Android-only, and behind the `pipewire-sink` feature because it needs an
 //! Android PipeWire sysroot the normal APK build does not. Build it with
-//! `scripts/build-pipewire-aaudio-sink.sh`, which cross-compiles it and installs
+//! `scripts/build-winland-pipewire.sh`, which cross-compiles it and installs
 //! the result as `assets/libs/arm64-v8a/libwinland_pipewire_aaudio_sink.so`.
 //! `src/android/backend/pipewire_standalone_aaudio.rs` supervises it at runtime.
 //!

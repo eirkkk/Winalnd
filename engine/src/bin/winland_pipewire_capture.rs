@@ -27,10 +27,14 @@
 //! show black frames, so guest apps keep working instead of failing.
 //!
 //! Android-only behind the `pipewire-sink` feature, like the sink, and built
-//! by `scripts/build-pipewire-aaudio-sink.sh` (`BIN=winland_pipewire_capture`).
+//! by `scripts/build-winland-pipewire.sh` (`BIN=capture`).
 //! The ring, rotation and pixel conversion below build on any host, so
 //! `cargo test --features pipewire-sink --bin winland_pipewire_capture`
 //! covers them.
+
+// The FFI helpers below predate the unsafe_op_in_unsafe_fn lint becoming
+// deny-by-default; their unsafe blocks are the fn signatures themselves.
+#![allow(unsafe_op_in_unsafe_fn)]
 
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
@@ -1765,7 +1769,7 @@ mod android {
                     *pw::keys::NODE_DRIVER => "true",
                     *pw::keys::PRIORITY_SESSION => (1000 - index as i32 * 10).to_string(),
                     "device.icon-name" => "camera-web",
-                    "object.path" => format!("portal:camera:{}", camera.id.to_string_lossy()),
+                    "object.path" => format!("winland:camera:{}", camera.id.to_string_lossy()),
                 };
                 let stream = pw::stream::StreamRc::new(core.clone(), &camera.node_name, props)
                     .map_err(|e| format!("failed to create PipeWire stream: {e}"))?;

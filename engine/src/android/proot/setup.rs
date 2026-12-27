@@ -3747,18 +3747,38 @@ if [ "${WINLAND_CHROMIUM_SOFTWARE:-0}" = "1" ] \
         --disable-gpu-compositing --enable-unsafe-swiftshader "$@"
 fi
 export DISPLAY="${DISPLAY:-:0}"
-/usr/bin/chromium.stock $COMMON --ozone-platform=x11 --disable-gpu-sandbox \
+# WINLAND_CHROMIUM_GPU_WAYLAND
+# Primary path: native Wayland + GPU rasterisation/WebGL on Mesa with
+# no GL-disabling flags at all, the same way Portal runs Chromium.
+# Watch the first minute: a Wayland GPU crash at startup (shm pool /
+# dmabuf rejection by the compositor) retries once on Xwayland with
+# GPU flags (sandbox off there -- its GPU sandbox cannot open the X
+# socket under proot). A clean exit (user quit) never relaunches, and
+# software rendering remains only the explicit escape hatch above.
+export DISPLAY="${DISPLAY:-:0}"
+/usr/bin/chromium.stock $COMMON --ozone-platform=wayland \
     --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy \
     --enable-unsafe-swiftshader "$@" &
 pid=$!
-sleep 4
+_poll=0
+while [ $_poll -lt 30 ]; do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 2
+    _poll=$((_poll + 1))
+done
 if kill -0 "$pid" 2>/dev/null; then
     wait "$pid"
     exit $?
 fi
+wait "$pid"
+_code=$?
+if [ $_code -eq 0 ]; then
+    exit 0
+fi
 rm -f "$profile/SingletonLock" "$profile/SingletonCookie" "$profile/SingletonSocket" 2>/dev/null
-exec /usr/bin/chromium.stock $COMMON --ozone-platform=x11 --disable-gpu \
-    --disable-gpu-compositing --enable-unsafe-swiftshader "$@"
+exec /usr/bin/chromium.stock $COMMON --ozone-platform=x11 --disable-gpu-sandbox \
+    --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy \
+    --enable-unsafe-swiftshader "$@"
 "#;
     if current != WRAPPER {
         if let Err(error) = fs::write(&bin, WRAPPER) {

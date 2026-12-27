@@ -981,13 +981,12 @@ WINLAND_BASHRC_EOF
                     && grep -q 'Winland: proot has no user/PID namespaces' /usr/local/bin/chromium 2>/dev/null; then
                     rm -f /usr/local/bin/chromium 2>/dev/null || true
                 fi
-                # Chromium (Portal runs it with no GL flags at all: native
-                # Wayland + defaults gives GPU rasterisation and WebGL on
-                # Mesa). Winland cannot assume the accelerated path always
-                # comes up, so the wrapper tries Wayland+GPU first and falls
-                # back to Xwayland+SwiftShader when the browser dies during
-                # startup. SwiftShader keeps WebGL working in software, so the
-                # fallback is not the old "WebGL is broken" path.
+                # Chromium runs native Wayland + GPU first (Portal runs it
+                # with no GL flags at all on the same stack: native Wayland
+                # + defaults gives GPU rasterisation and WebGL on Mesa).
+                # If that dies during startup the wrapper retries once on
+                # Xwayland with the same GPU flags; software rendering is
+                # only the explicit opt-in escape hatch in the wrapper.
                 #
                 # The wrapper is written with a quoted heredoc, not printf: a
                 # printf arg is expanded by the shell that generates the file,
@@ -1008,7 +1007,7 @@ WINLAND_BASHRC_EOF
                 # takes effect. Only delete it when .dist already exists;
                 # otherwise keep the wrapper rather than breaking launch.
                 if grep -q 'WINLAND_CHROMIUM_WRAPPER' /usr/bin/chromium 2>/dev/null \
-                    && ! grep -q 'WINLAND_CHROMIUM_GPU_X11' /usr/bin/chromium 2>/dev/null \
+                    && ! grep -q 'WINLAND_CHROMIUM_GPU_WAYLAND' /usr/bin/chromium 2>/dev/null \
                     && [ -x /usr/bin/chromium.dist ]; then
                     rm -f /usr/bin/chromium 2>/dev/null || true
                 fi
@@ -1055,27 +1054,38 @@ if [ "${'$'}{WINLAND_CHROMIUM_SOFTWARE:-0}" = "1" ] \
         --disable-gpu-compositing --enable-unsafe-swiftshader "${'$'}@"
 fi
 
-# WINLAND_CHROMIUM_GPU_X11
-# Accelerated path: X11 (Xwayland) + GPU rasterisation and WebGL on Mesa.
-# Native Wayland is not usable here (KWin rejects Chromium's shm pool:
-# "invalid arguments for wl_shm#N.create_pool"), and Chromium's GPU sandbox
-# cannot open the X socket or libEGL under proot ("Missing X server" /
-# "Permission denied"), so the GPU sandbox must be off.
+# WINLAND_CHROMIUM_GPU_WAYLAND
+# Primary path: native Wayland + GPU rasterisation/WebGL on Mesa with
+# no GL-disabling flags at all, the same way Portal runs Chromium.
+# Watch the first minute: a Wayland GPU crash at startup (shm pool /
+# dmabuf rejection by the compositor) retries once on Xwayland with
+# GPU flags (sandbox off there -- its GPU sandbox cannot open the X
+# socket under proot). A clean exit (user quit) never relaunches, and
+# software rendering remains only the explicit escape hatch above.
 export DISPLAY="${'$'}{DISPLAY:-:0}"
-/usr/bin/chromium.dist ${'$'}COMMON --ozone-platform=x11 --disable-gpu-sandbox \
+/usr/bin/chromium.dist ${'$'}COMMON --ozone-platform=wayland \
     --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy \
     --enable-unsafe-swiftshader "${'$'}@" &
 pid=${'$'}!
-# If the accelerated path cannot come up Chromium dies within a few seconds;
-# retry in software instead of leaving the user without a browser.
-sleep 4
+_poll=0
+while [ ${'$'}_poll -lt 30 ]; do
+    kill -0 "${'$'}pid" 2>/dev/null || break
+    sleep 2
+    _poll=${'$'}((_poll + 1))
+done
 if kill -0 "${'$'}pid" 2>/dev/null; then
     wait "${'$'}pid"
     exit ${'$'}?
 fi
+wait "${'$'}pid"
+_code=${'$'}?
+if [ ${'$'}_code -eq 0 ]; then
+    exit 0
+fi
 rm -f "${'$'}profile/SingletonLock" "${'$'}profile/SingletonCookie" "${'$'}profile/SingletonSocket" 2>/dev/null
-exec /usr/bin/chromium.dist ${'$'}COMMON --ozone-platform=x11 --disable-gpu \
-    --disable-gpu-compositing --enable-unsafe-swiftshader "${'$'}@"
+exec /usr/bin/chromium.dist ${'$'}COMMON --ozone-platform=x11 --disable-gpu-sandbox \
+    --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy \
+    --enable-unsafe-swiftshader "${'$'}@"
 WINLAND_CHROMIUM
                     chmod 0755 /usr/bin/chromium 2>/dev/null || true
                 fi

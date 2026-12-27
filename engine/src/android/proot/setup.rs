@@ -3659,6 +3659,13 @@ pub fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) {
     } else {
         log::info!("session integration: first-run sync already complete; skipping copies");
     }
+    // Firefox autoconfig must converge on every launch, not only on the
+    // versioned first-run pass above: same-version rebuilds otherwise
+    // keep serving a stale localdesktop.cfg indefinitely (preference
+    // fixes shipped in code never reached the guest). Both syncs are
+    // write-if-changed and only touch a few small files.
+    browser::sync_firefox_config(fs_root);
+    browser::sync_firefox_prefs_hook(fs_root);
     ensure_fake_power_supply(fs_root);
     ensure_bridge_mount_targets(fs_root);
     sync_guest_network_config(fs_root);

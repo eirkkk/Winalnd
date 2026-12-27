@@ -35,16 +35,16 @@ class MesaKgslLayer(private val context: Context) {
     companion object {
         private const val TAG = "MesaKgslLayer"
 
-        /** Mirrored Portal `mesa-27.0.0-devel-portal-20261227` release asset.
+        /** Mirrored Portal `mesa-27.0.0-devel-portal-20261228` release asset.
          *  MIRROR REQUIRED before shipping: upload the asset to the Winland
          *  release above first (provisioning fails closed otherwise). */
-        const val LAYER_VERSION = "27.0.0-20261227"
+        const val LAYER_VERSION = "27.0.0-20261228"
         const val LAYER_URL =
-            "https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261227/" +
-                "mesa-for-android-container_27.0.0-20261227_debian_trixie_arm64.tar.gz"
-        const val LAYER_COMPRESSED_BYTES = 14_854_886L
+            "https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261228/" +
+                "mesa-for-android-container_27.0.0-20261228_debian_trixie_arm64.tar.gz"
+        const val LAYER_COMPRESSED_BYTES = 14_864_222L
         const val LAYER_SHA256 =
-            "5f4f2f1fdb23982aa3c3bd24e54aefd3de807fea5bdd0ce00fb49700d4c4639a"
+            "a3269a3b3cb8f3bcda531c106f4bbcfd6a821365f83f699dd78c2584c618acc4"
 
         private const val LAYER_DIR = "mesa-kgsl-layer"
         private const val TURNIP_DIR = "portal-turnip"
@@ -105,7 +105,7 @@ class MesaKgslLayer(private val context: Context) {
         val found = lib.listFiles()?.firstOrNull {
             it.name.startsWith("libgallium-") && it.name.endsWith(".so")
         }
-        return found ?: File(lib, "libgallium-27.0.0-portal20261227.so")
+        return found ?: File(lib, "libgallium-27.0.0-portal20261228.so")
     }
 
     /**

@@ -93,13 +93,13 @@ install_with_retry \
 # client falls back to llvmpipe. The tarball is pinned by SHA-256; a mismatch
 # aborts the overlay instead of breaking a working guest.
 # ---------------------------------------------------------------------------
-MESA_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261227/mesa-for-android-container_27.0.0-20261227_debian_trixie_arm64.tar.gz"
-MESA_SHA="5f4f2f1fdb23982aa3c3bd24e54aefd3de807fea5bdd0ce00fb49700d4c4639a"
+MESA_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261228/mesa-for-android-container_27.0.0-20261228_debian_trixie_arm64.tar.gz"
+MESA_SHA="a3269a3b3cb8f3bcda531c106f4bbcfd6a821365f83f699dd78c2584c618acc4"
 MESA_TAR="/tmp/anland-mesa.tar.gz"
 MESA_STAMP=/usr/local/lib/winland/mesa-gpu.sha
 
 install_mesa_deps() {
-    # libgallium-27.0.0-portal20261227.so links libLLVM.so.19.1 and libsensors.so.5.
+    # libgallium-27.0.0-portal20261228.so links libLLVM.so.19.1 and libsensors.so.5.
     apt-get -yq install libllvm21 libllvm19 libxml2 libsensors5 libzstd1 libexpat1 libdrm2 \
         libxcb1 libxcb-randr0 libxcb-dri3-0 libxcb-present0 libxcb-xfixes0 \
         libgbm1 libegl1 libgl1 libglx-mesa0 libvulkan1 || \
@@ -112,7 +112,7 @@ install_mesa_263() {
     echo "INFO: Installing Mesa 27.0 KGSL (Portal pinned build)"
     # Require non-empty core libs (a 0-byte file means a broken/partial extract).
     if [ -s /usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so ] && \
-       [ -s /usr/lib/aarch64-linux-gnu/libgallium-27.0.0-portal20261227.so ] && \
+       [ -s /usr/lib/aarch64-linux-gnu/libgallium-27.0.0-portal20261228.so ] && \
        [ -s /usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0 ] && \
        [ -s /usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0 ] && \
        [ -s /usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so ] && \
@@ -181,12 +181,12 @@ install_flatpak_gl() {
     # Flatpak GL extensions for org.freedesktop.Platform (24.08/25.08/26.08).
     command -v flatpak >/dev/null 2>&1 || return 0
     [ -e /dev/kgsl-3d0 ] || return 0
-    BASE="https://github.com/eirkkk/Winalnd/releases/download/flatpak-gl-portal-26.3.0-winland2"
+    BASE="https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261228"
     for branch in 24.08 25.08 26.08; do
         case "$branch" in
-            24.08) sha=04904809682f663aa96a6039d74868aadf38de456d85678390b38b7e14a66374 ;;
-            25.08) sha=742eba086eb4dc2b749a41772aa5e3a850ea5337ad86e62678c5081e896168e6 ;;
-            26.08) sha=1e6c1c11fca223193f4c928e52dfb76dce3a61f97ae35a463dde718518141294 ;;
+            24.08) sha=f7132b90d98c28f61b75bf3e86284b85253f73af29ded222d0cbf9ee47f33d81 ;;
+            25.08) sha=83b27220e4ab8a1cdca7e89cc9131964291e0f9a74fe1e38ef983049a0b3e6de ;;
+            26.08) sha=a4a1bde04fcfcc6abe2261fdca2472af1d62e802f774c51da1f314a991520fe2 ;;
         esac
         bundle=/tmp/gl-portal-$branch.flatpak
         if command -v curl >/dev/null 2>&1; then

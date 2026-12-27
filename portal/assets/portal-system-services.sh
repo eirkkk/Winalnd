@@ -196,14 +196,14 @@ flatpak_kgsl_env_default() {
 # first setup runs "flatpak-gl" before the desktop starts, and each session
 # start repeats the (otherwise instant) check in the background for setups
 # that were offline, images without Flatpak until app_store, and pin bumps.
-flatpak_gl_tag=flatpak-gl-portal-26.3.0-20261126
-flatpak_gl_url=https://github.com/Retrorerr/Portal/releases/download/$flatpak_gl_tag
+flatpak_gl_tag=mesa-27.0.0-devel-portal-20261228
+flatpak_gl_url=https://github.com/eirkkk/Winalnd/releases/download/$flatpak_gl_tag
 flatpak_gl_branches="24.08 25.08 26.08"
 flatpak_gl_sha256() {
 	case "$1" in
-	24.08) echo 10c371bbcbf0eed0087af4f0e4b5c16203cfdfa37161228a484460eba0eee301 ;;
-	25.08) echo 629689a9ba4db5339574166f21de3b5c20ac30d0f5eac8a0b486112182c010a3 ;;
-	26.08) echo 0419bd3b3a628de9196b7759713fea6a15b1891336ceaec52de6af04b9d96764 ;;
+	24.08) echo f7132b90d98c28f61b75bf3e86284b85253f73af29ded222d0cbf9ee47f33d81 ;;
+	25.08) echo 83b27220e4ab8a1cdca7e89cc9131964291e0f9a74fe1e38ef983049a0b3e6de ;;
+	26.08) echo a4a1bde04fcfcc6abe2261fdca2472af1d62e802f774c51da1f314a991520fe2 ;;
 	esac
 }
 flatpak_gl_portal() {

@@ -9,7 +9,15 @@ export ANDROID_SDK_ROOT="/data/data/com.termux/files/home/Android/Sdk"
 export ANDROID_HOME="$ANDROID_SDK_ROOT"
 export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/android-ndk-r30"
 export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
-export ANDROID_NDK_TOOLCHAINS="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-arm64"
+# The prebuilt toolchain dir is named after the HOST arch (linux-arm64 on
+# this device, linux-x86_64 on a desktop). Hardcoding linux-arm64 made
+# every clang/strip path below wrong on any other host.
+case "$(uname -m)" in
+    aarch64|arm64) _ndk_prebuilt=linux-arm64 ;;
+    x86_64|amd64) _ndk_prebuilt=linux-x86_64 ;;
+    *) _ndk_prebuilt=linux-arm64 ;;
+esac
+export ANDROID_NDK_TOOLCHAINS="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$_ndk_prebuilt"
 export PATH="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROID_SDK_ROOT/platform-tools:$ANDROID_NDK_HOME:$ANDROID_NDK_TOOLCHAINS/bin:$PATH"
 NDK="$ANDROID_NDK_HOME"
 SDK="$ANDROID_SDK_ROOT"
@@ -78,22 +86,22 @@ XKB_CROSS_FILE="$XKB_DIR/android-arm64.ini"
 # The cross-file ships with a hardcoded /opt/android/ndk path that does not
 # exist on this host, which made meson abort with "Unknown compiler(s)".
 # Regenerate it from the NDK actually in use so the C build can never go stale.
-XKB_CLANG_VER="$(ls "$NDK/toolchains/llvm/prebuilt/linux-arm64/lib/clang" 2>/dev/null | head -1)"
+XKB_CLANG_VER="$(ls "$ANDROID_NDK_TOOLCHAINS/lib/clang" 2>/dev/null | head -1)"
 if [ -z "$XKB_CLANG_VER" ]; then
-    echo "ERROR: cannot detect clang version under $NDK/toolchains/llvm/prebuilt/linux-arm64/lib/clang" >&2
+    echo "ERROR: cannot detect clang version under $ANDROID_NDK_TOOLCHAINS/lib/clang" >&2
     exit 1
 fi
 cat > "$XKB_CROSS_FILE" <<EOF
 [binaries]
-c = '$NDK/toolchains/llvm/prebuilt/linux-arm64/bin/aarch64-linux-android24-clang'
-cpp = '$NDK/toolchains/llvm/prebuilt/linux-arm64/bin/aarch64-linux-android24-clang++'
-ar = '$NDK/toolchains/llvm/prebuilt/linux-arm64/bin/llvm-ar'
-strip = '$NDK/toolchains/llvm/prebuilt/linux-arm64/bin/llvm-strip'
+c = '$ANDROID_NDK_TOOLCHAINS/bin/aarch64-linux-android24-clang'
+cpp = '$ANDROID_NDK_TOOLCHAINS/bin/aarch64-linux-android24-clang++'
+ar = '$ANDROID_NDK_TOOLCHAINS/bin/llvm-ar'
+strip = '$ANDROID_NDK_TOOLCHAINS/bin/llvm-strip'
 pkgconfig = '$(command -v pkg-config || echo /usr/bin/pkg-config)'
 
 [properties]
-sys_root = '$NDK/toolchains/llvm/prebuilt/linux-arm64/sysroot'
-link_args = ['-fuse-ld=lld', '-L$NDK/toolchains/llvm/prebuilt/linux-arm64/lib/clang/$XKB_CLANG_VER/lib/linux/aarch64']
+sys_root = '$ANDROID_NDK_TOOLCHAINS/sysroot'
+link_args = ['-fuse-ld=lld', '-L$ANDROID_NDK_TOOLCHAINS/lib/clang/$XKB_CLANG_VER/lib/linux/aarch64']
 c_args = ['--target=aarch64-linux-android24', '-D__ANDROID_API__=24']
 c_link_args = ['--target=aarch64-linux-android24', '-fuse-ld=lld', '-Wl,--threads=1']
 
@@ -127,7 +135,7 @@ else
             -Denable-tools=false \
             -Denable-x11=false \
             -Denable-xkbregistry=false \
-            -Denable-bash-completion=false > /dev/null 2>&1
+            -Denable-bash-completion=false
     else
         meson setup build-android \
             --cross-file android-arm64.ini \
@@ -217,9 +225,9 @@ else
     # together; see XwaylandManager.resolveDriDir).
     cp "$PROJECT_ROOT/xwayland/swrast_dri.so" "$PROJECT_ROOT/app/src/main/assets/dri/swrast_dri.so"
     "$PROJECT_ROOT/xwayland/src/prefix-android/bin/xkbcomp" --version >/dev/null 2>&1 || true
-    "$NDK"/toolchains/llvm/prebuilt/linux-arm64/bin/llvm-strip --strip-unneeded \
+    "$ANDROID_NDK_TOOLCHAINS"/bin/llvm-strip --strip-unneeded \
         "$PROJECT_ROOT/xwayland/src/prefix-android/bin/xkbcomp" -o "$XKBCOMP_OUT_SO"
-    "$NDK"/toolchains/llvm/prebuilt/linux-arm64/bin/llvm-strip --strip-unneeded \
+    "$ANDROID_NDK_TOOLCHAINS"/bin/llvm-strip --strip-unneeded \
         "$PROJECT_ROOT/xwayland/src/prefix-android/lib/libxcvt.so" \
         -o "$PROJECT_ROOT/app/src/main/jniLibs/arm64-v8a/libxcvt.so"
     # Legacy fallback copies for old devices (filesDir/bin, non-W^X only)
@@ -247,10 +255,10 @@ cd "$PROJECT_ROOT"
 
 # Set Android compilers for Rust (each variable exported separately: lumping
 # AR_*/TARGET_AR onto the PATH line is easy to break silently).
-export CC_aarch64_linux_android="$NDK"/toolchains/llvm/prebuilt/linux-arm64/bin/aarch64-linux-android31-clang
-export CXX_aarch64_linux_android="$NDK"/toolchains/llvm/prebuilt/linux-arm64/bin/aarch64-linux-android31-clang++
-export AR_aarch64_linux_android="$NDK"/toolchains/llvm/prebuilt/linux-arm64/bin/llvm-ar
-export TARGET_AR="$NDK"/toolchains/llvm/prebuilt/linux-arm64/bin/llvm-ar
+export CC_aarch64_linux_android="$ANDROID_NDK_TOOLCHAINS"/bin/aarch64-linux-android31-clang
+export CXX_aarch64_linux_android="$ANDROID_NDK_TOOLCHAINS"/bin/aarch64-linux-android31-clang++
+export AR_aarch64_linux_android="$ANDROID_NDK_TOOLCHAINS"/bin/llvm-ar
+export TARGET_AR="$ANDROID_NDK_TOOLCHAINS"/bin/llvm-ar
 export PATH="$HOME/.cargo/bin:${NDK}/toolchains/llvm/prebuilt/linux-arm64/bin:$PATH"
 # Build Rust native library
 echo -e "${YELLOW}📦 Building Rust native library (ARM64)...${NC}"
@@ -289,7 +297,7 @@ export ANDROID_HOME="$SDK"
 export ANDROID_SDK_ROOT="$SDK"
 export ANDROID_NDK_ROOT="$NDK"
 
-./gradlew clean assembleDebug
+./gradlew clean assembleDebug --offline
 
 APK_DIR="$PROJECT_ROOT/app/build/outputs/apk/debug"
 APK_FILE="$(ls -t "$APK_DIR"/*.apk 2>/dev/null | head -1 || true)"

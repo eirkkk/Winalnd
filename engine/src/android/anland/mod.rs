@@ -113,6 +113,16 @@ pub fn active_renderer() -> RendererKind {
 /// values and malformed legacy values, are preserved; only missing state is
 /// initialized according to the runtime's Portal classification.
 pub fn ensure_renderer_mode() -> anyhow::Result<RendererKind> {
+    // A missing flag on a KGSL device means no explicit choice was ever
+    // made. Fresh installs reach this function (setup finalisation and
+    // the committed-runtime handoff) only after the completion marker
+    // has been committed, so the policy below classifies them like
+    // legacy installs and would persist QPainter -- whose nested KWin
+    // path then exits at startup, leaving a black error screen. Select
+    // Anland durably instead. An existing flag is always preserved.
+    if !mode_flag_path().exists() && kgsl_available() {
+        return force_anland_renderer();
+    }
     let artifact = crate::core::provisioning::RuntimeArtifact::production();
     let runtime = artifact.classify_runtime(std::path::Path::new(
         crate::core::config::production_fs_root(),

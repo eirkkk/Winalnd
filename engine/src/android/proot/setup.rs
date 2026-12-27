@@ -1186,7 +1186,21 @@ fn queue_deferred_optional_apps() {
 /// failure is a retryable setup error and therefore cannot be hidden by the
 /// final marker.
 fn setup_renderer_mode(_options: &SetupOptions) -> StageOutput {
-    match crate::android::anland::ensure_renderer_mode() {
+    // A fresh install reaches this stage after the image stage has already
+    // committed its completion marker, so the resolution policy classifies
+    // it like a legacy install and picks QPainter when the flag is absent.
+    // The QPainter nested path then exits at startup and the user lands on
+    // a black error screen. A missing flag on a KGSL device means no
+    // explicit choice was ever made: select Anland durably instead. An
+    // existing flag (explicit user or repair choice) is always preserved.
+    let result = if !crate::android::anland::mode_flag_path().exists()
+        && crate::android::anland::kgsl_available()
+    {
+        crate::android::anland::force_anland_renderer()
+    } else {
+        crate::android::anland::ensure_renderer_mode()
+    };
+    match result {
         Ok(_) => None,
         Err(error) => Some(thread::spawn(move || -> anyhow::Result<()> { Err(error) })),
     }
@@ -3917,8 +3931,10 @@ const MOZILLA_FIREFOX_INSTALL: &str = r#"curl --fail --location --retry 2 --prot
     rm -f /tmp/portal-mozilla-key.asc.part &&
     printf '%s\n' 'deb [arch=arm64 signed-by=/etc/apt/keyrings/packages.mozilla.org.asc] https://packages.mozilla.org/apt mozilla main' \
         >/etc/apt/sources.list.d/mozilla.list &&
+    printf '%s\n' 'Package: firefox' 'Pin: origin "packages.mozilla.org"' 'Pin-Priority: 1001' \
+        >/etc/apt/preferences.d/mozilla-firefox &&
     apt-get update &&
-    apt-get install -y --no-remove --no-install-recommends firefox"#;
+    apt-get install -y --allow-downgrades --no-remove --no-install-recommends firefox"#;
 
 /// Everyday tools the runtime image lacks, installed once.
 ///
@@ -4349,33 +4365,37 @@ fn install_mozilla_firefox(root: &Path) {
 
 fn install_mozilla_firefox_package(root: &Path) {
     let marker = root.join("var/lib/localdesktop/mozilla-firefox-v1");
-    if marker.is_file() {
+    // The Ubuntu image ships the `firefox` snap-stub package, so a dpkg
+    // package named firefox (or an old marker written for that stub) does
+    // not mean Mozilla's browser is present. Only the real binary counts.
+    let mozilla_binary = root.join("usr/lib/firefox/firefox").is_file();
+    if mozilla_binary {
+        if !marker.is_file() {
+            if let Err(error) = fs::write(&marker, b"installed\n") {
+                log::warn!("Mozilla Firefox marker could not be written: {error}");
+            }
+        }
         return;
     }
-    let installed = match installed_dpkg_packages(root) {
-        Ok(installed) => installed.contains("firefox"),
-        Err(error) => {
-            log::warn!("Mozilla Firefox: package state unreadable: {error:#}");
-            return;
-        }
-    };
-    if !installed {
-        let output = PRootRuntime::active().execute(
-            ProcessSpec::new(MOZILLA_FIREFOX_INSTALL).with_env("DEBIAN_FRONTEND", "noninteractive"),
-            None,
-            None,
+    let output = PRootRuntime::active().execute(
+        ProcessSpec::new(MOZILLA_FIREFOX_INSTALL).with_env("DEBIAN_FRONTEND", "noninteractive"),
+        None,
+        None,
+    );
+    if !output.status.success() {
+        log::warn!(
+            "Mozilla Firefox install failed; Firefox ESR stays the browser until a later launch: {}",
+            String::from_utf8_lossy(&output.stderr)
         );
-        if !output.status.success() {
-            log::warn!(
-                "Mozilla Firefox install failed; Firefox ESR stays the browser until a later launch: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
-        browser::sync_firefox_config(root);
+        return;
     }
-    if let Err(error) = fs::write(&marker, b"installed\n") {
-        log::warn!("Mozilla Firefox marker could not be written: {error}");
+    browser::sync_firefox_config(root);
+    if root.join("usr/lib/firefox/firefox").is_file() {
+        if let Err(error) = fs::write(&marker, b"installed\n") {
+            log::warn!("Mozilla Firefox marker could not be written: {error}");
+        }
+    } else {
+        log::warn!("Mozilla Firefox install reported success but no firefox binary appeared");
     }
 }
 

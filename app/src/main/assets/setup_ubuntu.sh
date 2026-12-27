@@ -501,13 +501,33 @@ EOF_PROMPT
 chmod 0644 /etc/profile.d/99-winland-prompt.sh
 
 echo "INFO: Adding Chromium (xtradeb/apps PPA)..."
-command -v add-apt-repository >/dev/null 2>&1 || apt-get -yq install software-properties-common || true
-# Optional browser repo: a transient DNS failure resolving
-# api.launchpad.net must not abort the whole setup (set -e), so retry
-# once and continue without Chromium if the PPA stays unreachable.
-if ! add-apt-repository -y ppa:xtradeb/apps; then
-    echo "WARN: add-apt-repository failed; retrying once..."
-    sleep 5
+# add-apt-repository shells out to Launchpad, D-Bus and a GPG keyserver
+# and failed silently on fresh installs, leaving no Chromium at all
+# while setup reported success. Add the PPA source directly with a
+# fingerprint-pinned keyring (same pattern as the Mozilla repo), and
+# only fall back to add-apt-repository if that fails. A transient
+# network failure must not abort the whole setup (set -e), so every
+# step is guarded and setup continues without Chromium as before.
+xtradeb_ok=0
+xtradeb_codename=$(. /etc/os-release 2>/dev/null && echo "${VERSION_CODENAME:-resolute}")
+xtradeb_codename=${xtradeb_codename:-resolute}
+if curl -fsSL --retry 2 --proto '=https' --proto-redir '=https' --tlsv1.2 \
+    --output /tmp/xtradeb-key.asc.part \
+    "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x5301FA4FD93244FBC6F6149982BB6851C64F6880" 2>/dev/null; then
+    xtradeb_fpr=$(gpg --batch --with-colons --show-keys /tmp/xtradeb-key.asc.part 2>/dev/null | awk -F: '/^fpr:/{print $10; exit}' || true)
+    xtradeb_pubs=$(gpg --batch --with-colons --show-keys /tmp/xtradeb-key.asc.part 2>/dev/null | grep -c '^pub:' || true)
+    if [ "$xtradeb_fpr" = "5301FA4FD93244FBC6F6149982BB6851C64F6880" ] && [ "$xtradeb_pubs" = "1" ]; then
+        install -d -m 0755 /etc/apt/keyrings &&
+        gpg --batch --yes --dearmor -o /etc/apt/keyrings/xtradeb-apps.gpg /tmp/xtradeb-key.asc.part &&
+        printf '%s\n' "deb [arch=arm64 signed-by=/etc/apt/keyrings/xtradeb-apps.gpg] https://ppa.launchpadcontent.net/xtradeb/apps/ubuntu $xtradeb_codename main" \
+            >/etc/apt/sources.list.d/xtradeb-apps.list &&
+        xtradeb_ok=1
+    fi
+fi
+rm -f /tmp/xtradeb-key.asc.part
+if [ "$xtradeb_ok" != "1" ]; then
+    echo "WARN: direct xtradeb PPA setup failed; falling back to add-apt-repository..."
+    command -v add-apt-repository >/dev/null 2>&1 || apt-get -yq install software-properties-common || true
     add-apt-repository -y ppa:xtradeb/apps || echo "WARN: Chromium PPA unavailable; continuing setup without it"
 fi
 apt-get update || echo "WARN: apt-get update failed after Chromium PPA step; continuing"

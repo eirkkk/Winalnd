@@ -58,8 +58,11 @@ mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null
 # A previous session (or a distro switch back to this rootfs) can leave a
 # dead Wayland socket behind. KWin then reports "Connection refused" and
 # Plasma aborts the whole session, so clear the stale endpoints first.
-rm -f /tmp/wayland-0 /tmp/wayland-0.lock \
-      "$XDG_RUNTIME_DIR/wayland-0" "$XDG_RUNTIME_DIR/wayland-0.lock" 2>/dev/null || true
+# /tmp/wayland-0 is NOT cleared here: in QPainter (nested) mode it is the
+# host Smithay socket bound into the guest, and deleting it makes nested
+# KWin exit with code 1 at startup. It is removed only in the Anland
+# branch below, whose KWin serves its own socket.
+rm -f "$XDG_RUNTIME_DIR/wayland-0" "$XDG_RUNTIME_DIR/wayland-0.lock" 2>/dev/null || true
 ln -sfn /tmp/pulse/native "$XDG_RUNTIME_DIR/pulse/native" 2>/dev/null
 for socket in pipewire-0 pipewire-0-manager; do
     ln -sfn "/tmp/$socket" "$XDG_RUNTIME_DIR/$socket" 2>/dev/null
@@ -76,11 +79,22 @@ export WAYLAND_DEBUG=${WAYLAND_DEBUG:-0}
 # Smithay's wayland-0: it serves its own clients on wayland-1, exactly like
 # the nested QPainter KWin does today.
 # Guard: if the anland socket is not present, do not enter anland mode (avoids
-# broken fallback when host is in legacy/qpainter mode).
-if [ -n "${ANLAND_SOCKET:-}" ] && [ ! -S "${ANLAND_SOCKET}" ]; then
-    unset ANLAND_SOCKET
+# broken fallback when host is in legacy/qpainter mode). The host creates
+# the broker socket asynchronously while its backend starts, and on a
+# slow first boot after fresh setup it may not exist yet when this script
+# runs; wait briefly for it instead of falling back instantly (which made
+# KWin exit and flipped the session to the broken QPainter path).
+if [ -n "${ANLAND_SOCKET:-}" ]; then
+    for _anland_wait in $(seq 1 50); do
+        [ -S "${ANLAND_SOCKET}" ] && break
+        sleep 0.2
+    done
+    if [ ! -S "${ANLAND_SOCKET}" ]; then
+        unset ANLAND_SOCKET
+    fi
 fi
 if [ -n "${ANLAND_SOCKET:-}" ]; then
+    rm -f /tmp/wayland-0 /tmp/wayland-0.lock 2>/dev/null || true
     export WAYLAND_DISPLAY=wayland-0
     # Qt 5.15/6 select Wayland from XDG_SESSION_TYPE/WAYLAND_DISPLAY and
     # retain their compiled XCB fallback. Older/bundled Qt selects its own

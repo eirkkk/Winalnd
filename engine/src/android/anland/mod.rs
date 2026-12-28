@@ -183,6 +183,36 @@ pub fn guest_socket_path() -> &'static str {
     "/tmp/anland/display.sock"
 }
 
+/// Whether this Tawcroot session must get the built-in KGSL-as-DRM
+/// identity instead of the hand-built fake render-node tree.
+///
+/// The built-in identity is deliberately narrower: it answers
+/// `DRM_IOCTL_VERSION` only for the real KGSL fd and remaps its
+/// statx number to 226:128. Keeping the fake binds off under the
+/// same toggle proves that built-in identity is sufficient for
+/// Mesa/KWin/Firefox/Chromium, while deleting the toggle restores
+/// the proven fake-tree path in the next app process. PRoot never
+/// satisfies this predicate, so it always keeps `fake_drm_binds`.
+fn dri_identity_active() -> bool {
+    crate::android::runtime::tawcroot::selected()
+        && crate::android::runtime::tawcroot::dri_identity_enabled()
+}
+
+/// Guest render-device path for code that explicitly names one.
+///
+/// With the built-in Tawcroot identity active this is the real KGSL
+/// node; otherwise it is the fake `/dev/dri/renderD128` symlink
+/// backed by KGSL. The two spellings are switched together with the
+/// binds in [`session_binds`], so no launcher still asks for a node
+/// that was just unbound.
+fn render_device_path() -> &'static str {
+    if dri_identity_active() {
+        crate::core::drm_nodes::KGSL_DEVICE
+    } else {
+        "/dev/dri/renderD128"
+    }
+}
+
 /// Mesa freedreno/KGSL environment for the Anland guest session.
 ///
 /// This mirrors the upstream `anland-termux` session recipe
@@ -246,7 +276,9 @@ pub fn guest_mesa_env() -> Vec<(String, String)> {
         // fake render node (see `fake_drm_binds`) opens through drmshim.
         // Naming the node turns DMABUF on: fullscreen WebGL used ~35% less CPU
         // (Pad 3, 2026-09-29). Gecko-only, so Thunderbird gets it too.
-        ("MOZ_DRM_DEVICE".into(), "/dev/dri/renderD128".into()),
+        // With Tawcroot's built-in identity this names the real KGSL
+        // node directly; otherwise the fake /dev/dri symlink.
+        ("MOZ_DRM_DEVICE".into(), render_device_path().into()),
         // Gecko's gfxInfo can't identify the Adreno (no real DRM device) and
         // falls back to software WebRender unless forced. The prefs in
         // core::guest_browser cover the profiles Portal finds, but a profile's
@@ -547,7 +579,14 @@ pub fn session_binds() -> Vec<crate::core::runtime::BindMount> {
     if gps.is_dir() {
         binds.push(BindMount::new(gps, "/run/winland-gps"));
     }
-    binds.extend(fake_drm_binds(files));
+    if dri_identity_active() {
+        log::info!(
+            "anland.drm-nodes skipped: Tawcroot built-in KGSL identity \
+             (--dri-identity) replaces the fake render-node tree"
+        );
+    } else {
+        binds.extend(fake_drm_binds(files));
+    }
     binds.extend(fake_pci_binds(files));
     binds.extend(fake_video_binds());
     binds.extend(crate::android::guest_procfs::session_binds());

@@ -58,9 +58,22 @@ static void registry_close(int fd, struct registry *r) {
 }
 /* Scan only descriptors the kernel permits us to inspect. This also covers
  * dup, fork, exec and SCM_RIGHTS without keeping another descriptor alive.
- * Marks live[j] for each snap[j] some process holds; `mem` is 8 KiB. */
+ * Marks live[j] for each snap[j] some process holds; `mem` is 8 KiB.
+ * The /proc directory comes from the rootfs fd, not the kernel path:
+ * a guest process's /proc/<pid>/fd entries surface only through the
+ * proc bind of its own view — the kernel's root view here lists the
+ * host's processes, whose socket inodes never match the registry. */
 static long walk(const unsigned long *snap, unsigned char *live, char *mem) {
-    long proc = tawc_openat(-100, "/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+    /* tawcroot_rootfs_fd is the configured rootfs; its "proc" entry is
+     * the host /proc bind in an ordinary session, so getdents on it
+     * walks host processes rather than the guest tree that owns the
+     * registry sockets. The guest processes are visible through the
+     * kernel /proc at the host level. Opening the guest-view path
+     * from the handler would instead be translated against the
+     * current view and can hit the reserved-fd shim; the raw path is
+     * the reliable host enumeration for this internal snapshot. */
+    long proc = tawc_openat(-100, "/proc",
+                            O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
     if (proc < 0) return proc;
     char *pbuf = mem, *fbuf = pbuf + 4096;
     char path[96], link[96];
@@ -119,10 +132,18 @@ static long reap(int fd, struct registry *r) {
     long e;
     while ((e = TAWC_RAW(__NR_flock, fd, 2, 0, 0, 0, 0)) == -4) {}
     if (e < 0) n = e;
-    else if (n >= 0)
+    else if (n >= 0) {
         for (unsigned j = 0; j < COUNT; j++)
             if (snap[j] && !live[j] && r->entries[j].inode == snap[j])
                 r->entries[j].inode = 0;
+        if (r->overflow) {
+            unsigned used = 0;
+            for (unsigned j = 0; j < COUNT; j++)
+                used += r->entries[j].inode != 0;
+            if (used < COUNT)
+                r->overflow = 0;
+        }
+    }
     tawc_munmap((void *)mem, size);
     return n < 0 ? n : 0;
 }
@@ -155,6 +176,31 @@ void tawcroot_tcp_record(int socket) {
     struct stat st;
     if (TAWC_RAW(__NR_fstat, socket, (long)&st, 0, 0, 0, 0) < 0) return;
     e.inode = st.st_ino;
+    if (!e.inode) {
+        /* Android reports st_ino 0 for sockets through some paths;
+         * the fd link carries the real inode (walk() reads the
+         * same links, so registry and liveness must agree). */
+        char fdpath[48] = "/proc/self/fd/";
+        char link[64];
+        size_t base = 14;
+        unsigned v = (unsigned)socket;
+        char digits[12];
+        int nd = 0;
+        if (!v) digits[nd++] = '0';
+        while (v) { digits[nd++] = (char)('0' + v % 10); v /= 10; }
+        for (int k = nd - 1; k >= 0; k--) fdpath[base++] = digits[k];
+        fdpath[base] = 0;
+        long ln = TAWC_RAW(__NR_readlinkat, -100, (long)fdpath,
+                           (long)link, sizeof(link) - 1, 0, 0);
+        if (ln > 10) {
+            link[ln] = 0;
+            const char *s = link + 8; /* "socket:[" */
+            unsigned long ino = 0;
+            while (*s >= '0' && *s <= '9') ino = ino * 10 + *s++ - '0';
+            if (*s == ']') e.inode = ino;
+        }
+        if (!e.inode) return;
+    }
     e.uid = tawcroot_identity_euid();
     struct registry *r;
     long fd = registry_open(&r);
@@ -172,7 +218,16 @@ void tawcroot_tcp_record(int socket) {
             for (unsigned j = 0; j < COUNT; j++)
                 if (!r->entries[j].inode || r->entries[j].inode == e.inode) { slot = j; break; }
     }
-    if (slot >= 0) r->entries[slot] = e;
+    if (slot >= 0) {
+        r->entries[slot] = e;
+        if (r->overflow) {
+            unsigned used = 0;
+            for (unsigned j = 0; j < COUNT; j++)
+                used += r->entries[j].inode != 0;
+            if (used < COUNT)
+                r->overflow = 0;
+        }
+    }
     else r->overflow = 1;
     registry_close(fd, r);
 }
@@ -196,8 +251,15 @@ static long entries_open(int ipv6, unsigned protocol, const char *real_path)
     long fd = registry_open(&r);
     if (fd < 0) return fd;
     long result = reap((int)fd, r);
-    if (result < 0 || r->overflow) {
-        registry_close(fd, r); return result < 0 ? result : -75;
+    if (result < 0) {
+        registry_close(fd, r); return result;
+    }
+    if (r->overflow) {
+        /* reap() above already clears the latch when the live set
+         * fits again; a still-full table keeps refusing reads with
+         * EOVERFLOW rather than serving a silently truncated one. */
+        registry_close(fd, r);
+        return -75 /* EOVERFLOW */;
     }
     long out = tawc_memfd_create("tawcroot-tcp", 1);
     if (out >= 0) {

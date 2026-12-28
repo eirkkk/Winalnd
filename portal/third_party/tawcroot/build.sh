@@ -110,7 +110,11 @@ find_ndk() {
         echo "ERROR: ANDROID_NDK_HOME not set and no NDK found under \$ANDROID_HOME/ndk." >&2
         exit 1
     fi
-    NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+    case "$(uname -m)" in
+        aarch64|arm64) _ndk_host=linux-arm64 ;;
+        *)             _ndk_host=linux-x86_64 ;;
+    esac
+    NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$_ndk_host/bin"
     [ -x "$NDK_BIN/llvm-ar" ] || { echo "ERROR: NDK toolchain missing at $NDK_BIN" >&2; exit 1; }
 }
 
@@ -206,6 +210,7 @@ SRC_C_PROD=(
     "$TAWCROOT_DIR/src/syscalls_control.c"
     "$TAWCROOT_DIR/src/chroot.c"
     "$TAWCROOT_DIR/src/shm.c"
+    "$TAWCROOT_DIR/src/stats.c"
     "$TAWCROOT_DIR/src/signal_shadow.c"
     "$TAWCROOT_DIR/src/syscalls_socket.c"
     "$TAWCROOT_DIR/src/usercopy.c"

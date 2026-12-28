@@ -10,6 +10,7 @@
 #include "id_beacon.h"
 #include "identity.h"
 #include "io.h"
+#include "hostname.h"
 #include "linkstore.h"
 #include "loader_map.h"
 #include "namespace.h"
@@ -377,12 +378,25 @@ int tawcroot_proc_shadow_classify(const char *path)
 	long tid;
 	const char *tail = strip_proc_pid_prefix(path, &tid);
 	if (!tail) tail = path + 6;
-	if (tawc_streq(tail, "net/tcp") || tawc_streq(tail, "net/tcp6")) {
+	if (tawc_streq(tail, "net/tcp") || tawc_streq(tail, "net/tcp6") ||
+	    tawc_streq(tail, "net/udp") || tawc_streq(tail, "net/udp6") ||
+	    tawc_streq(tail, "net/unix") || tawc_streq(tail, "net/dev")) {
 		if (tail != path + 6 && !resolve_mine(tid))
 			return TAWCROOT_PROC_SHADOW_NONE;
-		return tawc_streq(tail, "net/tcp") ? TAWCROOT_PROC_SHADOW_TCP
-						: TAWCROOT_PROC_SHADOW_TCP6;
+		if (tawc_streq(tail, "net/tcp"))
+			return TAWCROOT_PROC_SHADOW_TCP;
+		if (tawc_streq(tail, "net/tcp6"))
+			return TAWCROOT_PROC_SHADOW_TCP6;
+		if (tawc_streq(tail, "net/udp"))
+			return TAWCROOT_PROC_SHADOW_NET_UDP;
+		if (tawc_streq(tail, "net/udp6"))
+			return TAWCROOT_PROC_SHADOW_NET_UDP6;
+		if (tawc_streq(tail, "net/unix"))
+			return TAWCROOT_PROC_SHADOW_NET_UNIX;
+		return TAWCROOT_PROC_SHADOW_NET_DEV;
 	}
+	if (tawc_streq(path, "/proc/sys/kernel/hostname"))
+		return TAWCROOT_PROC_SHADOW_HOSTNAME;
 	if (tawc_streq(path, "/proc/sys/kernel/overflowuid"))
 		return TAWCROOT_PROC_SHADOW_OVERFLOWUID;
 	if (tawc_streq(path, "/proc/sys/kernel/overflowgid"))
@@ -649,6 +663,20 @@ static long open_proc_overflow_id_shadow(const char *memfd_name)
 	return memfd_from_bytes(memfd_name, "65534\n", 6);
 }
 
+/* /proc/sys/kernel/hostname: exactly what uname() reports as
+ * nodename (namespace name, else the portal file, else the
+ * kernel's), plus the newline the sysctl file carries. Android's
+ * own file says "localhost" and disagrees with our uname. */
+static long open_proc_hostname_shadow(void)
+{
+	char buf[66];
+	long n = tawcroot_hostname_snapshot(buf, sizeof buf - 1);
+	if (n < 0)
+		return n;
+	buf[n++] = '\n';
+	return memfd_from_bytes("tawcroot-hostname", buf, (size_t)n);
+}
+
 /* /proc/bus/pci/devices shadow fd. Returns an empty memfd — that's the
  * legitimate "no PCI devices visible" state that libpci's procfs back-
  * end is designed to handle. See the head-of-handle_openat comment for
@@ -909,6 +937,11 @@ long tawcroot_proc_shadow_open(int kind)
 	switch (kind) {
 	case TAWCROOT_PROC_SHADOW_TCP: return tawcroot_tcp_open(0);
 	case TAWCROOT_PROC_SHADOW_TCP6: return tawcroot_tcp_open(1);
+	case TAWCROOT_PROC_SHADOW_NET_UDP: return tawcroot_udp_open(0);
+	case TAWCROOT_PROC_SHADOW_NET_UDP6: return tawcroot_udp_open(1);
+	case TAWCROOT_PROC_SHADOW_NET_UNIX: return tawcroot_unix_open();
+	case TAWCROOT_PROC_SHADOW_NET_DEV: return tawcroot_dev_open();
+	case TAWCROOT_PROC_SHADOW_HOSTNAME: return open_proc_hostname_shadow();
 	case TAWCROOT_PROC_SHADOW_MAPS:
 		return open_proc_maps_shadow();
 	case TAWCROOT_PROC_SHADOW_OVERFLOWUID:

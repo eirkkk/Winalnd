@@ -94,3 +94,29 @@ void tawcroot_hostname_register(void)
 	tawcroot_dispatch_install(TAWC_SYS_uname, handle_uname);
 	tawcroot_dispatch_install(TAWC_SYS_sethostname, handle_sethostname);
 }
+
+long tawcroot_hostname_snapshot(char *out, size_t cap)
+{
+	const char *own = tawcroot_namespace.hostname;
+	size_t len = own[0] ? tawc_strlen(own) : 0;
+	char name[NAME_MAX_LEN + 1];
+	if (!len)
+		len = read_name(name);
+	if (len) {
+		if (len >= cap)
+			return TAWC_ENAMETOOLONG;
+		memcpy(out, own[0] ? own : name, len);
+		return (long)len;
+	}
+	struct uts uts;
+	long result = TAWC_RAW(TAWC_SYS_uname, (long)&uts, 0, 0, 0, 0, 0);
+	if (result < 0)
+		return result;
+	len = 0;
+	while (len < sizeof uts.nodename && uts.nodename[len] && len < cap)
+		len++;
+	if (len == sizeof uts.nodename || len >= cap)
+		return TAWC_ENAMETOOLONG;
+	memcpy(out, uts.nodename, len);
+	return (long)len;
+}

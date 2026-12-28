@@ -19,6 +19,7 @@ struct endpoint {
     unsigned long inode;
     struct address local, peer;
     unsigned uid, state;
+    unsigned type; /* SOCK_STREAM=1 / SOCK_DGRAM=2 (registry v2) */
 };
 /* `live` is unused (the walk keeps its marks private) but stays for the
  * on-disk layout. */
@@ -36,7 +37,7 @@ static int enabled(void) {
     return value > 0;
 }
 static long registry_open(struct registry **out) {
-    long fd = tawc_openat(tawcroot_rootfs_fd, ".tawcroot-tcp-v1",
+    long fd = tawc_openat(tawcroot_rootfs_fd, ".tawcroot-tcp-v2",
                          O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) return fd;
     long e = TAWC_RAW(__NR_flock, fd, 2, 0, 0, 0, 0);
@@ -131,17 +132,30 @@ void tawcroot_tcp_record(int socket) {
     unsigned len = sizeof(e.local);
     if (TAWC_RAW(__NR_getsockname, socket, (long)&e.local, (long)&len, 0, 0, 0) < 0 ||
         (e.local.family != 2 && e.local.family != 10)) return;
+    int type = 0;
+    unsigned tlen = sizeof(type);
+    if (TAWC_RAW(__NR_getsockopt, socket, 1 /*SOL_SOCKET*/, 3 /*SO_TYPE*/,
+                 (long)&type, (long)&tlen, 0) < 0 ||
+        (type != 1 && type != 2)) return;
+    e.type = (unsigned)type;
     unsigned char info[256] = {0};
     len = sizeof(info);
-    if (TAWC_RAW(__NR_getsockopt, socket, 6, 11, (long)info, (long)&len, 0) < 0) return;
+    int have_info = TAWC_RAW(__NR_getsockopt, socket, 6, 11, (long)info, (long)&len, 0) >= 0;
+    if (!have_info && type != 2) return;
     len = sizeof(e.peer);
     if (TAWC_RAW(__NR_getpeername, socket, (long)&e.peer, (long)&len, 0, 0, 0) < 0)
         e.peer.family = e.local.family;
+    if (have_info) e.state = info[0];
+    else {
+        unsigned int nonzero = e.peer.port != 0;
+        for (unsigned k = 0; k < sizeof(e.peer.data); k++)
+            nonzero |= e.peer.data[k];
+        e.state = nonzero ? 1 : 7;
+    }
     struct stat st;
     if (TAWC_RAW(__NR_fstat, socket, (long)&st, 0, 0, 0, 0) < 0) return;
     e.inode = st.st_ino;
     e.uid = tawcroot_identity_euid();
-    e.state = info[0];
     struct registry *r;
     long fd = registry_open(&r);
     if (fd < 0) return;
@@ -174,8 +188,9 @@ static void address(char *s, size_t *len, struct address *a, int ipv6) {
     s[(*len)++] = ':';
     hex(s, len, ((a->port & 255) << 8) | (a->port >> 8), 4);
 }
-long tawcroot_tcp_open(int ipv6) {
-    long real = tawc_openat(-100, ipv6 ? "/proc/net/tcp6" : "/proc/net/tcp", O_RDONLY | O_CLOEXEC, 0);
+static long entries_open(int ipv6, unsigned protocol, const char *real_path)
+{
+    long real = tawc_openat(-100, real_path, O_RDONLY | O_CLOEXEC, 0);
     if (real >= 0 || (real != -13 && real != -1)) return real;
     struct registry *r;
     long fd = registry_open(&r);
@@ -194,6 +209,7 @@ long tawcroot_tcp_open(int ipv6) {
             struct endpoint *e = &r->entries[j];
             if (!e->inode) continue;
             if (e->local.family != (ipv6 ? 10 : 2)) continue;
+            if (e->type != protocol) continue;
             char line[320]; size_t len = 0;
             tawc_str_append_dec(line, sizeof(line), &len, j);
             tawc_str_append(line, sizeof(line), &len, ": ");
@@ -213,5 +229,157 @@ long tawcroot_tcp_open(int ipv6) {
         else tawc_lseek(out, 0, 0);
     }
     registry_close(fd, r);
+    return out;
+}
+
+long tawcroot_tcp_open(int ipv6)
+{
+    return entries_open(ipv6, 1, ipv6 ? "/proc/net/tcp6" : "/proc/net/tcp");
+}
+
+long tawcroot_udp_open(int ipv6)
+{
+    return entries_open(ipv6, 2, ipv6 ? "/proc/net/udp6" : "/proc/net/udp");
+}
+
+/* /proc/net/unix: header only, like burrow — the registry keeps no
+ * socket paths, and listing host paths would leak the wrong view. */
+long tawcroot_unix_open(void)
+{
+    long real = tawc_openat(-100, "/proc/net/unix", O_RDONLY | O_CLOEXEC, 0);
+    if (real >= 0 || (real != -13 && real != -1)) return real;
+    long out = tawc_memfd_create("tawcroot-unix", 1);
+    if (out < 0) return out;
+    const char *header =
+        "Num       RefCount Protocol Flags    Type St Inode Path\n";
+    long result = tawc_write(out, header, tawc_strlen(header));
+    if (result < 0) { tawc_close(out); return result; }
+    tawc_lseek(out, 0, 0);
+    return out;
+}
+
+struct tawc_nlhdr { unsigned len; unsigned short type; unsigned short flags; unsigned seq, pid; };
+struct tawc_ifinfomsg {
+    unsigned char family, pad, type, pad2;
+    int index;
+    unsigned flags, change;
+};
+struct tawc_rtattr { unsigned short len, type; };
+struct tawc_sockaddr_nl {
+    unsigned short family, pad;
+    unsigned pid, groups;
+};
+
+/* /proc/net/dev: interface names from a raw RTM_GETLINK dump (the
+ * kernel answers our own netlink socket even where /proc/net is
+ * denied), counters zero — Android will not show an app its traffic
+ * counters, same answer burrow gives. */
+long tawcroot_dev_open(void)
+{
+    long real = tawc_openat(-100, "/proc/net/dev", O_RDONLY | O_CLOEXEC, 0);
+    if (real >= 0 || (real != -13 && real != -1)) return real;
+    long out = tawc_memfd_create("tawcroot-dev", 1);
+    if (out < 0) return out;
+    const char *header =
+        "Inter-|   Receive                                                |  Transmit\n"
+        " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n";
+    long result = tawc_write(out, header, tawc_strlen(header));
+    /* Scratch: names (32*16) + indexes (32*4) + dump buffer, off the stack. */
+    size_t scratch_size = 8192 + 640;
+    long mem = tawc_mmap(0, scratch_size, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mem < 0 && mem >= -4095) { tawc_close(out); return mem; }
+    char *names = (char *)(uintptr_t)mem;
+    int *indexes = (int *)(names + 512);
+    char *buf = names + 640;
+    unsigned count = 0;
+    long s = TAWC_RAW(__NR_socket, 16 /*AF_NETLINK*/, 3 /*SOCK_RAW*/, 0, 0, 0, 0);
+    if (s >= 0 && result >= 0) {
+        struct tawc_nlhdr req = {
+            .len = sizeof(req) + 1, .type = 18 /*RTM_GETLINK*/,
+            .flags = 1 | 0x300 /*NLM_F_REQUEST|NLM_F_DUMP*/,
+            .seq = 1, .pid = 0,
+        };
+        unsigned char rtgen_family = 0;
+        struct tawc_sockaddr_nl nl = {0};
+        nl.family = 16;
+        /* Send header and rtgenmsg in one buffer on the stack (small). */
+        unsigned char reqbuf[sizeof(req) + 1];
+        memcpy(reqbuf, &req, sizeof(req));
+        reqbuf[sizeof(req)] = rtgen_family;
+        long tv[2] = {2, 0};
+        TAWC_RAW(__NR_setsockopt, s, 1 /*SOL_SOCKET*/, 20 /*SO_RCVTIMEO*/,
+                 (long)tv, (long)sizeof tv, 0);
+        if (TAWC_RAW(__NR_sendto, s, (long)reqbuf, (long)sizeof(reqbuf), 0,
+                     (long)&nl, (long)sizeof(nl)) >= 0) {
+            int done = 0;
+            for (int iter = 0; iter < 64 && !done; iter++) {
+                long n = TAWC_RAW(__NR_recvfrom, s, (long)buf,
+                                  (long)(scratch_size - 640), 0, 0, 0);
+                if (n <= 0) break;
+                for (long at = 0; at + (long)sizeof(struct tawc_nlhdr) <= n;) {
+                    struct tawc_nlhdr *h = (struct tawc_nlhdr *)(buf + at);
+                    if (h->len < sizeof(*h) || (long)h->len > n - at) { at = n; break; }
+                    if (h->type == 16 /*RTM_NEWLINK*/ &&
+                        h->len >= sizeof(*h) + sizeof(struct tawc_ifinfomsg)) {
+                        struct tawc_ifinfomsg *ifi =
+                            (struct tawc_ifinfomsg *)(h + 1);
+                        unsigned i = 0;
+                        while (i < count && indexes[i] != ifi->index) i++;
+                        if (i == count && count < 32) {
+                            indexes[count] = ifi->index;
+                            names[count * 16] = 0;
+                            count++;
+                        }
+                        if (i < count && names[i * 16] == 0) {
+                            for (long a = (long)(sizeof(*h) +
+                                                 sizeof(*ifi));
+                                 a + (long)sizeof(struct tawc_rtattr) <= (long)h->len;) {
+                                struct tawc_rtattr *rta =
+                                    (struct tawc_rtattr *)(buf + at + a);
+                                if (rta->len < 4 || a + (long)rta->len > (long)h->len) break;
+                                if (rta->type == 3 /*IFLA_IFNAME*/ &&
+                                    rta->len > 4) {
+                                    long length = (long)rta->len - 4;
+                                    if (length > 15) length = 15;
+                                    memcpy(names + i * 16,
+                                           (const char *)rta + 4, length);
+                                    names[i * 16 + length] = 0;
+                                }
+                                a += ((long)rta->len + 3) & ~3L;
+                            }
+                        }
+                    }
+                    if (h->type == 2 /*NLMSG_DONE*/) { done = 1; at = n; break; }
+                    at += ((long)h->len + 3) & ~3L;
+                }
+            }
+        }
+        TAWC_RAW(__NR_close, s, 0, 0, 0, 0, 0);
+    }
+    if (result >= 0 && count == 0) {
+        /* The kernel always has lo; an empty dump means the query
+         * failed, not an interface-less machine. */
+        indexes[0] = 1;
+        names[0] = 'l'; names[1] = 'o'; names[2] = 0;
+        count = 1;
+    }
+    for (unsigned i = 0; i < count && result >= 0; i++) {
+        char line[96];
+        size_t len = 0;
+        if (names[i * 16]) {
+            tawc_str_append(line, sizeof(line), &len, names + i * 16);
+        } else {
+            tawc_str_append(line, sizeof(line), &len, "if");
+            tawc_str_append_dec(line, sizeof(line), &len,
+                                (unsigned long)indexes[i]);
+        }
+        tawc_str_append(line, sizeof(line), &len,
+                        ": 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
+        result = tawc_write(out, line, len);
+    }
+    tawc_munmap((void *)(uintptr_t)mem, scratch_size);
+    if (result < 0) { tawc_close(out); return result; }
+    tawc_lseek(out, 0, 0);
     return out;
 }

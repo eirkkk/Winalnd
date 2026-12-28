@@ -9,3 +9,7 @@
 void tawcroot_hostname_register(void);
 /* The root is about to change: the name stays. */
 void tawcroot_hostname_keep(void);
+/* Snapshot the name uname would report (namespace name, else the
+ * portal file, else the kernel's), without the trailing newline.
+ * Returns its length or -errno. For /proc/sys/kernel/hostname. */
+long tawcroot_hostname_snapshot(char *out, size_t cap);

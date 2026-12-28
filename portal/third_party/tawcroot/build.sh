@@ -211,6 +211,7 @@ SRC_C_PROD=(
     "$TAWCROOT_DIR/src/chroot.c"
     "$TAWCROOT_DIR/src/shm.c"
     "$TAWCROOT_DIR/src/stats.c"
+    "$TAWCROOT_DIR/src/dri.c"
     "$TAWCROOT_DIR/src/signal_shadow.c"
     "$TAWCROOT_DIR/src/syscalls_socket.c"
     "$TAWCROOT_DIR/src/usercopy.c"

@@ -44,9 +44,12 @@
  *                    the fast path: close is treated like any other
  *                    trapped NR (TRAPs unconditionally).
  *   audit_arch     — AUDIT_ARCH_* constant for this build (the
- *                    prologue KILL_PROCESSes any other arch). */
+ *                    prologue KILL_PROCESSes any other arch).
+ *   dri_identity   — when set, ioctl(DRM_IOCTL_VERSION) also traps
+ *                    (its handler re-checks the fd really is KGSL). */
 long tawcroot_build_filter(struct sock_filter *prog, size_t prog_cap,
 			   const int *trap_nrs, size_t n_traps,
 			   uint64_t stub_ret_addr,
 			   int reserved_fd_floor,
-			   uint32_t audit_arch);
+			   uint32_t audit_arch,
+			   int dri_identity);

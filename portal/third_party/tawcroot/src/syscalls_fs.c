@@ -35,6 +35,7 @@
 #include <sys/stat.h>
 
 #include "dispatch.h"
+#include "dri.h"
 #include "errno_neg.h"
 #include "fakeown.h"
 #include "gamepad.h"
@@ -2478,6 +2479,7 @@ static long finish_statx(long rv, struct statx *local,
 	local->stx_uid = (__typeof__(local->stx_uid))nu;
 	local->stx_gid = (__typeof__(local->stx_gid))ng;
 	local->stx_mask |= STATX_UID | STATX_GID;
+	tawcroot_dri_statx_remap(local);
 	long ce = tawc_copy_to_guest(guest_out, local, sizeof *local);
 	return ce < 0 ? ce : 0;
 }

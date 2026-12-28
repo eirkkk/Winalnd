@@ -18,6 +18,7 @@
 #include <linux/seccomp.h>
 #include <linux/sched.h>
 
+#include "dri.h"
 #include "errno_neg.h"
 #include "filter_build.h"
 #include "sysnr.h"
@@ -43,6 +44,7 @@ struct builder {
 	size_t cap;
 	size_t len;
 	int reserved_fd_floor;
+	int dri_identity;
 	int failed;
 };
 
@@ -116,6 +118,15 @@ static void emit_rule(struct builder *b, int nr)
 	 * (TCGETS2..TCSETSF2, 'T' 0x2A-0x2D). Every GPU, DRM, sound
 	 * and terminal ioctl runs natively. */
 	if (nr == TAWC_SYS_ioctl) {
+		/* DRM_IOCTL_VERSION only, and only with dri-identity:
+		 * the jump skips the 11 conditional insns below to the
+		 * trap leaf appended after them. Every other GPU, DRM,
+		 * DMA-BUF and Vulkan ioctl stays native. */
+		if (b->dri_identity) {
+			EMIT(TAWC_BPF_S(BPF_LD | BPF_W | BPF_ABS, 24));
+			EMIT(TAWC_BPF_J(BPF_JMP | BPF_JEQ | BPF_K,
+					TAWC_DRM_IOCTL_VERSION, 11, 0));
+		}
 		EMIT(TAWC_BPF_S(BPF_LD | BPF_W | BPF_ABS, 24));
 		EMIT(TAWC_BPF_S(BPF_ALU | BPF_AND | BPF_K, 0xff00));
 		EMIT(TAWC_BPF_J(BPF_JMP | BPF_JEQ | BPF_K, 'E' << 8, 6, 0));
@@ -127,6 +138,8 @@ static void emit_rule(struct builder *b, int nr)
 		EMIT(TAWC_BPF_J(BPF_JMP | BPF_JGT | BPF_K, 0x542D, 1, 0));
 		EMIT_TRAP();
 		EMIT_ALLOW();
+		if (b->dri_identity)
+			EMIT_TRAP();  /* DRM_IOCTL_VERSION leaf, see above */
 		return;
 	}
 	/* setrlimit(resource, ...) and prlimit64(pid, resource, ...):
@@ -198,7 +211,8 @@ long tawcroot_build_filter(struct sock_filter *prog, size_t prog_cap,
 			   const int *trap_nrs, size_t n_traps,
 			   uint64_t stub_ret_addr,
 			   int reserved_fd_floor,
-			   uint32_t audit_arch)
+			   uint32_t audit_arch,
+			   int dri_identity)
 {
 	if (!prog || prog_cap == 0) return TAWC_EINVAL;
 	if (n_traps > TAWC_FILTER_MAX_TRAPS) return TAWC_E2BIG;
@@ -221,6 +235,7 @@ long tawcroot_build_filter(struct sock_filter *prog, size_t prog_cap,
 
 	struct builder builder = {
 		.prog = prog, .cap = prog_cap, .reserved_fd_floor = reserved_fd_floor,
+		.dri_identity = dri_identity,
 	};
 	struct builder *b = &builder;
 	EMIT(TAWC_BPF_S(BPF_LD | BPF_W | BPF_ABS, 4));

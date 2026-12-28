@@ -20,6 +20,7 @@
 
 #include "dirent_filter.h"
 #include "dispatch.h"
+#include "dri.h"
 #include "errno_neg.h"
 #include "gamepad.h"
 #include "fdtab.h"
@@ -829,6 +830,12 @@ static long handle_ioctl(const tawcroot_syscall_args *args, ucontext_t *uc)
 	long arg = args->c;
 	long gamepad;
 	if (tawcroot_gamepad_ioctl((int)fd, cmd, arg, &gamepad)) return gamepad;
+
+	/* KGSL-as-DRM identity: only this exact request, only when the
+	 * latch is on; the helper tries the real ioctl first and only
+	 * synthesizes for a device that really is KGSL. */
+	if (cmd == TAWC_DRM_IOCTL_VERSION && tawcroot_dri_identity)
+		return tawcroot_dri_drm_version(args);
 
 	if (cmd >= TAWC_SIOCGIFNAME && cmd <= TAWC_SIOCGIFINDEX) {
 		long rv = TAWC_RAW(TAWC_SYS_ioctl, fd, (long)cmd, arg,

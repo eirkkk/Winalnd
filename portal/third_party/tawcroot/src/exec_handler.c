@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <sys/stat.h>
 
+#include "dri.h"
 #include "errno_neg.h"
 #include "exec_handler.h"
 #include "fakeown.h"
@@ -270,6 +271,7 @@ static long prepare(const char *path, int argc,
 			? tawcroot_store_host_path : (const char *)0;
 		extras.stats_path = tawcroot_stats_path[0]
 			? tawcroot_stats_path : (const char *)0;
+		extras.dri_identity = tawcroot_dri_identity ? 1 : 0;
 		/* Source host paths come straight off the bind table.
 		 * Earlier revisions recovered them via readlinkat
 		 * /proc/self/fd/<src_fd>, which broke once gpgme's fork-child

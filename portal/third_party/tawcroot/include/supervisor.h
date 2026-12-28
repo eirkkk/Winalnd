@@ -67,9 +67,11 @@ struct tawcroot_supervisor_args {
 	size_t              n_shm;
 
 	/* Trap-stats file (--stats; exec_state v17). NULL = off.
-	 * `stats_truncate` zeroes prior counts (top-level entry). */
+	 * Counts are cumulative across launchers and sessions;
+	 * comparisons use snapshot deltas. */
 	const char         *stats_path;
-	int                 stats_truncate;
+	/* KGSL-as-DRM identity latch (--dri-identity, exec_state v18). */
+	int                 dri_identity;
 };
 
 /* Sets up the tawcroot supervisor view in this process. On any step

@@ -34,6 +34,7 @@
 #include <sys/prctl.h>
 
 #include "arch.h"
+#include "dri.h"
 #include "fdtab.h"
 #include "filter.h"
 #include "filter_build.h"
@@ -89,7 +90,8 @@ long tawcroot_install_filter(const int *trap_nrs, size_t n_traps)
 				       trap_nrs, n_traps,
 				       (uint64_t)(uintptr_t)&tawcroot_raw_syscall_ret[0],
 				       floor,
-				       TAWCROOT_AUDIT_ARCH);
+				       TAWCROOT_AUDIT_ARCH,
+				       tawcroot_dri_identity);
 	if (n < 0) return n;
 	size_t i = (size_t)n;
 

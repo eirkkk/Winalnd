@@ -110,7 +110,7 @@ extern "C" {
  * of re-opening every bind source on every guest exec (an openat, a
  * dup into the reserved zone and a close per bind: ~150 syscalls per
  * exec in a desktop session's ~50 binds). 0 = re-open by path. */
-#define TAWCROOT_EXEC_STATE_VERSION 17
+#define TAWCROOT_EXEC_STATE_VERSION 18
 
 /* bind_ro[] byte layout (exec state and supervisor args). */
 #define TAWCROOT_BIND_FLAG_RO        0x1
@@ -189,6 +189,9 @@ typedef struct {
 	 * mmap of TAWCROOT_DISPATCH_MAX uint64s; the path only ferries
 	 * which file to attach. 0 = absent (stats off). */
 	uint32_t stats_path_off;
+	/* v18: KGSL-as-DRM identity latch (--dri-identity). The device
+	 * number itself is re-derived per image in dri_init. */
+	uint32_t dri_identity;
 } tawcroot_exec_state_header;
 
 /* Where the offset vector starts for a given string-pool size. */
@@ -249,6 +252,7 @@ typedef struct {
 	uint32_t executable_fd_plus_one;
 	uint32_t kern_root_fd_plus_one;
 	const char *stats_path;      /* may be NULL */
+	uint32_t dri_identity;
 } tawcroot_exec_state;
 
 /* Optional inputs for the writer — may all be NULL/0 to indicate "no
@@ -272,6 +276,7 @@ typedef struct {
 	uint32_t executable_fd_plus_one;
 	uint32_t kern_root_fd_plus_one;
 	const char *stats_path;      /* may be NULL */
+	uint32_t dri_identity;
 } tawcroot_exec_state_extras;
 
 /* ---- Writer (handler side) ----

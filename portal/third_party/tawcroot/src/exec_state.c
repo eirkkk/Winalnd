@@ -177,6 +177,7 @@ long tawcroot_exec_state_write(void *buf, size_t buf_cap,
 				? ex->bind_fd_plus_one[i] : 0;
 		}
 		h->root_ro = ex->root_ro ? 1 : 0;
+		h->dri_identity = ex->dri_identity ? 1 : 0;
 		h->n_shm = ex->n_shm;
 		for (uint32_t i = 0; i < ex->n_shm; i++) {
 			h->shm_name_off[i] = emit_str(strings, &off,
@@ -314,6 +315,7 @@ long tawcroot_exec_state_read(const void *buf, size_t buf_size,
 		out->bind_fd_plus_one[i] = h->bind_fd_plus_one[i];
 	}
 	out->root_ro = h->root_ro ? 1 : 0;
+	out->dri_identity = h->dri_identity ? 1 : 0;
 	out->n_shm = h->n_shm;
 	for (uint32_t i = 0; i < h->n_shm; i++) {
 		out->shm_name[i] = strings + h->shm_name_off[i];

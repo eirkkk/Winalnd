@@ -632,7 +632,7 @@ void tawcroot_loader_exec_child(int state_fd, const char *platform)
 			.n_binds          = st.n_binds,
 			.store_host_path  = st.store_host,
 			.stats_path       = st.stats_path,
-			.stats_truncate   = 0,
+			.dri_identity     = st.dri_identity,
 			.shm_names        = st.shm_name,
 			.shm_fds          = st.shm_fd,
 			.n_shm            = st.n_shm,

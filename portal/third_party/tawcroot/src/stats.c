@@ -17,7 +17,7 @@
 uint64_t *tawcroot_stats_counts;
 char tawcroot_stats_path[512];
 
-void tawcroot_stats_init(const char *path, int truncate)
+void tawcroot_stats_init(const char *path)
 {
 	if (tawcroot_stats_counts || !path || !path[0])
 		return;
@@ -26,9 +26,12 @@ void tawcroot_stats_init(const char *path, int truncate)
 		return;
 	long fd = TAWC_RAW(TAWC_SYS_openat, AT_FDCWD_NEG, (long)path,
 			   02 /* O_RDWR */ | 0100 /* O_CREAT */ | 02000000 /* O_CLOEXEC */,
-			   0644, 0, 0);
+			   0600, 0, 0);
 	if (fd < 0)
 		return;
+	/* The counters are session-local diagnostics in the app's
+	 * private dir; keep them app-only even if the name is known. */
+	(void)TAWC_RAW(TAWC_SYS_fchmod, fd, 0600, 0, 0, 0, 0);
 	if (TAWC_RAW(TAWC_SYS_ftruncate, fd, (long)TAWCROOT_STATS_BYTES,
 		     0, 0, 0, 0) < 0) {
 		TAWC_RAW(TAWC_SYS_close, fd, 0, 0, 0, 0, 0);
@@ -41,8 +44,4 @@ void tawcroot_stats_init(const char *path, int truncate)
 	if (map < 0 && map > -4096)
 		return;
 	tawcroot_stats_counts = (uint64_t *)(uintptr_t)map;
-	if (truncate) {
-		for (long i = 0; i < TAWCROOT_DISPATCH_MAX; i++)
-			tawcroot_stats_counts[i] = 0;
-	}
 }

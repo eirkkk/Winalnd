@@ -218,7 +218,7 @@ static __attribute__((noreturn)) void usage(int code)
 	            "  tawcroot-testhost -r ROOTFS [-b SRC:DST[:ro]]...\n");
 #else
 	tawc_io_str("tawcroot: usage:\n"
-	            "  tawcroot -r ROOTFS [--host-user] [-b SRC:DST[:ro]]... [-B SRC:DST[:ro]]... [--stats FILE] -- CMD [ARGS...]\n"
+	            "  tawcroot -r ROOTFS [--host-user] [--dri-identity] [-b SRC:DST[:ro]]... [-B SRC:DST[:ro]]... [--stats FILE] -- CMD [ARGS...]\n"
 	            "  tawcroot --exec-child <fd>\n");
 #endif
 	tawc_exit_group(code);
@@ -285,7 +285,8 @@ long tawcroot_parse_bind_spec(const char *spec, char *src_buf, size_t src_cap,
 static void prod_rootfs_init(const char *rootfs,
                              const char *const *bind_specs,
                              const unsigned char *bind_walked,
-                             size_t n_binds, const char *stats_path)
+                             size_t n_binds, const char *stats_path,
+                             int dri_identity)
 {
 	if (!rootfs || rootfs[0] != '/') {
 		tawc_io_str("tawcroot: -r ROOTFS must be an absolute path\n");
@@ -357,7 +358,7 @@ static void prod_rootfs_init(const char *rootfs,
 		.bind_dst         = bind_dst,
 		.bind_ro          = bind_ro,
 		.stats_path       = stats_path,
-		.stats_truncate   = 1,
+		.dri_identity     = dri_identity,
 		.n_binds          = n_binds,
 		.store_host_path  = store,
 		/* No inherited shm at top-level entry. */
@@ -487,6 +488,7 @@ __attribute__((noreturn)) static void prod_main(int argc, char **argv)
 	size_t      n_binds   = 0;
 	int         cmd_start = -1;
 	int         host_user = 0;
+	int         dri_identity = 0;
 
 	int i = 1;
 	while (i < argc) {
@@ -497,6 +499,9 @@ __attribute__((noreturn)) static void prod_main(int argc, char **argv)
 			i++;
 		} else if (tawc_streq(argv[i], "--host-user")) {
 			host_user = 1;
+			i++;
+		} else if (tawc_streq(argv[i], "--dri-identity")) {
+			dri_identity = 1;
 			i++;
 		} else if (tawc_streq(argv[i], "-b") ||
 			   tawc_streq(argv[i], "-B")) {
@@ -531,7 +536,8 @@ __attribute__((noreturn)) static void prod_main(int argc, char **argv)
 	}
 	if (!rootfs || cmd_start < 0 || cmd_start >= argc) usage(2);
 
-	prod_rootfs_init(rootfs, bind_specs, bind_walked, n_binds, stats_path);
+	prod_rootfs_init(rootfs, bind_specs, bind_walked, n_binds, stats_path,
+	                 dri_identity);
 	if (host_user) {
 		tawc_identity id = { 0 };
 		id.ruid = id.euid = id.suid = id.fsuid = (uint32_t)tawc_getuid();

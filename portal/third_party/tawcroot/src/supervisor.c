@@ -14,6 +14,7 @@
 #include <stdint.h>
 
 #include "dispatch.h"
+#include "dri.h"
 #include "exec_state.h"
 #include "fdtab.h"
 #include "handler.h"
@@ -199,7 +200,12 @@ void tawcroot_supervisor_init(const struct tawcroot_supervisor_args *args)
 
 	/* (5.6) Trap counters (stats.h). Attach before the handler goes
 	 * in (step 7) so no trap is missed; silent no-op when off. */
-	tawcroot_stats_init(args->stats_path, args->stats_truncate);
+	tawcroot_stats_init(args->stats_path);
+
+	/* (5.7) KGSL-as-DRM identity probe (dri.h). Raw syscalls only;
+	 * absent device or disabled latch leave the guest view exactly
+	 * as the host presents it. */
+	tawcroot_dri_init(args->dri_identity);
 
 	/* (6) Memoise well-known guest paths and initialise the dispatch
 	 * table BEFORE installing the handler. The handler reads both. */

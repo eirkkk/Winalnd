@@ -548,6 +548,9 @@ impl PRootRuntime {
                 Path::new(crate::core::config::APP_FILES_ROOT)
                     .join("tawcroot-stats.bin"),
             );
+            if super::tawcroot::dri_identity_enabled() {
+                process.arg("--dri-identity");
+            }
             // PRoot emulates the guest umask from 022; tawcroot guests use
             // the real one, and Android starts apps at 077.
             #[cfg(target_os = "android")]

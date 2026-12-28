@@ -27,6 +27,21 @@ use crate::android::utils::application_context::get_application_context;
 use crate::core::config;
 
 const ENGINE_CHOICE_FILE: &str = "guest-engine";
+/// Presence of this file enables tawcroot's KGSL-as-DRM identity
+/// (`--dri-identity`): DRM_IOCTL_VERSION answered for the KGSL
+/// device and statx reporting it as DRM node 226:128. Off by
+/// default; the session's fake-drm binds carry DRM identity alone.
+const DRI_IDENTITY_FILE: &str = "dri-identity";
+
+/// Whether the KGSL-as-DRM identity latch is on for this process.
+pub fn dri_identity_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        Path::new(config::APP_FILES_ROOT)
+            .join(DRI_IDENTITY_FILE)
+            .exists()
+    })
+}
 const ENGINE_BINARY: &str = "libtawcroot.so";
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(10);
 const INSTANCES_DIR: &str = "tawcroot-instances";

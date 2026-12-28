@@ -40,9 +40,15 @@ NAMES = {
 
 
 def main() -> int:
-    path = sys.argv[1] if len(sys.argv) > 1 else \
+    args = sys.argv[1:]
+    delta_path = None
+    if "--delta" in args:
+        i = args.index("--delta")
+        delta_path = args[i + 1]
+        del args[i:i + 2]
+    path = args[0] if args else \
         "/data/data/com.winland.server/files/tawcroot-stats.bin"
-    top_n = int(sys.argv[2]) if len(sys.argv) > 2 else 25
+    top_n = int(args[1]) if len(args) > 1 else 25
     try:
         data = open(path, "rb").read()
     except OSError as e:
@@ -50,6 +56,17 @@ def main() -> int:
         return 1
     n = len(data) // 8
     counts = struct.unpack(f"<{n}Q", data[: n * 8])
+    if delta_path:
+        try:
+            old = open(delta_path, "rb").read()
+        except OSError as e:
+            print(f"tawc-stats: cannot read {delta_path}: {e}", file=sys.stderr)
+            return 1
+        m = min(n, len(old) // 8)
+        prev = struct.unpack(f"<{m}Q", old[: m * 8])
+        counts = tuple(counts[i] - prev[i] if i < m else counts[i]
+                       for i in range(n))
+        print(f"(delta vs {delta_path})")
     total = sum(counts)
     print(f"{path}: {total} traps")
     ranked = sorted(((c, i) for i, c in enumerate(counts) if c),

@@ -60,6 +60,7 @@
 #include <ucontext.h>
 
 #include "dispatch.h"
+#include "namespace.h"
 #include "errno_neg.h"
 #include "fdtab.h"
 #include "fakeown.h"
@@ -1150,9 +1151,15 @@ static long handle_socket(const tawcroot_syscall_args *args, ucontext_t *uc)
 	    (int)args->c == NETLINK_AUDIT_PROTO)
 		return TAWC_EPROTONOSUPPORT;
 	/* NETLINK_ROUTE sockets are created fine, but are useless where
-	 * the kernel denies bind and RTM_GETLINK — see rtnl_emu.c. */
+	 * the kernel denies bind and RTM_GETLINK — see rtnl_emu.c. A
+	 * socket created after unshare(CLONE_NEWNET) also goes through
+	 * the stub so its change requests are acked (and loopback state
+	 * tracked) instead of relayed to a host namespace we do not own:
+	 * on kernels that allow bind+GETLINK the real socket would
+	 * otherwise make bwrap's loopback setup die with EPERM. */
 	if ((int)args->a == AF_NETLINK_FAMILY &&
-	    (int)args->c == NETLINK_ROUTE_PROTO && tawcroot_rtnl_denied()) {
+	    (int)args->c == NETLINK_ROUTE_PROTO &&
+	    (tawcroot_rtnl_denied() || tawcroot_namespace.net)) {
 		long stub = tawcroot_rtnl_open_stub(args->b);
 		if (stub >= 0) return stub;
 	}

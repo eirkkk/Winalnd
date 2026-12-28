@@ -9,6 +9,13 @@ struct tawc_namespace {
     uint32_t pid_pending;  /* unshare(CLONE_NEWPID): next child is init */
     uint32_t outer_ids[4]; /* ruid, euid, rgid, egid outside the user ns */
     uint32_t net;          /* unshared a network namespace: rtnl changes are acked */
+    /* Virtual loopback state acked under the net latch (rtnl_emu):
+     * lo_flags_override 0=unset 1=up 2=down; up to 4 virtual IPv4
+     * addresses RTM_NEWADDRed onto lo, merged into GETADDR dumps. */
+    uint32_t lo_flags_override;
+    uint32_t lo_naddrs;
+    uint32_t lo_addr[4];     /* host-order IPv4 */
+    uint32_t lo_prefix[4];
     /* user.max_user_namespaces as set inside the user ns: nested user
      * namespaces still allowed (bubblewrap --disable-userns writes 1). */
     uint32_t userns_limited;

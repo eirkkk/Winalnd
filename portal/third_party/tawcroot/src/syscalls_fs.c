@@ -1273,6 +1273,37 @@ static long translate_at(struct tawcroot_path_scratch *scratch, int slot,
 }
 
 
+/* If `path` names our own /proc/<pid>/root link (self or our pid),
+ * return the remainder after "root" ("" or "/..."); else NULL. */
+static const char *own_root_rest(const char *path)
+{
+	const char *p = path;
+	if (!tawc_starts_with(p, "/proc/"))
+		return 0;
+	p += 6;
+	if (tawc_starts_with(p, "self/")) {
+		p += 5;
+	} else {
+		long pid = 0;
+		if (*p < '0' || *p > '9')
+			return 0;
+		while (*p >= '0' && *p <= '9') {
+			pid = pid * 10 + (*p++ - '0');
+			if (pid > 0x7fffffff)
+				return 0;
+		}
+		if (pid != tawc_getpid() || *p != '/')
+			return 0;
+		p++;
+	}
+	if (!tawc_starts_with(p, "root"))
+		return 0;
+	p += 4;
+	if (*p && *p != '/')
+		return 0;
+	return p;
+}
+
 static long handle_readlinkat(const tawcroot_syscall_args *args,
 			      ucontext_t *uc)
 {
@@ -1285,6 +1316,88 @@ static long handle_readlinkat(const tawcroot_syscall_args *args,
 	if (size <= 0) return TAWC_EINVAL;
 	if (!gpath || !buf) return TAWC_EFAULT;
 	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+
+	/* /proc/<pid>/root naming, answered before any guest fetch:
+	 * after an emulated chroot into a bind directory the /proc bind
+	 * is inactive in the new view, so fetch_guest_path would
+	 * ENOENT a path the kernel answers from the process root
+	 * alone. A peer's root is its beacon host path reverse-
+	 * translated through this (the reader's) view — bind dst
+	 * wins over the rootfs-relative name, so a peer chrooted into
+	 * /dev/shm reads back "/dev/shm", not "/" or "/tmp". Our own
+	 * root is "/" plus the remainder, in every view. Absolute
+	 * paths at AT_FDCWD only; dirfd-relative forms keep the
+	 * composed handling below. */
+	if (dirfd == AT_FDCWD && gpath[0] == '/') {
+		char *peerbuf = scratch->buf[1];
+		long rn = tawcroot_proc_peer_root(
+			gpath, peerbuf, TAWCROOT_PATH_SCRATCH_SIZE);
+		if (rn > 0) {
+			char *guest = scratch->buf[2];
+			/* A peer chrooted into a bind directory: the
+			 * reader's name for that root is the bind dst,
+			 * even when the bind src lives inside the
+			 * rootfs (the general reverse translation
+			 * deliberately prefers the rootfs-relative
+			 * name there — right for files, wrong for a
+			 * root another process is standing in). */
+			const struct tawcroot_bind *bb = 0;
+			for (size_t bi = 0; bi < tawcroot_n_binds; bi++) {
+				const struct tawcroot_bind *b =
+					&tawcroot_binds[bi];
+				if (!b->active || b->leaf[0] || !b->src_len ||
+				    b->src_len > (size_t)rn ||
+				    memcmp(peerbuf, b->src, b->src_len) ||
+				    (rn > (long)b->src_len &&
+				     peerbuf[b->src_len] != '/'))
+					continue;
+				if (!bb || b->src_len > bb->src_len)
+					bb = b;
+			}
+			long gn = -1;
+			if (bb) {
+				size_t pos = 0;
+				if (!tawc_str_append(guest,
+						     TAWCROOT_PATH_SCRATCH_SIZE,
+						     &pos, "/") &&
+				    !tawc_str_append(guest,
+						     TAWCROOT_PATH_SCRATCH_SIZE,
+						     &pos, bb->dst) &&
+				    !tawc_str_append(guest,
+						     TAWCROOT_PATH_SCRATCH_SIZE,
+						     &pos,
+						     peerbuf + bb->src_len))
+					gn = (long)pos;
+			}
+			if (gn < 0)
+				gn = tawcroot_host_path_to_guest_abs(
+					peerbuf, (size_t)rn, guest,
+					TAWCROOT_PATH_SCRATCH_SIZE);
+			if (gn > 0) {
+				if (gn > (long)size)
+					gn = size;
+				long ce = tawc_copy_to_guest(buf, guest,
+							     (size_t)gn);
+				if (ce < 0)
+					return ce;
+				return gn;
+			}
+		}
+		const char *rest = own_root_rest(gpath);
+		if (rest) {
+			long gn = 0;
+			if (gn < (long)size &&
+			    tawc_copy_to_guest(buf + gn, "/", 1) < 0)
+				return TAWC_EFAULT;
+			gn++;
+			size_t rlen = tawc_strlen(rest);
+			if (rlen > (size_t)((long)size - gn))
+				rlen = (size_t)((long)size - gn);
+			if (rlen && tawc_copy_to_guest(buf + gn, rest, rlen) < 0)
+				return TAWC_EFAULT;
+			return gn + (long)rlen;
+		}
+	}
 
 	/* Phase 2e: synthesize the /proc self-magic links.
 	 *

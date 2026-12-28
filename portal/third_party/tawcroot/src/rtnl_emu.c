@@ -467,6 +467,8 @@ static const char *req_ifname(const struct nlmsghdr *req)
 	return 0;
 }
 
+static void apply_lo_override(struct link *l);
+
 static void do_getlink(struct ctx *c, const struct nlmsghdr *req)
 {
 	int dump = (req->nlmsg_flags & NLM_F_DUMP) != 0;
@@ -498,6 +500,7 @@ static void do_getlink(struct ctx *c, const struct nlmsghdr *req)
 	if (want_index) {
 		if (probe_link((int)s, want_index, &l) &&
 		    (!want_name || tawc_streq(l.name, want_name))) {
+			apply_lo_override(&l);
 			put_link(c, req, 0, &l);
 			found = 1;
 		}
@@ -506,6 +509,7 @@ static void do_getlink(struct ctx *c, const struct nlmsghdr *req)
 				IFINDEX_SLACK;
 		for (int32_t i = 1; i <= limit && i <= IFINDEX_MAX; i++) {
 			if (!probe_link((int)s, i, &l)) continue;
+			apply_lo_override(&l);
 			if (i + IFINDEX_SLACK > limit)
 				limit = i + IFINDEX_SLACK;
 			if (dump) {
@@ -527,6 +531,76 @@ static void do_getlink(struct ctx *c, const struct nlmsghdr *req)
 		put_error(c, req, 0);
 }
 
+/* Track loopback changes acked under the pretend-netns latch, so
+ * dumps that follow report the state the guest set up (bwrap brings
+ * lo up and adds 127.0.0.1/8; tools inside then verify it). Only
+ * interface 1 (lo) is tracked — everything else stays ack-only. */
+static void record_lo_change(const struct nlmsghdr *req)
+{
+	if (req->nlmsg_type == RTM_NEWLINK) {
+		if (req->nlmsg_len < NLMSG_LENGTH(sizeof(struct ifinfomsg)))
+			return;
+		const struct ifinfomsg *ifi = NLMSG_DATA(req);
+		if (ifi->ifi_index == 1 && (ifi->ifi_change & 0x1 /*IFF_UP*/))
+			tawcroot_namespace.lo_flags_override =
+				(ifi->ifi_flags & 0x1) ? 1 : 2;
+		return;
+	}
+	if (req->nlmsg_type != RTM_NEWADDR && req->nlmsg_type != RTM_DELADDR)
+		return;
+	if (req->nlmsg_len < NLMSG_LENGTH(sizeof(struct ifaddrmsg)))
+		return;
+	const struct ifaddrmsg *ifa = NLMSG_DATA(req);
+	if (ifa->ifa_index != 1 || ifa->ifa_family != 2 /*AF_INET*/)
+		return;
+	uint32_t addr = 0;
+	int have = 0;
+	for (const struct rtattr *a = (const struct rtattr *)
+		     ((const char *)ifa + NLMSG_ALIGN(sizeof *ifa));
+	     (const char *)a + sizeof(*a) <= (const char *)req + req->nlmsg_len &&
+	     a->rta_len >= sizeof(*a);) {
+		if (a->rta_type == 2 /*IFA_LOCAL*/ && a->rta_len >= sizeof(*a) + 4) {
+			memcpy(&addr, RTA_DATA(a), 4);
+			have = 1;
+			break;
+		}
+		a = (const struct rtattr *)((const char *)a +
+					    NLMSG_ALIGN(a->rta_len));
+	}
+	if (!have)
+		return;
+	uint32_t i;
+	for (i = 0; i < tawcroot_namespace.lo_naddrs; i++)
+		if (tawcroot_namespace.lo_addr[i] == addr)
+			break;
+	if (req->nlmsg_type == RTM_NEWADDR) {
+		if (i == tawcroot_namespace.lo_naddrs &&
+		    tawcroot_namespace.lo_naddrs < 4) {
+			tawcroot_namespace.lo_addr[i] = addr;
+			tawcroot_namespace.lo_prefix[i] = ifa->ifa_prefixlen;
+			tawcroot_namespace.lo_naddrs++;
+		}
+	} else if (i < tawcroot_namespace.lo_naddrs) {
+		for (i++; i < tawcroot_namespace.lo_naddrs; i++) {
+			tawcroot_namespace.lo_addr[i - 1] =
+				tawcroot_namespace.lo_addr[i];
+			tawcroot_namespace.lo_prefix[i - 1] =
+				tawcroot_namespace.lo_prefix[i];
+		}
+		tawcroot_namespace.lo_naddrs--;
+	}
+}
+
+static void apply_lo_override(struct link *l)
+{
+	if (l->index != 1 || !tawcroot_namespace.lo_flags_override)
+		return;
+	if (tawcroot_namespace.lo_flags_override == 1)
+		l->flags |= 0x1; /* IFF_UP */
+	else
+		l->flags &= ~0x1u;
+}
+
 /* Pass one request to the kernel and queue its replies. Non-dump
  * requests get NLM_F_ACK forced on so we know when the kernel is done;
  * the forced success ack is dropped again. */
@@ -539,6 +613,7 @@ static long relay(struct ctx *c, const struct nlmsghdr *req)
 	if (tawcroot_namespace.net && req->nlmsg_type >= RTM_BASE &&
 	    req->nlmsg_type <= RTM_MAX &&
 	    ((req->nlmsg_type - RTM_BASE) & 3) != 2 /* RTM_GET* */) {
+		record_lo_change(req);
 		if (req->nlmsg_flags & NLM_F_ACK) put_error(c, req, 0);
 		return 0;
 	}
@@ -559,11 +634,14 @@ static long relay(struct ctx *c, const struct nlmsghdr *req)
 	if (e < 0) return e;
 
 	flush(c);
+	int injected = 0;
 	for (;;) {
 		long n = priv_recv(c);
 		if (n < 0) return n;
 		if (n == 0) return 0;
 		int done = 0;
+		unsigned char done_buf[64];
+		size_t done_len = 0;
 		size_t keep = 0;
 		int left = (int)n;
 		for (struct nlmsghdr *h = (struct nlmsghdr *)c->rbuf;
@@ -578,8 +656,56 @@ static long relay(struct ctx *c, const struct nlmsghdr *req)
 			h->nlmsg_pid = c->port;
 			size_t len = NLMSG_ALIGN(h->nlmsg_len);
 			if ((size_t)left < len) len = (size_t)left;
+			if (dump && h->nlmsg_type == NLMSG_DONE) {
+				done_len = len < sizeof done_buf
+					? len : sizeof done_buf;
+				memcpy(done_buf, h, done_len);
+			}
 			memmove(c->rbuf + keep, h, len);
 			keep += len;
+		}
+		/* Merge virtual loopback addresses into GETADDR dumps:
+		 * post everything before DONE, append the virtual
+		 * NEWADDR rows, then the DONE itself. */
+		if (done && dump && req->nlmsg_type == RTM_GETADDR &&
+		    !injected && tawcroot_namespace.lo_naddrs &&
+		    done_len && keep >= done_len) {
+			unsigned fam = req->nlmsg_len > NLMSG_LENGTH(0)
+				? ((const unsigned char *)NLMSG_DATA(req))[0]
+				: 0;
+			if (fam == 0 || fam == 2 /*AF_INET*/) {
+				post(c, c->rbuf, keep - done_len);
+				for (uint32_t i = 0;
+				     i < tawcroot_namespace.lo_naddrs; i++) {
+					struct nlmsghdr *vh =
+						(struct nlmsghdr *)c->out;
+					memset(vh, 0, sizeof *vh);
+					vh->nlmsg_len =
+						NLMSG_LENGTH(sizeof(struct ifaddrmsg)) +
+						NLMSG_ALIGN(sizeof(struct rtattr) + 4);
+					vh->nlmsg_type = RTM_NEWADDR;
+					vh->nlmsg_flags = NLM_F_MULTI;
+					vh->nlmsg_seq = req->nlmsg_seq;
+					vh->nlmsg_pid = c->port;
+					struct ifaddrmsg *ifa = NLMSG_DATA(vh);
+					memset(ifa, 0, sizeof *ifa);
+					ifa->ifa_family = 2 /*AF_INET*/;
+					ifa->ifa_prefixlen =
+						(unsigned char)tawcroot_namespace.lo_prefix[i];
+					ifa->ifa_scope = 254; /*RT_SCOPE_HOST*/
+					ifa->ifa_index = 1;
+					struct rtattr *a = (struct rtattr *)
+						((char *)ifa + NLMSG_ALIGN(sizeof *ifa));
+					a->rta_len = sizeof(*a) + 4;
+					a->rta_type = 2 /*IFA_LOCAL*/;
+					memcpy(RTA_DATA(a),
+					       &tawcroot_namespace.lo_addr[i], 4);
+					post(c, c->out, vh->nlmsg_len);
+				}
+				post(c, done_buf, done_len);
+				injected = 1;
+				return 0;
+			}
 		}
 		post(c, c->rbuf, keep);
 		if (done) return 0;

@@ -387,9 +387,14 @@ fn signal_process_group(process_group: Option<libc::pid_t>, signal: libc::c_int)
 }
 
 /// A `--bind` for PRoot or a `-b` for tawcroot; `dst` defaults to `src`.
-fn bind_arg(tawcroot: bool, src: &str, dst: Option<&str>) -> Vec<String> {
+fn bind_arg(tawcroot: bool, src: &str, dst: Option<&str>, walked: bool) -> Vec<String> {
     if tawcroot {
-        vec!["-b".to_string(), format!("{src}:{}", dst.unwrap_or(src))]
+        // -B: tawcroot walks absolute symlink targets in the guest
+        // view; -b: the kernel resolves them host-side.
+        vec![
+            if walked { "-B" } else { "-b" }.to_string(),
+            format!("{src}:{}", dst.unwrap_or(src)),
+        ]
     } else {
         match dst {
             Some(dst) => vec![format!("--bind={src}:{dst}")],
@@ -498,7 +503,11 @@ impl PRootRuntime {
         };
         let working_dir = guest_home;
         let tawcroot = super::tawcroot::selected();
-        let bind = |src: &str, dst: Option<&str>| bind_arg(tawcroot, src, dst);
+        let bind = |src: &str, dst: Option<&str>| bind_arg(tawcroot, src, dst, true);
+        // Kernel-resolved binds: /dev, /proc and /sys magic links must
+        // resolve host-side (tawcroot `-b`), everything else keeps the
+        // historical guest-view walk (`-B`).
+        let bindk = |src: &str, dst: Option<&str>| bind_arg(tawcroot, src, dst, false);
 
         // Game pads: `/dev/input` is Portal's pty-backed pads, and the
         // engine answers their evdev ioctls (see `android::gamepad`).
@@ -529,9 +538,16 @@ impl PRootRuntime {
                     true,
                     &instance.bind_source().to_string_lossy(),
                     Some(super::tawcroot::INSTANCE_GUEST_PATH),
+                    true,
                 ));
             }
             super::tawcroot::ensure_dev_links(&self.rootfs);
+            // Trap counters for the whole guest tree (tawcroot --stats):
+            // scripts/tawc-stats.py reads them host-side.
+            process.arg("--stats").arg(
+                Path::new(crate::core::config::APP_FILES_ROOT)
+                    .join("tawcroot-stats.bin"),
+            );
             // PRoot emulates the guest umask from 022; tawcroot guests use
             // the real one, and Android starts apps at 077.
             #[cfg(target_os = "android")]
@@ -590,9 +606,9 @@ impl PRootRuntime {
         }
 
         process
-            .args(bind("/dev", None))
-            .args(bind("/proc", None))
-            .args(bind("/sys", None))
+            .args(bindk("/dev", None))
+            .args(bindk("/proc", None))
+            .args(bindk("/sys", None))
             .args(bind(&format!("{}/tmp", rootfs_str), Some("/dev/shm")))
             .args(bind("/dev/tty", Some("/dev/tty")))
             // Virtual camera nodes: portal-v4l2.so (preloaded into the guest)
@@ -724,6 +740,7 @@ impl PRootRuntime {
                 tawcroot,
                 &extra.host_path.display().to_string(),
                 Some(&extra.guest_path.display().to_string()),
+                extra.walked,
             ));
         }
 

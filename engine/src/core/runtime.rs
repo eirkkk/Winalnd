@@ -12,6 +12,12 @@ pub type LogCallback = Arc<dyn Fn(String) + Send + Sync>;
 pub struct BindMount {
     pub host_path: PathBuf,
     pub guest_path: PathBuf,
+    /// Tawcroot only: resolve absolute symlink targets under this bind
+    /// in the guest view (walked, `-B`) instead of host-side by the
+    /// kernel (`-b`). Defaults to walked — the historical tawcroot
+    /// behaviour for every bind; only /dev, /proc and /sys opt into
+    /// kernel resolution. PRoot ignores the flag.
+    pub walked: bool,
 }
 
 impl BindMount {
@@ -19,7 +25,16 @@ impl BindMount {
         Self {
             host_path: host_path.into(),
             guest_path: guest_path.into(),
+            walked: true,
         }
+    }
+
+    /// Kernel-resolved bind (tawcroot `-b`): absolute symlinks under
+    /// the source resolve on the host, which is what /dev, /proc and
+    /// /sys magic links need.
+    pub fn kernel(mut self) -> Self {
+        self.walked = false;
+        self
     }
 }
 

@@ -1065,16 +1065,23 @@ static long bind_fold_dst(struct tawcroot_bind *b, const char *dst_guest)
 	return n == 0 ? TAWC_EINVAL : (long)n;
 }
 
+/* add_bind with an explicit walked flag (see struct tawcroot_bind);
+ * defined below with the other add_bind bodies. */
+static long tawcroot_path_add_bind_ex(const char *src_host,
+				      const char *dst_guest,
+				      int read_only, int walked);
+
 long tawcroot_path_add_bind_known(const char *src_host, const char *dst_guest,
-				  int read_only, int kind)
+				  int read_only, int kind, int walked)
 {
 	if (kind != 1 && kind != 2)
-		return tawcroot_path_add_bind(src_host, dst_guest, read_only);
+		return tawcroot_path_add_bind_ex(src_host, dst_guest,
+						 read_only, walked);
 	if (tawcroot_n_binds >= TAWCROOT_MAX_BINDS) return TAWC_ENOSPC;
 	struct tawcroot_bind *b = &tawcroot_binds[tawcroot_n_binds];
 	size_t sl = tawc_strlen(src_host);
 	if (sl == 0 || sl >= sizeof b->src || src_host[0] != '/')
-		return tawcroot_path_add_bind(src_host, dst_guest, read_only);
+		return tawcroot_path_add_bind_ex(src_host, dst_guest, read_only, walked);
 	long n = bind_fold_dst(b, dst_guest);
 	if (n < 0) return n;
 
@@ -1106,7 +1113,7 @@ long tawcroot_path_add_bind_known(const char *src_host, const char *dst_guest,
 	}
 	if (fd < 0) {
 		b->leaf[0] = 0;
-		return tawcroot_path_add_bind(src_host, dst_guest, read_only);
+		return tawcroot_path_add_bind_ex(src_host, dst_guest, read_only, walked);
 	}
 	long resv = tawcroot_fd_reserve_inheritable((int)fd);
 	if (resv < 0) {
@@ -1120,6 +1127,7 @@ long tawcroot_path_add_bind_known(const char *src_host, const char *dst_guest,
 	b->src_fd    = (int)resv;
 	b->read_only = read_only ? 1 : 0;
 	b->pinned    = 0;
+	b->walked    = walked ? 1 : 0;
 	b->active    = 1;
 	b->inherit   = 1;
 	b->dst_len   = (size_t)n;
@@ -1140,11 +1148,11 @@ static int adoptable_anchor(int fd)
 }
 
 long tawcroot_path_adopt_bind(const char *src_host, const char *dst_guest,
-			      int read_only, int kind, int fd)
+			      int read_only, int kind, int fd, int walked)
 {
 	if (kind != 1 && kind != 2)
 		return tawcroot_path_add_bind_known(src_host, dst_guest,
-						    read_only, kind);
+						    read_only, kind, walked);
 	if (tawcroot_n_binds >= TAWCROOT_MAX_BINDS) return TAWC_ENOSPC;
 	struct tawcroot_bind *b = &tawcroot_binds[tawcroot_n_binds];
 	size_t sl = tawc_strlen(src_host);
@@ -1157,7 +1165,7 @@ long tawcroot_path_adopt_bind(const char *src_host, const char *dst_guest,
 			   sl - slash >= sizeof b->leaf))) {
 		if (ok) tawc_close(fd);   /* never leave it unreserved */
 		return tawcroot_path_add_bind_known(src_host, dst_guest,
-						    read_only, kind);
+						    read_only, kind, walked);
 	}
 	long n = bind_fold_dst(b, dst_guest);
 	if (n < 0) return n;
@@ -1172,6 +1180,7 @@ long tawcroot_path_adopt_bind(const char *src_host, const char *dst_guest,
 	b->src_fd    = fd;
 	b->read_only = read_only ? 1 : 0;
 	b->pinned    = 0;
+	b->walked    = walked ? 1 : 0;
 	b->active    = 1;
 	b->inherit   = 1;
 	b->dst_len   = (size_t)n;
@@ -1194,8 +1203,9 @@ void tawcroot_path_retire_inactive_bind_fds(void)
 	}
 }
 
-long tawcroot_path_add_bind(const char *src_host, const char *dst_guest,
-                            int read_only)
+static long tawcroot_path_add_bind_ex(const char *src_host,
+				      const char *dst_guest,
+				      int read_only, int walked)
 {
 	if (tawcroot_n_binds >= TAWCROOT_MAX_BINDS) return TAWC_ENOSPC;
 	struct tawcroot_bind *b = &tawcroot_binds[tawcroot_n_binds];
@@ -1299,6 +1309,7 @@ long tawcroot_path_add_bind(const char *src_host, const char *dst_guest,
 			if (kr < 0) return kr;
 			b->src_fd    = (int)kr;
 			b->read_only = read_only ? 1 : 0;
+			b->walked    = walked ? 1 : 0;
 			b->active    = 1;
 			b->inherit   = 0;   /* shared kernel root, adopted apart */
 			b->dst_len   = n;
@@ -1328,6 +1339,7 @@ long tawcroot_path_add_bind(const char *src_host, const char *dst_guest,
 
 	b->src_fd    = (int)resv;
 	b->read_only = read_only ? 1 : 0;
+	b->walked    = walked ? 1 : 0;
 	b->active    = 1;
 	b->inherit   = 1;
 	b->dst_len   = n;   /* b->dst already holds the folded form */
@@ -1336,6 +1348,14 @@ long tawcroot_path_add_bind(const char *src_host, const char *dst_guest,
 	 * src_fd anchors either that directory or the file's parent. */
 	tawcroot_n_binds++;
 	return 0;
+}
+
+long tawcroot_path_add_bind(const char *src_host, const char *dst_guest,
+			    int read_only)
+{
+	/* Legacy callers (chroot re-anchors, the link store, mounts)
+	 * keep the historical guest-view resolution. */
+	return tawcroot_path_add_bind_ex(src_host, dst_guest, read_only, 1);
 }
 
 /* `tawcroot_path_fold_absolute` is implemented in `path_fold.c` (pure,

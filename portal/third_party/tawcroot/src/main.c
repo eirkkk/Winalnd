@@ -40,6 +40,7 @@
 #include "tawcroot.h"
 #include "dispatch.h"
 #include "exec_handler.h"
+#include "exec_state.h"
 #include "filter.h"
 #include "io.h"
 #include "id_beacon.h"
@@ -217,7 +218,7 @@ static __attribute__((noreturn)) void usage(int code)
 	            "  tawcroot-testhost -r ROOTFS [-b SRC:DST[:ro]]...\n");
 #else
 	tawc_io_str("tawcroot: usage:\n"
-	            "  tawcroot -r ROOTFS [--host-user] [-b SRC:DST[:ro]]... -- CMD [ARGS...]\n"
+	            "  tawcroot -r ROOTFS [--host-user] [-b SRC:DST[:ro]]... [-B SRC:DST[:ro]]... [--stats FILE] -- CMD [ARGS...]\n"
 	            "  tawcroot --exec-child <fd>\n");
 #endif
 	tawc_exit_group(code);
@@ -282,7 +283,9 @@ long tawcroot_parse_bind_spec(const char *spec, char *src_buf, size_t src_cap,
  * 86 (no_new_privs), 88 (filter install), 89 (too many traps).
  * Supervisor-internal failures use 90..95 (see supervisor.h). */
 static void prod_rootfs_init(const char *rootfs,
-                             const char *const *bind_specs, size_t n_binds)
+                             const char *const *bind_specs,
+                             const unsigned char *bind_walked,
+                             size_t n_binds, const char *stats_path)
 {
 	if (!rootfs || rootfs[0] != '/') {
 		tawc_io_str("tawcroot: -r ROOTFS must be an absolute path\n");
@@ -311,7 +314,9 @@ static void prod_rootfs_init(const char *rootfs,
 		}
 		bind_src[i] = bind_src_buf[i];
 		bind_dst[i] = bind_dst_buf[i];
-		bind_ro[i]  = (unsigned char)ro;
+		bind_ro[i]  = (unsigned char)ro |
+			(bind_walked && bind_walked[i]
+			 ? TAWCROOT_BIND_FLAG_WALKED : 0);
 	}
 
 	/* Hardlink-emulation store: sibling of the rootfs on the same fs
@@ -351,6 +356,8 @@ static void prod_rootfs_init(const char *rootfs,
 		.bind_src         = bind_src,
 		.bind_dst         = bind_dst,
 		.bind_ro          = bind_ro,
+		.stats_path       = stats_path,
+		.stats_truncate   = 1,
 		.n_binds          = n_binds,
 		.store_host_path  = store,
 		/* No inherited shm at top-level entry. */
@@ -475,6 +482,8 @@ __attribute__((noreturn)) static void prod_main(int argc, char **argv)
 {
 	const char *rootfs = 0;
 	static const char *bind_specs[TAWCROOT_MAX_BINDS];
+	static unsigned char bind_walked[TAWCROOT_MAX_BINDS];
+	static char stats_path[512];
 	size_t      n_binds   = 0;
 	int         cmd_start = -1;
 	int         host_user = 0;
@@ -489,13 +498,29 @@ __attribute__((noreturn)) static void prod_main(int argc, char **argv)
 		} else if (tawc_streq(argv[i], "--host-user")) {
 			host_user = 1;
 			i++;
-		} else if (tawc_streq(argv[i], "-b")) {
+		} else if (tawc_streq(argv[i], "-b") ||
+			   tawc_streq(argv[i], "-B")) {
+			/* -b: kernel resolves absolute symlinks under the
+			 * bind (host-side). -B: walked — absolute targets
+			 * resolve in the guest view (legacy behaviour). */
+			int walked = tawc_streq(argv[i], "-B");
 			if (i + 1 >= argc) usage(2);
 			if (n_binds >= TAWCROOT_MAX_BINDS) {
-				tawc_io_str("tawcroot: too many -b binds\n");
+				tawc_io_str("tawcroot: too many binds\n");
 				tawc_exit_group(2);
 			}
+			bind_walked[n_binds] = (unsigned char)walked;
 			bind_specs[n_binds++] = argv[++i];
+			i++;
+		} else if (tawc_streq(argv[i], "--stats")) {
+			if (i + 1 >= argc) usage(2);
+			const char *p = argv[++i];
+			size_t len = 0;
+			while (p[len]) len++;
+			if (p[0] != '/' || len >= sizeof stats_path)
+				usage(2);
+			for (size_t k = 0; k <= len; k++)
+				stats_path[k] = p[k];
 			i++;
 		} else {
 			tawc_io_str("tawcroot: unknown option: ");
@@ -506,7 +531,7 @@ __attribute__((noreturn)) static void prod_main(int argc, char **argv)
 	}
 	if (!rootfs || cmd_start < 0 || cmd_start >= argc) usage(2);
 
-	prod_rootfs_init(rootfs, bind_specs, n_binds);
+	prod_rootfs_init(rootfs, bind_specs, bind_walked, n_binds, stats_path);
 	if (host_user) {
 		tawc_identity id = { 0 };
 		id.ruid = id.euid = id.suid = id.fsuid = (uint32_t)tawc_getuid();

@@ -53,6 +53,7 @@ static size_t string_bytes(const char *path,
 		if (ex->rootfs_host) s += strlen(ex->rootfs_host) + 1;
 		if (ex->guest_exe)   s += strlen(ex->guest_exe) + 1;
 		if (ex->store_host)  s += strlen(ex->store_host) + 1;
+		if (ex->stats_path)  s += strlen(ex->stats_path) + 1;
 		for (uint32_t i = 0; i < ex->n_binds; i++) {
 			if (ex->bind_src && ex->bind_src[i])
 				s += strlen(ex->bind_src[i]) + 1;
@@ -160,6 +161,9 @@ long tawcroot_exec_state_write(void *buf, size_t buf_cap,
 		if (ex->store_host)
 			h->store_host_off = emit_str(strings, &off,
 			                             ex->store_host);
+		if (ex->stats_path)
+			h->stats_path_off = emit_str(strings, &off,
+			                             ex->stats_path);
 		h->n_binds = ex->n_binds;
 		for (uint32_t i = 0; i < ex->n_binds; i++) {
 			if (ex->bind_src && ex->bind_src[i])
@@ -271,6 +275,7 @@ long tawcroot_exec_state_read(const void *buf, size_t buf_size,
 	CHECK_OPTIONAL(h->rootfs_host_off);
 	CHECK_OPTIONAL(h->guest_exe_off);
 	CHECK_OPTIONAL(h->store_host_off);
+	CHECK_OPTIONAL(h->stats_path_off);
 	for (uint32_t i = 0; i < h->n_binds; i++) {
 		CHECK_OPTIONAL(h->bind_src_off[i]);
 		CHECK_OPTIONAL(h->bind_dst_off[i]);
@@ -297,13 +302,15 @@ long tawcroot_exec_state_read(const void *buf, size_t buf_size,
 	out->rootfs_host = h->rootfs_host_off ? strings + h->rootfs_host_off : (const char *)0;
 	out->guest_exe   = h->guest_exe_off   ? strings + h->guest_exe_off   : (const char *)0;
 	out->store_host  = h->store_host_off  ? strings + h->store_host_off  : (const char *)0;
+	out->stats_path  = h->stats_path_off  ? strings + h->stats_path_off  : (const char *)0;
 	out->n_binds     = h->n_binds;
 	for (uint32_t i = 0; i < h->n_binds; i++) {
 		out->bind_src[i] = h->bind_src_off[i] ? strings + h->bind_src_off[i] : (const char *)0;
 		out->bind_dst[i] = h->bind_dst_off[i] ? strings + h->bind_dst_off[i] : (const char *)0;
 		out->bind_ro[i]  = h->bind_ro[i] &
 			(TAWCROOT_BIND_FLAG_RO | TAWCROOT_BIND_FLAG_CANON_DIR |
-			 TAWCROOT_BIND_FLAG_CANON_FILE);
+			 TAWCROOT_BIND_FLAG_CANON_FILE |
+			 TAWCROOT_BIND_FLAG_WALKED);
 		out->bind_fd_plus_one[i] = h->bind_fd_plus_one[i];
 	}
 	out->root_ro = h->root_ro ? 1 : 0;

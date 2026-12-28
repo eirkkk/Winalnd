@@ -22,6 +22,7 @@
 #include "path.h"
 #include "raw_sys.h"
 #include "shm.h"
+#include "stats.h"
 #include "supervisor.h"
 #include "tawc_uapi.h"
 #include "usercopy.h"
@@ -99,6 +100,7 @@ void tawcroot_supervisor_init(const struct tawcroot_supervisor_args *args)
 		unsigned flags = args->bind_ro ? args->bind_ro[i] : 0;
 		int kind = (flags & TAWCROOT_BIND_FLAG_CANON_DIR)  ? 1
 		         : (flags & TAWCROOT_BIND_FLAG_CANON_FILE) ? 2 : 0;
+		int walked = (flags & TAWCROOT_BIND_FLAG_WALKED) ? 1 : 0;
 		/* The parent's anchor crossed the re-exec (exec_state
 		 * v15): adopt it by number rather than re-open the source.
 		 * A desktop session carries ~50 binds; re-opening each one
@@ -110,10 +112,11 @@ void tawcroot_supervisor_init(const struct tawcroot_supervisor_args *args)
 			? tawcroot_path_adopt_bind(
 				args->bind_src[i], args->bind_dst[i],
 				(flags & TAWCROOT_BIND_FLAG_RO) ? 1 : 0, kind,
-				(int)(fd1 - 1))
+				(int)(fd1 - 1), walked)
 			: tawcroot_path_add_bind_known(
 				args->bind_src[i], args->bind_dst[i],
-				(flags & TAWCROOT_BIND_FLAG_RO) ? 1 : 0, kind);
+				(flags & TAWCROOT_BIND_FLAG_RO) ? 1 : 0, kind,
+				walked);
 		if (br < 0) {
 			tawc_io_str("tawcroot: bind add failed for ");
 			tawc_io_str(args->bind_src[i]);
@@ -193,6 +196,10 @@ void tawcroot_supervisor_init(const struct tawcroot_supervisor_args *args)
 	tawcroot_linkstore_configure(args->store_host_path);
 	tawcroot_path_pin_store_bind();
 	tawcroot_path_pin_l2s_bind();
+
+	/* (5.6) Trap counters (stats.h). Attach before the handler goes
+	 * in (step 7) so no trap is missed; silent no-op when off. */
+	tawcroot_stats_init(args->stats_path, args->stats_truncate);
 
 	/* (6) Memoise well-known guest paths and initialise the dispatch
 	 * table BEFORE installing the handler. The handler reads both. */

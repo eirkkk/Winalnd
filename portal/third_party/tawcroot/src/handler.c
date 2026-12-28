@@ -32,6 +32,7 @@
 #include "errno_neg.h"
 #include "rescue.h"
 #include "signal_shadow.h"
+#include "stats.h"
 #include "usercopy.h"
 
 extern const char tawcroot_raw_syscall_ret[];
@@ -160,6 +161,7 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext)
 	}
 	tawcroot_syscall_args args;
 	tawcroot_arch_read_args(uc, &args);
+	tawcroot_stats_count(args.nr);
 	/* Do this before claiming any dispatch/rescue scratch: sigreturn does
 	 * not return through C and must not leave a live per-thread slot. */
 	if (args.nr == TAWC_SYS_rt_sigreturn) resume_guest_signal(uc);

@@ -169,6 +169,12 @@ struct tawcroot_bind {
 	                              * tawcroot_path_pin_store_bind): fixed
 	                              * at /.tawcroot-link, untouched by
 	                              * chroot, pivot_root, mount, umount.   */
+	int    walked;               /* 1 → absolute symlink targets met while
+	                              * walking this bind resolve in the
+	                              * guest view (legacy behaviour, the
+	                              * default). 0 → the kernel resolves
+	                              * them host-side (burrow's -b), which
+	                              * is what /dev, /proc and /sys want. */
 	int    active;               /* 0 → ignored by every iterator; the
 	                              * bind has been re-anchored out of the
 	                              * current root view by chroot. The
@@ -228,7 +234,7 @@ extern int tawcroot_root_ro;
  * a parent's bind table across exec: skips re-reading the /proc link
  * and, for a file, opening the file itself. Kind 0 is add_bind. */
 long tawcroot_path_add_bind_known(const char *src_host, const char *dst_guest,
-				  int read_only, int kind);
+				  int read_only, int kind, int walked);
 long tawcroot_path_add_bind(const char *src_host, const char *dst_guest,
                             int read_only);
 /* As add_bind_known, adopting `fd` — the previous image's inherited
@@ -236,7 +242,7 @@ long tawcroot_path_add_bind(const char *src_host, const char *dst_guest,
  * Falls back to add_bind_known when `fd` is not an open, inheritable
  * descriptor in the reserved zone. */
 long tawcroot_path_adopt_bind(const char *src_host, const char *dst_guest,
-			      int read_only, int kind, int fd);
+			      int read_only, int kind, int fd, int walked);
 /* Before an exec: retired (inactive) binds that own an inheritable
  * anchor no active bind shares get FD_CLOEXEC, so only the binds the
  * exec state lists cross into the new image. Once per bind. */

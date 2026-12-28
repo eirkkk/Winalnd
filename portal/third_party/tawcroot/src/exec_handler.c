@@ -20,6 +20,7 @@
 #include "proc_shadow.h"
 #include "raw_sys.h"
 #include "shm.h"
+#include "stats.h"
 #include "tawc_string.h"
 #include "tawc_uapi.h"
 
@@ -267,6 +268,8 @@ static long prepare(const char *path, int argc,
 		 * root, not the store's sibling). */
 		extras.store_host = tawcroot_store_host_path_len > 0
 			? tawcroot_store_host_path : (const char *)0;
+		extras.stats_path = tawcroot_stats_path[0]
+			? tawcroot_stats_path : (const char *)0;
 		/* Source host paths come straight off the bind table.
 		 * Earlier revisions recovered them via readlinkat
 		 * /proc/self/fd/<src_fd>, which broke once gpgme's fork-child
@@ -312,6 +315,8 @@ static long prepare(const char *path, int argc,
 			    !tawc_starts_with(bb->src, "/proc/"))
 				fl |= bb->leaf[0] ? TAWCROOT_BIND_FLAG_CANON_FILE
 						  : TAWCROOT_BIND_FLAG_CANON_DIR;
+			if (bb->walked)
+				fl |= TAWCROOT_BIND_FLAG_WALKED;
 			bind_ro_arr[nb]  = fl;
 			/* The inheritable anchor of a canonical source goes
 			 * by number; the child adopts it (exec_state v15).

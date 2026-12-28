@@ -252,7 +252,9 @@ static long resolve_dotdot(const struct tawcroot_path_translate_ctx *ctx,
 	if (e < 0) return e;
 	const struct tawcroot_bind *b =
 		find_bind(prefix, ctx->binds, ctx->n_binds);
-	if (b && tawc_streq(b->src, "/proc")) {
+	if (b && (tawc_streq(b->src, "/proc") || !b->walked)) {
+		/* /proc magic links and kernel-resolved binds: a
+		 * lexical `..` walk cannot be trusted under them. */
 		prefix[0] = 0;
 		return 0;
 	}
@@ -461,7 +463,13 @@ tawcroot_path_result tawcroot_path_translate_with_ctx(
 	 * and resolver, both of which are rootfs-view-only. */
 	matched = route_through_binds(&r, out_suffix, out_cap, ctx->binds, ctx->n_binds);
 	if (r.err || (matched && matched->leaf[0])) goto done;
-	if (r.base_fd != ctx->rootfs_base_fd) goto resolve_bind;
+	if (r.base_fd != ctx->rootfs_base_fd) {
+		/* Kernel bind (not walked): leave the routed
+		 * (src_fd, remainder) for the kernel to resolve,
+		 * absolute symlink targets included. */
+		if (matched && !matched->walked) goto done;
+		goto resolve_bind;
+	}
 
 	/* Well-known-symlink rewrite. If the rewrite kicks in, the suffix
 	 * may now contain `..`/`.` from the target, so re-fold. Bound
@@ -494,7 +502,13 @@ tawcroot_path_result tawcroot_path_translate_with_ctx(
 	 * wrong tree. */
 	matched = route_through_binds(&r, out_suffix, out_cap, ctx->binds, ctx->n_binds);
 	if (r.err || (matched && matched->leaf[0])) goto done;
-	if (r.base_fd != ctx->rootfs_base_fd) goto resolve_bind;
+	if (r.base_fd != ctx->rootfs_base_fd) {
+		/* Kernel bind (not walked): leave the routed
+		 * (src_fd, remainder) for the kernel to resolve,
+		 * absolute symlink targets included. */
+		if (matched && !matched->walked) goto done;
+		goto resolve_bind;
+	}
 	goto resolve;
 
 resolve_bind:

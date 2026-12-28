@@ -110,7 +110,7 @@ extern "C" {
  * of re-opening every bind source on every guest exec (an openat, a
  * dup into the reserved zone and a close per bind: ~150 syscalls per
  * exec in a desktop session's ~50 binds). 0 = re-open by path. */
-#define TAWCROOT_EXEC_STATE_VERSION 16
+#define TAWCROOT_EXEC_STATE_VERSION 17
 
 /* bind_ro[] byte layout (exec state and supervisor args). */
 #define TAWCROOT_BIND_FLAG_RO        0x1
@@ -118,6 +118,10 @@ extern "C" {
  * (the kernel's own resolution, not a borrowed /proc fd). */
 #define TAWCROOT_BIND_FLAG_CANON_DIR  0x2
 #define TAWCROOT_BIND_FLAG_CANON_FILE 0x4
+/* v17: absolute symlink targets under this bind resolve in the guest
+ * view (1) instead of host-side by the kernel (0). Carried in the
+ * bind_ro[] byte like the flags above. */
+#define TAWCROOT_BIND_FLAG_WALKED     0x8
 /* Linux bounds execve by bytes, not entries: strings plus one pointer
  * each against min(RLIMIT_STACK / 4, 6 MiB). An entry costs at least
  * 9 bytes (an empty string's NUL + its pointer), so no execve the
@@ -181,6 +185,10 @@ typedef struct {
 	 * already active, and an anchored open would be translated).
 	 * fd+1; zero = absent. */
 	uint32_t kern_root_fd_plus_one;
+	/* v17: trap-stats file path (--stats). Counters are a shared
+	 * mmap of TAWCROOT_DISPATCH_MAX uint64s; the path only ferries
+	 * which file to attach. 0 = absent (stats off). */
+	uint32_t stats_path_off;
 } tawcroot_exec_state_header;
 
 /* Where the offset vector starts for a given string-pool size. */
@@ -240,6 +248,7 @@ typedef struct {
 	const char  *proctitle;      /* may be NULL (v7; commit() argv[0]) */
 	uint32_t executable_fd_plus_one;
 	uint32_t kern_root_fd_plus_one;
+	const char *stats_path;      /* may be NULL */
 } tawcroot_exec_state;
 
 /* Optional inputs for the writer — may all be NULL/0 to indicate "no
@@ -262,6 +271,7 @@ typedef struct {
 	const char        *proctitle;       /* may be NULL */
 	uint32_t executable_fd_plus_one;
 	uint32_t kern_root_fd_plus_one;
+	const char *stats_path;      /* may be NULL */
 } tawcroot_exec_state_extras;
 
 /* ---- Writer (handler side) ----

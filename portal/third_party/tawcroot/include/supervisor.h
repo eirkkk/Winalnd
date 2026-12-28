@@ -65,6 +65,11 @@ struct tawcroot_supervisor_args {
 	const char *const *shm_names;
 	const int        *shm_fds;
 	size_t              n_shm;
+
+	/* Trap-stats file (--stats; exec_state v17). NULL = off.
+	 * `stats_truncate` zeroes prior counts (top-level entry). */
+	const char         *stats_path;
+	int                 stats_truncate;
 };
 
 /* Sets up the tawcroot supervisor view in this process. On any step

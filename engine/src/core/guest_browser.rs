@@ -54,6 +54,13 @@ defaultPref("dom.ipc.processPrelaunch.enabled", false);
 // Render at KWin's fractional scale (2.5 on the Pad 3) rather than the next
 // integer (3) that KWin then scales down: fewer pixels, and sharp.
 defaultPref("widget.wayland.fractional-scale.enabled", true);
+// On Wayland Firefox always permits its client-side titlebar, but its
+// minimize/maximize/close buttons end up empty here (no
+// gtk-decoration-layout ever reaches the GTK settings), leaving no way
+// to minimize, maximize or close the window. Tabs out of the titlebar
+// switches Firefox to server-side decorations; KWin's Breeze titlebar
+// then provides the buttons, like for every other desktop window.
+defaultPref("browser.tabs.inTitlebar", 0);
 // Portal already makes Firefox the default browser (/etc/xdg/mimeapps.list).
 // Its own "make default" writes a userapp-*.desktop that the panel cannot
 // match to the Firefox window (see repair_user_default_browser), so don't ask.

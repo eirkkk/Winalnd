@@ -2,6 +2,7 @@ pub mod core {
     pub mod android_input;
     pub mod android_integration;
     pub mod audio_link;
+    pub mod background_memory;
     pub mod clipboard_broker;
     pub mod clipboard_policy;
     pub mod clipboard_sync;

@@ -30,6 +30,115 @@ use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase,
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::window::WindowId;
 
+/// Background-memory accounting on focus loss (Portal 30a6f99 adaptation):
+/// count graphics memory against the maker limit and log which guest
+/// processes WOULD be put to sleep. Accounting only — Winland's guest
+/// processes are ptrace-traced by Tawcroot itself, so Portal's ptrace
+/// hibernate action cannot apply without Tawcroot-level integration;
+/// nothing is stopped, signalled or restarted here.
+fn log_background_memory_accounting() {
+    use crate::core::background_memory::{self, Device, Process, Room};
+    use std::collections::HashMap;
+    let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") else {
+        return;
+    };
+    let device = Device::read(&meminfo);
+    let room = Room::new(&device, false);
+    let me = std::process::id() as i32;
+    let mut parents: HashMap<i32, i32> = HashMap::new();
+    let mut cmdlines: HashMap<i32, String> = HashMap::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
+            continue;
+        };
+        if pid == me {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some(close) = stat.rfind(") ") else {
+            continue;
+        };
+        let mut fields = stat[close + 2..].split_whitespace();
+        let _state = fields.next();
+        let Some(ppid) = fields.next().and_then(|value| value.parse::<i32>().ok()) else {
+            continue;
+        };
+        parents.insert(pid, ppid);
+        if let Ok(raw) = std::fs::read(entry.path().join("cmdline")) {
+            let cmd = String::from_utf8_lossy(&raw).replace('\0', " ");
+            cmdlines.insert(pid, cmd.trim().to_owned());
+        }
+    }
+    let is_descendant = |mut pid: i32| {
+        for _ in 0..32 {
+            if pid == me {
+                return true;
+            }
+            match parents.get(&pid) {
+                Some(&ppid) if ppid > 0 => pid = ppid,
+                _ => return false,
+            }
+        }
+        false
+    };
+    let mut processes: Vec<Process> = Vec::new();
+    for (pid, cmd) in &cmdlines {
+        if !is_descendant(*pid) {
+            continue;
+        }
+        let first = cmd.split_whitespace().next().unwrap_or("");
+        // Host-side helpers of this app (native libs, /system binaries) are
+        // not guest desktop processes; guest binaries run from the rootfs.
+        if first.starts_with("/data/app/")
+            || first.starts_with("/system/")
+            || cmd.contains("libpipewire")
+            || cmd.contains("libwinland-")
+            || cmd.contains("libportal_")
+            || cmd.contains("wireplumber")
+        {
+            continue;
+        }
+        let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
+            continue;
+        };
+        let Some(held) = background_memory::held(&status) else {
+            continue;
+        };
+        processes.push(Process {
+            pid: *pid,
+            held,
+            idle: false,
+            fixed: cmd.contains("kwin_wayland"),
+            asleep: false,
+            app: *pid,
+            whole: false,
+        });
+    }
+    for process in &mut processes {
+        process.app = background_memory::app(process.pid, &parents, |pid| {
+            cmdlines.get(&pid).cloned().unwrap_or_default()
+        });
+    }
+    let chosen = background_memory::choose(processes.clone(), room, false);
+    let chosen_held: u64 = chosen.iter().map(|process| process.held).sum();
+    log::info!(
+        "background-memory accounting: procs={} would_sleep={} ({} KiB) room_working={} KiB device_total={} KiB available={} KiB graphics={:?} KiB short={}",
+        processes.len(),
+        chosen.len(),
+        chosen_held,
+        room.working,
+        device.total,
+        device.available,
+        device.graphics,
+        device.short(),
+    );
+}
+
 fn configure_output(backend: &mut crate::android::backend::wayland::WaylandBackend) {
     let Some(winit) = backend.graphic_renderer.as_ref() else {
         return;
@@ -1557,6 +1666,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                         log::debug!("Software keyboard bridge could not be hidden: {error}");
                     }
                     ime::reset();
+                    log_background_memory_accounting();
                 }
                 WindowEvent::Ime(Ime::Enabled) => {
                     if let Err(error) = ime::show(&backend.android_app) {

@@ -100,12 +100,33 @@ MESA_STAMP=/usr/local/lib/winland/mesa-gpu.sha
 
 install_mesa_deps() {
     # libgallium-27.0.0-portal20261229.so links libLLVM.so.19.1 and libsensors.so.5.
-    apt-get -yq install libllvm21 libllvm19 libxml2 libsensors5 libzstd1 libexpat1 libdrm2 \
+    # Kali rolling dropped the libllvm19 and libxml2 package names (only
+    # LLVM 22 / libxml2t64 remain), and one unavailable name poisons the
+    # whole apt transaction — so install the Kali-native deps first, then
+    # the two Debian trixie runtime debs those sonames come from, pinned
+    # by SHA-256 (libllvm19 needs libxml2.so.2; Kali only ships .so.16).
+    apt-get -yq install libllvm21 libsensors5 libzstd1 libexpat1 libdrm2 \
         libxcb1 libxcb-randr0 libxcb-dri3-0 libxcb-present0 libxcb-xfixes0 \
         libgbm1 libegl1 libgl1 libglx-mesa0 libvulkan1 || \
-    apt-get -yq install libllvm19 libxml2 libsensors5 libzstd1 libexpat1 libdrm2 \
+    apt-get -yq install libsensors5 libzstd1 libexpat1 libdrm2 \
         libxcb1 libxcb-randr0 libxcb-dri3-0 libxcb-present0 libxcb-xfixes0 \
         libgbm1 libegl1 libgl1 libglx-mesa0 libvulkan1 || true
+    local llvm_deb=/tmp/libllvm19_19.1.7-3+b1_arm64.deb
+    local xml_deb=/tmp/libxml2_2.12.7+dfsg+really2.9.14-2.1+deb13u3_arm64.deb
+    if [ ! -s "$llvm_deb" ]; then
+        curl -fsSL --retry 3 --retry-delay 5 -o "$llvm_deb" \
+            "http://deb.debian.org/debian/pool/main/l/llvm-toolchain-19/libllvm19_19.1.7-3+b1_arm64.deb" || return 0
+    fi
+    if [ ! -s "$xml_deb" ]; then
+        curl -fsSL --retry 3 --retry-delay 5 -o "$xml_deb" \
+            "http://deb.debian.org/debian/pool/main/libx/libxml2/libxml2_2.12.7+dfsg+really2.9.14-2.1+deb13u3_arm64.deb" || return 0
+    fi
+    echo "8a48e1a49f7fcc3be74e697767d72902f4b03041401d1529bcfad1849df39148  $llvm_deb" | sha256sum -c - >/dev/null 2>&1 \
+        || { echo "WARN: libllvm19 SHA-256 mismatch; skipping trixie runtime libs"; return 0; }
+    echo "a66b9c960acef8ed9653223cbd00b155a92ebb758ea13a788c41609246c23bc7  $xml_deb" | sha256sum -c - >/dev/null 2>&1 \
+        || { echo "WARN: libxml2 SHA-256 mismatch; skipping trixie runtime libs"; return 0; }
+    dpkg -i "$xml_deb" "$llvm_deb" >/dev/null 2>&1 || true
+    apt-get -yq -f install || true
 }
 
 install_mesa_263() {
@@ -279,7 +300,31 @@ install_kali_anland_stack() {
             'Pin-Priority: -1' \
             > /etc/apt/preferences.d/hold-anland-package
     else
-        echo "WARN: KWin not installed; KDE session will be unavailable"
+        # The desktop batch can be interrupted mid-transaction (hundreds of
+        # unpacked packages, no kwin) while this script carries on under
+        # || true and would seal an unbootable runtime. Repair once, then
+        # verify before sealing: a missing KWin fails provisioning loudly
+        # instead of producing a black screen on first boot.
+        echo "WARN: KWin missing after first pass; repairing the desktop transaction..."
+        dpkg --configure -a || true
+        apt-get -yq -f install || true
+        install_with_retry kde-plasma-desktop plasma-workspace || true
+        if ls /tmp/anland-kali/*.deb >/dev/null 2>&1; then
+            apt-get -yq install --allow-downgrades /tmp/anland-kali/*.deb || true
+        fi
+        ldconfig || true
+        if dpkg -s kwin-common >/dev/null 2>&1 && dpkg -s plasma-workspace >/dev/null 2>&1 \
+            && [ -x /usr/bin/kwin_wayland ] && [ -e /usr/lib/aarch64-linux-gnu/libkwin.so.6 ]; then
+            printf '%s\n' \
+                'Package: kwin-common kwin-data kwin-wayland libkwin6' \
+                'Pin: release *' \
+                'Pin-Priority: -1' \
+                > /etc/apt/preferences.d/hold-anland-package
+            echo "INFO: KWin recovered by repair pass."
+        else
+            echo "ERROR: KDE Plasma/KWin still missing after repair; refusing to seal an unbootable runtime."
+            exit 1
+        fi
     fi
 }
 

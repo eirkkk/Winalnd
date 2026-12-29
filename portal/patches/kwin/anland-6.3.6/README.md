@@ -11,7 +11,7 @@ directory inside Debian 13 (trixie) on a native ARM64 runner.
 | --- | --- |
 | Debian KWin 6.3.6 | `kwin_6.3.6.orig.tar.xz`, SHA-256 `27f2205f06d58f1d1f480d2a94ae24022c2f95b9c1fdc5a549f8e143713fce12` |
 | lfdevs Debian packaging with the Anland backend | [lfdevs/kwin](https://github.com/lfdevs/kwin) tag `anland-5.13-debian-4_6.3.6-95`, commit `beea4c3d22f08100b1b3acda1bd502e87bb1a347` |
-| Portal patches | `0001-*.patch` to `0012-*.patch` here, appended to the lfdevs quilt series |
+| Portal patches | `0001-*.patch` to `0020-*.patch` here, appended to the lfdevs quilt series |
 
 The lfdevs tag is the source of the `kwin` 4:6.3.6-95 packages installed in
 Portal's guest (lfdevs/anland-termux release 5.13.3, pinned in
@@ -74,6 +74,60 @@ Portal's guest (lfdevs/anland-termux release 5.13.3, pinned in
   Android's display controller scans them out instead of SurfaceFlinger
   rotating every frame on the GPU. The transform arrives right after a
   buffer set and is applied with the buffer size as one output change.
+* `0013` applies a client's dma-buf commit at once when
+  `ANLAND_SKIP_IMPLICIT_SYNC_WAIT=1` (Portal sets it) instead of polling the
+  buffer until the client's GPU finishes: EGL implicit sync already makes the
+  composite wait for that rendering on the GPU, so the consumer hears of the
+  damage a client frame earlier. Damage already pending for a surface is not
+  propagated again. Backport of lfdevs/kwin 4:6.3.6-96 (upstream Anland
+  a6c4291).
+* `0014` keeps a graphics flight recorder: a ring of the last 8192 surface
+  commits (whether the client's GPU had finished the buffer, whether KWin
+  waited for it, the damage) and output frames (the output buffer the
+  consumer selected, the region repainted into it, the new damage, and any
+  applied buffer still unfinished when the frame began). It is written to
+  `/var/lib/localdesktop/session/gfx` when `/tmp/portal-gfx-dump` appears
+  (Portal asks for it on Report, before every diagnostics export, and from
+  `<files>/gfx-snapshot`), and by itself when the per-buffer wait is in place
+  and a frame begins on an unfinished buffer. Portal's own frame ring
+  (`src/android/anland/flight.rs`) uses the same clock.
+* `0015` skips `beginFrame()`/`paintPass()`/`endFrame()` in
+  `WaylandCompositor::composite()` when `surfaceDamage` is empty (a client
+  asked only for a frame callback), avoiding wasted full-output GPU renders
+  into cancelled buffers and keeping each buffer's accumulated damage intact
+  until a real frame paints; defers `resumeRendering()` on reconnect until the
+  first `onBufferReady()` so KWin never composites before a buffer is selected;
+  and fences any skipped GPU writes (`set_skipped_render_fence()`) as defense
+  in depth.
+* `0016` caches and throttles Dual Kawase blur on tiled GPUs: restricts
+  readbacks and shading to the padded blur footprint, drops degenerate
+  corner-mask specks, hoists `glBlitFramebuffer(GL_NEAREST)` across coalesced
+  dirty rects, paces continuous below-window re-blurs to ~20 Hz with a settle
+  repaint, and preserves untouched cached blur across panel/drawer resizes.
+* `0017` sends `wl_buffer.release` for a wl_shm buffer as soon as the
+  OpenGL renderer has copied it into a texture, as Mutter and Weston do,
+  instead of when the client commits its next buffer. GTK 3 keeps one staging
+  buffer and, while the last one is still held, allocated, page-faulted and
+  backfilled a new window-sized buffer on every frame (about half of a 21 ms
+  scroll frame on the Pad 3). The early release only happens when the
+  surface's current state and the uploaded pixmap hold the last references
+  (no unapplied commit, explicit-sync release point, previous pixmap, scanout
+  or screencast), and the later release on the last unref is then skipped
+  until the client commits the buffer again; 1×1 buffers are never released
+  early.
+* `0018` starts an X11 `_NET_WM_MOVERESIZE` that a touch drives (no pointer
+  button held) at the touch point KWin tracks, as `xdg_toplevel.move` does,
+  instead of at the client's `x_root`/`y_root`. Chromium, and so every
+  Electron app, sends a touch's position as the window origin in pixels plus
+  the touch offset in its own scaled units: on the Pad 3 at scale 2.75 a
+  220 px title-bar drag made the window jump about 950 px when it began.
+* `0019` looks for a new consumer every 4 ms for the first second after the
+  old one went, and every 200 ms after that. Turning the screen replaces the
+  consumer within milliseconds, and the desktop stood still for the 200 ms
+  until KWin first looked.
+* `0020` stops KWin crashing when it exits while an app owns the clipboard:
+  the last clients go after `waylandServer()` has become null, and the
+  clipboard bridge asked it for the seat.
 
 The library is linked without `-Bsymbolic`, as Debian builds it, which
 `assets/guest-arm64/anland-damage.c` relies on to interpose KWin's repaint
@@ -95,12 +149,17 @@ patches/kwin/anland-6.3.6/build.sh . out
 
 ## Updating the APK
 
-Copy the artifact's `libkwin.so.6.3.6` to
-`assets/kwin-anland-arm64/libkwin.so.6.3.6`. Portal syncs it on every launch to
-`/usr/local/lib/portal-anland/` (`sync_kwin_anland_overlay` in
-`src/android/proot/setup.rs`); the KWin wrapper puts that directory first on
-`LD_LIBRARY_PATH` for Anland sessions only. QPainter sessions keep using
-`assets/kwin-debian-arm64`.
+Copy the artifact's `libkwin.so.6.3.6`, `kwin_wayland` (which statically
+links built-in effects such as `blur`) and `SHA256SUMS` to
+`assets/kwin-anland-arm64/`, always all three from the same build.
+`kwin_wayland` allocates objects of classes that live in the library, such as
+`AnlandBackend`: with a library that added a field, an older program allocated
+too little and KWin corrupted its heap at every start. `tests/kwin_pair.rs`
+checks both files against `SHA256SUMS`. Portal
+syncs both on every launch to `/usr/local/lib/portal-anland/`
+(`sync_kwin_anland_overlay` in `src/android/proot/setup.rs`); the KWin wrapper
+puts that directory first on `LD_LIBRARY_PATH` and launches its `kwin_wayland`
+for Anland sessions only. QPainter sessions keep using `assets/kwin-debian-arm64`.
 
 To move to a newer lfdevs release, update the tag and commit in `build.sh`,
 rebase the Portal patches onto it, and rebuild.

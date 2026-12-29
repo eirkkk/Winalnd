@@ -259,7 +259,7 @@ See also [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
   stops the old Anland session, waits for the guest worker to exit, then
   rebuilds the backend for the newly selected rootfs. The engine resolves the
   rootfs path live from `runtime-root` (`engine/src/core/config.rs`).
-- **Kali-native KWin packages** (`assets/anland-kali/*6.7.4-96kali1*.deb`) are
+- **Kali-native KWin packages** (`assets/anland-kali/*6.7.4-96kali2*.deb`) are
   built inside a Kali chroot from Kali's `kwin` 6.7.4 sources with the lfdevs
   Ubuntu (`ubuntu/resolute`) Anland packaging/patches, ported to 6.7.4/Qt 6.11.
   `setup_kali.sh` installs them over Kali's stock KWin from the same transaction

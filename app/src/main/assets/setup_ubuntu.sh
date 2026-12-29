@@ -149,7 +149,7 @@ install_kde_plasma_anland() {
 
     echo "INFO: Installing Anland KWin..."
     if ! curl -fL --retry 3 --retry-delay 5 -o /tmp/kwin_anland.zip \
-        https://github.com/eirkkk/Winalnd/releases/download/ubuntu-anland-5.13.4-winland1/kwin_anland-5.13-4_6.6.6-0ubuntu91.zip; then
+        https://github.com/eirkkk/Winalnd/releases/download/ubuntu-anland-5.13.4-winland2/kwin_anland-5.13-4_6.6.6-0ubuntu91.zip; then
         echo "WARN: Anland KWin download failed; keeping existing install"
         return 0
     fi

@@ -5,10 +5,10 @@ Builds the Kali-native Anland KWin `.deb` set shipped in
 
 | Package | Version |
 |---------|---------|
-| kwin-common | 4:6.7.4-96kali1 |
-| kwin-data | 4:6.7.4-96kali1 |
-| kwin-wayland | 4:6.7.4-96kali1 |
-| libkwin6 | 4:6.7.4-96kali1 |
+| kwin-common | 4:6.7.4-96kali2 |
+| kwin-data | 4:6.7.4-96kali2 |
+| kwin-wayland | 4:6.7.4-96kali2 |
+| libkwin6 | 4:6.7.4-96kali2 |
 
 ## How it is built
 

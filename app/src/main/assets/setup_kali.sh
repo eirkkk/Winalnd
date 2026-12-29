@@ -254,7 +254,7 @@ install_kali_anland_stack() {
     install_with_retry unzip curl ca-certificates kde-plasma-desktop plasma-workspace || true
 
     # Install the Kali-built Anland KWin set staged by the APK. Its version
-    # (4:6.7.4-96kali1) outranks Kali's stock kwin (4:6.7.4-2), so apt
+    # (4:6.7.4-96kali2) outranks Kali's stock kwin (4:6.7.4-2), so apt
     # upgrades the stock packages installed above in place.
     if ls /tmp/anland-kali/*.deb >/dev/null 2>&1; then
         echo "INFO: Installing Anland KWin (Kali build)..."

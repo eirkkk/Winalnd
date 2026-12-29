@@ -18,7 +18,7 @@
 #   patches/0002-0019-..., 0003-0020-...  Portal rotation-comeback and
 #     clipboard-on-exit fixes, applied after 0001 in glob order
 #   debian/                               adapted lfdevs packaging
-#     (version 4:6.7.4-96kali1; its patches/ series is kept for reference
+#     (version 4:6.7.4-96kali2; its patches/ series is kept for reference
 #     and stays inert — the 0001 patch above is the applied form)
 set -euo pipefail
 

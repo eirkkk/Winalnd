@@ -15,6 +15,8 @@
 #   patches/0001-anland-port-6.7.4.patch  full ported diff (lfdevs Ubuntu
 #     Anland patches adapted to KWin 6.7.4 / Qt 6.11, incl. the forced
 #     renderable-texture import fix for the Anland layer)
+#   patches/0002-0019-..., 0003-0020-...  Portal rotation-comeback and
+#     clipboard-on-exit fixes, applied after 0001 in glob order
 #   debian/                               adapted lfdevs packaging
 #     (version 4:6.7.4-96kali1; its patches/ series is kept for reference
 #     and stays inert — the 0001 patch above is the applied form)

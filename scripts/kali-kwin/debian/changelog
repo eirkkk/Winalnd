@@ -1,3 +1,10 @@
+kwin (4:6.7.4-96kali2) kali-rolling; urgency=medium
+
+  * [PATCH] backends/anland: Come back quickly to a resized consumer (0019)
+  * [PATCH] backends/anland: Do not crash on exit with a clipboard owner (0020)
+
+ -- Winland <winland@local>  Tue, 29 Dec 2026 09:30:00 +0000
+
 kwin (4:6.7.4-96kali1) kali-rolling; urgency=medium
 
   [ 龟仙人 ]

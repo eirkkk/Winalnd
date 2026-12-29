@@ -109,6 +109,12 @@ jobs:
           done
           echo "quilt series tail:"
           tail -3 kwin-src/debian/patches/series
+          # gbp buildpackage refuses a dirty tree; commit the staging so
+          # the build runs from a clean HEAD (version unchanged).
+          git -C kwin-src add debian/patches
+          git -C kwin-src -c user.email="actions@github.com" \
+            -c user.name="GitHub Actions" \
+            commit -m "Winland patches 0019/0020" --quiet
 
       - name: Build KWin
         run: |

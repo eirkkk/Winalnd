@@ -197,15 +197,15 @@ echo "INFO: Installing GPU drivers (Anland Mesa for Ubuntu resolute)..."
 # Portal's pinned 26.3 KGSL layer. The old lfdevs resolute asset is gone;
 # Portal's 20261222 release ships the matching Debian trixie arm64 tree and
 # is the same build the app binds for the session.
-GPU_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261228/mesa-for-android-container_27.0.0-20261228_debian_trixie_arm64.tar.gz"
-GPU_SHA="a3269a3b3cb8f3bcda531c106f4bbcfd6a821365f83f699dd78c2584c618acc4"
+GPU_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261229/mesa-for-android-container_27.0.0-20261229_debian_trixie_arm64.tar.gz"
+GPU_SHA="53016481ead08264bee81f07c79929036d7f0119c846a203b0f6035487f3be11"
 GPU_TAR="/tmp/anland-mesa.tar.gz"
 GPU_STAMP=/usr/local/lib/winland/mesa-gpu.sha
 # Do not trust DESKTOP_READY here: a previous run could have marked the
 # desktop ready while the Anland Mesa tarball was never applied. KWin then
 # fails with "eglInitialize failed" and the session shows a black screen.
 # Require non-empty core libs (a 0-byte file means a broken/partial extract).
-if [ -s /usr/lib/aarch64-linux-gnu/libgallium-27.0.0-portal20261228.so ] && \
+if [ -s /usr/lib/aarch64-linux-gnu/libgallium-27.0.0-portal20261229.so ] && \
    [ -s /usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so ] && \
    [ -s /usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0 ] && \
    [ -s /usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0 ] && \
@@ -256,7 +256,7 @@ else
             apt-get -yq install libllvm19 libsensors5 libzstd1 libexpat1 libdrm2 \
                 libxcb1 libxcb-randr0 libxcb-dri3-0 libxcb-present0 libxcb-xfixes0 \
                 libgbm1 libegl1 libgl1 libglx-mesa0 libvulkan1 libxcb-keysyms1 || true
-            if [ -s /usr/lib/aarch64-linux-gnu/libgallium-27.0.0-portal20261228.so ] && \
+            if [ -s /usr/lib/aarch64-linux-gnu/libgallium-27.0.0-portal20261229.so ] && \
                [ -s /usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0 ]; then
                 mkdir -p /usr/local/lib/winland
                 printf '%s\n' "$GPU_SHA" > "$GPU_STAMP" 2>/dev/null || true

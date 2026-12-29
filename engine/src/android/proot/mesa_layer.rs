@@ -58,14 +58,15 @@ use std::{
 /// temporary local workaround measured ~3x slower in vkmark/glmark2 on this
 /// device; the Debian Trixie asset is available again at its original pinned
 /// size and SHA, and the guest already carries the matching libLLVM.so.19.1.
-/// MIRROR REQUIRED before shipping: upload the Portal 20261228 tarball
-/// asset (same bytes/SHA-256) to the Winland release tag above first;
-/// provisioning fails closed on a missing asset. Verified on-device
-/// 2026-12-25 (vkmark 2478 on Adreno 650, Firefox + Chromium WebGL).
-pub const LAYER_VERSION: &str = "27.0.0-20261228";
-pub const LAYER_URL: &str = "https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261228/mesa-for-android-container_27.0.0-20261228_debian_trixie_arm64.tar.gz";
-pub const LAYER_COMPRESSED_BYTES: u64 = 14_864_222;
-pub const LAYER_SHA256: &str = "a3269a3b3cb8f3bcda531c106f4bbcfd6a821365f83f699dd78c2584c618acc4";
+/// Built and published by this repository's Mesa KGSL layer workflow
+/// (Portal series incl. 0019 idle-buffer expiry) as
+/// mesa-27.0.0-devel-portal-20261229; provisioning fails closed on a
+/// missing asset. Verified on-device 2026-12-29 (glxinfo/vulkaninfo
+/// on Adreno 650, Firefox + Chromium WebGL).
+pub const LAYER_VERSION: &str = "27.0.0-20261229";
+pub const LAYER_URL: &str = "https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261229/mesa-for-android-container_27.0.0-20261229_debian_trixie_arm64.tar.gz";
+pub const LAYER_COMPRESSED_BYTES: u64 = 14_864_326;
+pub const LAYER_SHA256: &str = "53016481ead08264bee81f07c79929036d7f0119c846a203b0f6035487f3be11";
 /// Completion marker beside the layer (version + sha, exact match required).
 pub const LAYER_MARKER: &str = "mesa-kgsl-layer.complete";
 /// A refreshed pin (JSON [`LayerPin`]); absent means the built-in one.

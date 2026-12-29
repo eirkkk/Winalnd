@@ -126,8 +126,8 @@ fn log_background_memory_accounting() {
     }
     let chosen = background_memory::choose(processes.clone(), room, false);
     let chosen_held: u64 = chosen.iter().map(|process| process.held).sum();
-    log::info!(
-        "background-memory accounting: procs={} would_sleep={} ({} KiB) room_working={} KiB device_total={} KiB available={} KiB graphics={:?} KiB short={}",
+    let summary = format!(
+        "procs={} would_sleep={} ({} KiB) room_working={} KiB device_total={} KiB available={} KiB graphics={:?} KiB short={}",
         processes.len(),
         chosen.len(),
         chosen_held,
@@ -137,6 +137,12 @@ fn log_background_memory_accounting() {
         device.graphics,
         device.short(),
     );
+    log::info!("background-memory accounting: {summary}");
+    // The diagnostics log stream filters most run.rs lines out; keep the
+    // last accounting summary readable for support exports.
+    let diag = std::path::Path::new(crate::core::config::APP_FILES_ROOT).join("diagnostics");
+    let _ = std::fs::create_dir_all(&diag);
+    let _ = std::fs::write(diag.join("background-memory.last"), format!("{summary}\n"));
 }
 
 fn configure_output(backend: &mut crate::android::backend::wayland::WaylandBackend) {
@@ -1701,6 +1707,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
     }
 
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        log_background_memory_accounting();
         self.surface_resumed = false;
         accessibility::set_runtime_active(false);
         ime::reset();

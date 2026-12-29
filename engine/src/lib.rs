@@ -34,6 +34,7 @@ pub mod core {
     pub mod surface_geometry;
     pub mod system_updates;
     pub mod tablet_mode;
+    pub mod touchpad;
     pub mod update_sources;
     pub mod wayland_protocol;
 }

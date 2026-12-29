@@ -40,10 +40,12 @@ apt-get update
 apt-get install -y --no-install-recommends \
   ca-certificates curl dpkg-dev file git patch xz-utils
 
-# --- Kali KWin source (version pinned by the rolling archive) ---
+# --- Kali KWin source (pinned: rolling drift already broke the 0001
+# CMakeLists hunks once, when -3 upstreamed the Qt::Qml links; when
+# bumping the pin, regenerate 0001 against that tree) ---
 WORK=$(mktemp -d)
 cd "$WORK"
-apt-get source kwin
+apt-get source kwin=4:6.7.4-3
 SRC=$(echo kwin-*/)
 cd "$SRC"
 

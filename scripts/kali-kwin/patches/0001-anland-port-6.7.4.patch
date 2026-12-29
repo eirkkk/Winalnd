@@ -4678,15 +4678,6 @@ diff -ruN '--exclude=debian' '--exclude=*.orig' '--exclude=obj-*' '--exclude=.pc
      // for use by the QPA
      InternalInputMethodContext *internalContext() const
      {
-diff -ruN '--exclude=debian' '--exclude=*.orig' '--exclude=obj-*' '--exclude=.pc' a/src/kcms/virtualkeyboard/CMakeLists.txt b/src/kcms/virtualkeyboard/CMakeLists.txt
---- a/src/kcms/virtualkeyboard/CMakeLists.txt	2026-08-04 12:21:52.000000000 +0300
-+++ b/src/kcms/virtualkeyboard/CMakeLists.txt	2026-12-15 07:29:00.399995982 +0300
-@@ -21,4 +21,5 @@
-     KF6::Service
-     KF6::KCMUtilsQuick
-     Qt::DBus
-+    Qt::Qml
- )
 diff -ruN '--exclude=debian' '--exclude=*.orig' '--exclude=obj-*' '--exclude=.pc' a/src/kcms/virtualkeyboard/virtualkeyboard.h b/src/kcms/virtualkeyboard/virtualkeyboard.h
 --- a/src/kcms/virtualkeyboard/virtualkeyboard.h	2026-08-04 12:21:52.000000000 +0300
 +++ b/src/kcms/virtualkeyboard/virtualkeyboard.h	2026-12-15 07:29:00.399995982 +0300
@@ -4699,16 +4690,6 @@ diff -ruN '--exclude=debian' '--exclude=*.orig' '--exclude=obj-*' '--exclude=.pc
  
  #include "virtualkeyboard_interface.h"
  
-diff -ruN '--exclude=debian' '--exclude=*.orig' '--exclude=obj-*' '--exclude=.pc' a/src/kcms/xwayland/CMakeLists.txt b/src/kcms/xwayland/CMakeLists.txt
---- a/src/kcms/xwayland/CMakeLists.txt	2026-08-04 12:21:52.000000000 +0300
-+++ b/src/kcms/xwayland/CMakeLists.txt	2026-12-15 07:40:57.771995708 +0300
-@@ -19,5 +19,6 @@
-     KF6::KCMUtils
-     KF6::KCMUtilsQuick
-     Qt::DBus
-+    Qt::Qml
-     Wayland::Client
- )
 diff -ruN '--exclude=debian' '--exclude=*.orig' '--exclude=obj-*' '--exclude=.pc' a/src/main_wayland.cpp b/src/main_wayland.cpp
 --- a/src/main_wayland.cpp	2026-08-04 12:21:52.000000000 +0300
 +++ b/src/main_wayland.cpp	2026-12-15 06:38:45.579997132 +0300

@@ -308,7 +308,7 @@ done
 # ---------------------------------------------------------------------------
 ANLAND_RELEASE_BASE="https://github.com/eirkkk/Winalnd/releases/download/ubuntu-anland-5.13.4-winland1"
 ANLAND_XWAYLAND_URL="$ANLAND_RELEASE_BASE/xwayland_24.1.10-92_arm64.deb"
-ANLAND_KWIN_URL="$ANLAND_RELEASE_BASE/kwin_anland-5.13-4_6.6.6-0ubuntu91.zip"
+ANLAND_KWIN_URL="https://github.com/eirkkk/Winalnd/releases/download/ubuntu-anland-5.13.4-winland2/kwin_anland-5.13-4_6.6.6-0ubuntu91.zip"
 ANLAND_WESTON_URL="$ANLAND_RELEASE_BASE/weston_anland-5.13-ubuntu-14.0.2-92.zip"
 ANLAND_MUTTER_URL="$ANLAND_RELEASE_BASE/mutter_anland-5.13-50.1-0ubuntu91.zip"
 

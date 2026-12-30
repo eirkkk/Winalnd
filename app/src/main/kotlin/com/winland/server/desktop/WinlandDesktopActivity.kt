@@ -10,6 +10,7 @@ import android.view.WindowManager
 import android.view.MotionEvent
 import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.PointerIcon
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -118,6 +119,8 @@ open class WinlandDesktopActivity : GameActivity() {
         val mode = intent?.getIntExtra("input_mode", 0)?.takeIf { it != 0 }
             ?: getSharedPreferences("winland_prefs", MODE_PRIVATE).getInt("input_mode_mask", 1)
         trackpadActive = mode != 1
+        externalTouchpadActive = mode == 4
+        if (externalTouchpadActive) applyExternalTouchpadCapture()
         exitCxPx = intent?.getFloatExtra("bubble_cx", -1f) ?: -1f
         exitCyPx = intent?.getFloatExtra("bubble_cy", -1f) ?: -1f
         exitDistroId = intent?.getStringExtra("distro_id") ?: "ubuntu"
@@ -247,6 +250,14 @@ open class WinlandDesktopActivity : GameActivity() {
     private var altActive by mutableStateOf(false)
     private var shiftActive by mutableStateOf(false)
     private var trackpadActive by mutableStateOf(false)
+    // Input mode 4 (ExternalTouchpad): a physical Bluetooth touchpad/mouse.
+    // Android pointer capture is held for the whole mode so the system
+    // arrow stays hidden and the device delivers raw relative motion;
+    // only KWin's own cursor is visible and moves.
+    private var externalTouchpadActive = false
+    private var tpAbsLastX = 0f
+    private var tpAbsLastY = 0f
+    private var tpAbsValid = false
     private var clipboardResyncArmed = false
 
     // Trackpad-mode gesture state. The guest cursor is moved with relative
@@ -404,8 +415,11 @@ open class WinlandDesktopActivity : GameActivity() {
         }
     }
 
-    private fun setTrackpadMode(enabled: Boolean) {
+    private fun setInputMode(mode: Int) {
+        val enabled = mode != 1
         trackpadActive = enabled
+        externalTouchpadActive = mode == 4
+        applyExternalTouchpadCapture()
         if (enabled) {
             // A tiny relative nudge makes KWin un-hide and redraw its cursor
             // immediately, without visibly jumping across the desktop.
@@ -415,6 +429,39 @@ open class WinlandDesktopActivity : GameActivity() {
             }, 80)
         }
         releaseOneShotModifiers()
+    }
+
+    /**
+     * Hold Android pointer capture while the external-touchpad mode is
+     * active: the system arrow is hidden (TYPE_NULL icon) and the BT
+     * device streams raw relative deltas, so KWin applies its own
+     * acceleration exactly once — no edge clamping, no double-stepping.
+     * Capture must be re-requested on window focus gain (Android drops
+     * it when the window loses focus).
+     */
+    private fun applyExternalTouchpadCapture() {
+        window.decorView.post {
+            val view = window.decorView
+            if (externalTouchpadActive) {
+                // The hovered view is GameActivity's surface, a decorView
+                // child: hide the system arrow on the whole tree so only
+                // KWin's cursor shows.
+                setPointerIconRecursive(view, PointerIcon.getSystemIcon(this, PointerIcon.TYPE_NULL))
+                if (!view.hasPointerCapture()) {
+                    runCatching { view.requestPointerCapture() }
+                }
+                Log.i("WinlandDesktopActivity", "external touchpad capture=${view.hasPointerCapture()}")
+            } else if (!view.hasPointerCapture()) {
+                setPointerIconRecursive(view, null)
+            }
+        }
+    }
+
+    private fun setPointerIconRecursive(view: android.view.View, icon: PointerIcon?) {
+        view.pointerIcon = icon
+        if (view is android.view.ViewGroup) {
+            for (i in 0 until view.childCount) setPointerIconRecursive(view.getChildAt(i), icon)
+        }
     }
 
     private fun toggleKeyboard() {
@@ -696,7 +743,24 @@ open class WinlandDesktopActivity : GameActivity() {
 
     fun setHighRefreshPreferred(enabled: Boolean) {}
 
-    fun setPointerCaptureWanted(wanted: Boolean) {}
+    fun setPointerCaptureWanted(wanted: Boolean) {
+        // Guest pointer lock (Portal core) and the external-touchpad mode
+        // share the capture: either one keeps it held and the Android
+        // arrow hidden; releasing one must not drop the other's lock.
+        runOnUiThread {
+            val view = window.decorView
+            val effective = wanted || externalTouchpadActive
+            if (effective) {
+                setPointerIconRecursive(view, PointerIcon.getSystemIcon(this, PointerIcon.TYPE_NULL))
+                if (!view.hasPointerCapture()) {
+                    runCatching { view.requestPointerCapture() }
+                }
+            } else {
+                if (!externalTouchpadActive) setPointerIconRecursive(view, null)
+                if (view.hasPointerCapture()) view.releasePointerCapture()
+            }
+        }
+    }
 
     override fun onDestroy() {
         WinlandBatteryBridge.stop(this)
@@ -715,6 +779,7 @@ open class WinlandDesktopActivity : GameActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             applyImmersive("focus")
+            if (externalTouchpadActive) applyExternalTouchpadCapture()
             if (clipboardResyncArmed) WinlandClipboardWatch.resync()
         }
     }
@@ -860,29 +925,63 @@ open class WinlandDesktopActivity : GameActivity() {
     private fun dispatchCaptured(event: MotionEvent): Boolean {
         if (!window.decorView.hasPointerCapture()) return false
         val mouse = event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)
-        if (!mouse && !event.isFromSource(InputDevice.SOURCE_TOUCHPAD)) return false
+        val touchpad = event.isFromSource(InputDevice.SOURCE_TOUCHPAD)
+        if (!mouse && !touchpad) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> {
                 val button = if (event.actionButton == MotionEvent.BUTTON_PRIMARY) 0x110
                     else if (event.actionButton == MotionEvent.BUTTON_SECONDARY) 0x111
                     else if (event.actionButton and 0x4 != 0) 0x112
                     else return false
+                // Press and release travel separately, exactly as the
+                // device sends them: KWin opens its context menu on the
+                // press and keeps it for the release.
                 nativeCapturedButton(button, event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS)
             }
             MotionEvent.ACTION_SCROLL -> nativeCapturedWheel(
                 event.getAxisValue(MotionEvent.AXIS_HSCROLL),
                 event.getAxisValue(MotionEvent.AXIS_VSCROLL)
             )
-            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE ->
-                if (mouse) {
-                    var dx = event.x
-                    var dy = event.y
-                    for (i in 0 until event.historySize) {
-                        dx += event.getHistoricalX(i)
-                        dy += event.getHistoricalY(i)
-                    }
-                    if (dx != 0f || dy != 0f) nativeCapturedMotion(dx, dy)
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE -> {
+                // Raw relative deltas first (latest sample plus every
+                // batched history sample). These are unaccelerated device
+                // counts: KWin accelerates them once, so the cursor
+                // follows the finger steadily with no Android edge clamp
+                // making it stick and jump.
+                var dx = event.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
+                var dy = event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
+                for (i in 0 until event.historySize) {
+                    dx += event.getHistoricalAxisValue(MotionEvent.AXIS_RELATIVE_X, 0, i)
+                    dy += event.getHistoricalAxisValue(MotionEvent.AXIS_RELATIVE_Y, 0, i)
                 }
+                if (dx == 0f && dy == 0f) {
+                    if (mouse) {
+                        // Relative-mouse fallback: event.x/y are the deltas.
+                        dx = event.x
+                        dy = event.y
+                        for (i in 0 until event.historySize) {
+                            dx += event.getHistoricalX(i)
+                            dy += event.getHistoricalY(i)
+                        }
+                    } else if (tpAbsValid) {
+                        // Absolute-touchpad fallback: delta since the
+                        // previous sample, re-anchoring on any implausible
+                        // jump instead of teleporting the guest cursor.
+                        val adx = event.x - tpAbsLastX
+                        val ady = event.y - tpAbsLastY
+                        if (kotlin.math.abs(adx) <= 500f && kotlin.math.abs(ady) <= 500f) {
+                            dx = adx
+                            dy = ady
+                        }
+                    }
+                }
+                if (touchpad) {
+                    tpAbsLastX = event.x
+                    tpAbsLastY = event.y
+                    tpAbsValid = true
+                }
+                if (dx != 0f || dy != 0f) nativeCapturedMotion(dx, dy)
+            }
         }
         return true
     }
@@ -926,7 +1025,7 @@ open class WinlandDesktopActivity : GameActivity() {
         @JvmStatic
         fun applyInputMode(mode: Int) {
             liveActivity?.apply {
-                window.decorView.post { setTrackpadMode(mode != 1) }
+                window.decorView.post { setInputMode(mode) }
             }
         }
 

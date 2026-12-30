@@ -170,6 +170,7 @@ PROD_C := \
     $(SRC_T)/src/shm.c \
     $(SRC_T)/src/stats.c \
     $(SRC_T)/src/dri.c \
+    $(SRC_T)/src/lane.c \
     $(SRC_T)/src/signal_shadow.c \
     $(SRC_T)/src/syscalls_socket.c \
     $(SRC_T)/src/usercopy.c \

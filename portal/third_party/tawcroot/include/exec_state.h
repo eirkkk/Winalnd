@@ -110,7 +110,9 @@ extern "C" {
  * of re-opening every bind source on every guest exec (an openat, a
  * dup into the reserved zone and a close per bind: ~150 syscalls per
  * exec in a desktop session's ~50 binds). 0 = re-open by path. */
-#define TAWCROOT_EXEC_STATE_VERSION 18
+/* v19: fast-core lane (lane.h): lane_mask to restore after the exec,
+ * lane_fd_plus_one/lane_parallel adopted by the new image. */
+#define TAWCROOT_EXEC_STATE_VERSION 19
 
 /* bind_ro[] byte layout (exec state and supervisor args). */
 #define TAWCROOT_BIND_FLAG_RO        0x1
@@ -177,6 +179,10 @@ typedef struct {
 	uint32_t proctitle_off;
 	/* v9: pinned executable fd + 1; zero means open by path. */
 	uint32_t executable_fd_plus_one;
+	/* v19: affinity mask to restore; zero means none was changed. */
+	uint64_t lane_mask;
+	uint32_t lane_fd_plus_one;
+	uint32_t lane_parallel;
 	/* v11: pseudo-fd-bind anchor — the O_PATH fd of the KERNEL root
 	 * backing /proc/self/fd/N file binds (path.c). The fd itself is
 	 * non-CLOEXEC and inherited verbatim through the execveat, same
@@ -250,6 +256,9 @@ typedef struct {
 	struct tawc_namespace namespaces;
 	const char  *proctitle;      /* may be NULL (v7; commit() argv[0]) */
 	uint32_t executable_fd_plus_one;
+	uint64_t lane_mask;
+	uint32_t lane_fd_plus_one;
+	uint32_t lane_parallel;
 	uint32_t kern_root_fd_plus_one;
 	const char *stats_path;      /* may be NULL */
 	uint32_t dri_identity;
@@ -274,6 +283,9 @@ typedef struct {
 	const struct tawc_namespace *namespaces;
 	const char        *proctitle;       /* may be NULL */
 	uint32_t executable_fd_plus_one;
+	uint64_t lane_mask;
+	uint32_t lane_fd_plus_one;
+	uint32_t lane_parallel;
 	uint32_t kern_root_fd_plus_one;
 	const char *stats_path;      /* may be NULL */
 	uint32_t dri_identity;

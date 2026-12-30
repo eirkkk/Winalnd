@@ -13,6 +13,7 @@
 #include "exec_state.h"
 #include "identity.h"
 #include "io.h"
+#include "lane.h"
 #include "linkstore.h"
 #include "loader_elf.h"
 #include "loader_exec.h"
@@ -139,6 +140,7 @@ static long classify_loadable(int fd, int depth, size_t *title_extra,
 static long prepare(const char *path, int argc,
                                    const char *const *argv,
 	                                   const char *const *envp, int *executable_fd,
+                                       uint64_t *lane_mask,
                                        struct prepare_scratch *scratch)
 {
 	if (!path || !argv || !envp || argc < 0) return TAWC_EINVAL;
@@ -211,6 +213,10 @@ static long prepare(const char *path, int argc,
 		if (flags < 0) return flags;
 	}
 
+	/* The program can start. Take a fast core now, so that the rest of
+	 * this runs there too. */
+	*lane_mask = tawcroot_lane_enter_exec();
+
 	/* (2) Create a non-CLOEXEC memfd. !CLOEXEC is required so the fd
 	 * survives the upcoming execveat into our own re-exec. */
 	long mfd = tawc_memfd_create("tawcroot-exec-state", 0);
@@ -232,6 +238,9 @@ static long prepare(const char *path, int argc,
 	int *shm_fd_arr = scratch->shm_fd;
 	tawcroot_exec_state_extras extras = { 0 };
 	extras.executable_fd_plus_one = (uint32_t)*executable_fd + 1;
+	extras.lane_mask = *lane_mask;
+	extras.lane_fd_plus_one = tawcroot_lane_fd_plus_one();
+	extras.lane_parallel = tawcroot_lane_parallel();
 	extras.kern_root_fd_plus_one  = (uint32_t)(tawcroot_pseudo_root_get() + 1);
 
 	/* Virtual identity survives execve (fork inherits it for free;
@@ -458,9 +467,13 @@ long tawcroot_exec_handler_prepare(const char *path, int argc,
 	if (tawc_loader_mmap_is_err((uintptr_t)mapping)) return mapping;
 	struct prepare_scratch *scratch = (void *)(uintptr_t)mapping;
 	int executable_fd = -1;
-	long result = prepare(path, argc, argv, envp, &executable_fd, scratch);
+	uint64_t lane_mask = 0;
+	long result = prepare(path, argc, argv, envp, &executable_fd, &lane_mask, scratch);
 	tawc_munmap(scratch, sizeof *scratch);
-	if (result < 0 && executable_fd >= 0) tawc_close(executable_fd);
+	if (result < 0) {
+		tawcroot_lane_leave(lane_mask);
+		if (executable_fd >= 0) tawc_close(executable_fd);
+	}
 	return result;
 }
 
@@ -599,11 +612,16 @@ long tawcroot_exec_handler_commit(int mfd)
 	/* Read ownership before commit closes the state on an error. On
 	 * success the new loader consumes the pinned executable instead. */
 	uint32_t fd_plus_one = 0;
+	uint64_t lane_mask = 0;
 	long n = tawc_pread64(mfd, &fd_plus_one, sizeof fd_plus_one,
 		offsetof(tawcroot_exec_state_header, executable_fd_plus_one));
+	long ln = tawc_pread64(mfd, &lane_mask, sizeof lane_mask,
+		offsetof(tawcroot_exec_state_header, lane_mask));
+	if (ln != (long)sizeof lane_mask) lane_mask = 0;
 	int fd = n == sizeof fd_plus_one && fd_plus_one && fd_plus_one <= 0x80000000U
 	         ? (int)(fd_plus_one - 1) : -1;
 	long result = commit(mfd);
+	tawcroot_lane_leave(lane_mask);
 	if (fd >= 0) tawc_close(fd);
 	return result;
 }

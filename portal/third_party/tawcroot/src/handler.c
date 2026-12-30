@@ -21,12 +21,15 @@
 #include <ucontext.h>
 #include <sys/syscall.h>
 
+#include <linux/sched.h>
 #include <linux/seccomp.h>
 
 #include "arch.h"
 #include "chroot.h"
+#include "filter_build.h"
 #include "handler.h"
 #include "io.h"
+#include "lane.h"
 #include "raw_sys.h"
 #include "dispatch.h"
 #include "errno_neg.h"
@@ -197,6 +200,14 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext)
 	 * delivering TRAPs we didn't ask for. The call goes through the
 	 * rescue wrapper (rescue.h), which owns the lazy DAC-override
 	 * retry. Only virtual root needs a slot to record paths. */
+	if (tawcroot_lane_held) tawcroot_lane_wake();
+	if (args.nr == TAWC_SYS_clone && (args.a & CLONE_VM)) {
+		/* The child would run on this frame while its parent is
+		 * suspended, so the guest makes the call itself. */
+		tawcroot_lane_vfork();
+		tawcroot_arch_repeat(uc, args.a | TAWCROOT_VFORK_MARK);
+		resume_context(uc);
+	}
 	long rv = tawcroot_fs_sync();
 	if (!rv) rv = tawcroot_dispatch_call(&args, uc);
 #ifdef TAWCROOT_TRACE
@@ -221,6 +232,19 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext)
 #endif
 	tawcroot_arch_write_return(uc, rv);
 	resume_context(uc);
+}
+
+long tawcroot_waiting_syscall(const ucontext_t *uc, long nr, long a, long b,
+			      long c, long d)
+{
+	uint64_t guest = *(const uint64_t *)&uc->uc_sigmask &
+			 ~((uint64_t)1 << (SIGSYS - 1));
+	uint64_t ours;
+	TAWC_RAW(TAWC_SYS_rt_sigprocmask, SIG_SETMASK, (long)&guest,
+		 (long)&ours, 8, 0, 0);
+	long rv = TAWC_RAW(nr, a, b, c, d, 0, 0);
+	TAWC_RAW(TAWC_SYS_rt_sigprocmask, SIG_SETMASK, (long)&ours, 0, 8, 0, 0);
+	return rv;
 }
 
 #ifdef TAWCROOT_TESTHOST

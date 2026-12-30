@@ -1274,7 +1274,7 @@ private fun SettingsPanel(
                             )
                             Spacer(Modifier.width(12.dp))
                             Text(
-                                text = "${mode.name} Mode",
+                                text = "${mode.label} Mode",
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                             )
@@ -1283,9 +1283,9 @@ private fun SettingsPanel(
                                 imageVector = when (mode) {
                                     MainViewModel.InputMode.Touch -> Icons.Default.TouchApp
                                     MainViewModel.InputMode.Trackpad -> Icons.Default.Laptop
-                                    MainViewModel.InputMode.Mouse -> Icons.Default.Mouse
+                                    MainViewModel.InputMode.ExternalTouchpad -> Icons.Default.Mouse
                                 },
-                                contentDescription = "${mode.name} mode",
+                                contentDescription = "${mode.label} mode",
                                 tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp)
                             )

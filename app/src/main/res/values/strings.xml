@@ -74,7 +74,7 @@
     <!-- Input Mode -->
     <string name="mode_touch">Touch Mode</string>
     <string name="mode_trackpad">Trackpad Mode</string>
-    <string name="mode_mouse">Mouse Mode</string>
+    <string name="mode_touchpad">Touchpad Mode</string>
 
     <!-- Logs -->
     <string name="live_logs">Live Logs</string>

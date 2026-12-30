@@ -75,10 +75,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         RUN
     }
 
-    enum class InputMode(val value: Int) {
-        Touch(1),
-        Trackpad(2),
-        Mouse(4);
+    enum class InputMode(val value: Int, val label: String) {
+        Touch(1, "Touch"),
+        Trackpad(2, "Trackpad"),
+        // Value 4: the external Bluetooth touchpad/mouse path
+        // (DisplayActivity SOURCE_MOUSE handling). Labelled "Touchpad"
+        // in the dashboard; the on-screen finger trackpad stays 2.
+        ExternalTouchpad(4, "Touchpad");
 
         companion object {
             fun fromValue(v: Int): InputMode = entries.find { it.value == v } ?: Touch

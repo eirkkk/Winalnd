@@ -1391,9 +1391,10 @@ class DisplayActivity : ComponentActivity() {
 
             val actionMasked = event.actionMasked
 
-            // BT mouse click: only in Mouse mode. Detect which button was pressed.
-            val mouseMode = cachedInputModeMask == 4
-            if (mouseMode && event.isFromSource(InputDevice.SOURCE_MOUSE) && NativeBridge.isLoaded()) {
+            // BT external touchpad click: only in Touchpad mode (value 4).
+            // Android reports BT touchpads/mice as SOURCE_MOUSE.
+            val touchpadMode = cachedInputModeMask == 4
+            if (touchpadMode && event.isFromSource(InputDevice.SOURCE_MOUSE) && NativeBridge.isLoaded()) {
                 val i = event.actionIndex
                 val x = event.getX(i)
                 val y = event.getY(i)
@@ -1619,8 +1620,8 @@ class DisplayActivity : ComponentActivity() {
             if (!holder.surface.isValid || !NativeBridge.isLoaded()) {
                 return super.onGenericMotionEvent(event)
             }
-            val mouseMode = cachedInputModeMask == 4
-            if (!mouseMode) return super.onGenericMotionEvent(event)
+            val touchpadMode = cachedInputModeMask == 4
+            if (!touchpadMode) return super.onGenericMotionEvent(event)
             if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
                 when (event.actionMasked) {
                     android.view.MotionEvent.ACTION_HOVER_MOVE -> {

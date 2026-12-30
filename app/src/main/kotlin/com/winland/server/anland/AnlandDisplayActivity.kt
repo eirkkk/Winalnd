@@ -105,7 +105,7 @@ class AnlandDisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         // Input modes, shared with the dashboard through "input_mode_mask".
         private const val MODE_TOUCH = 1
         private const val MODE_TRACKPAD = 2
-        private const val MODE_MOUSE = 4
+        private const val MODE_EXTERNAL_TOUCHPAD = 4
 
         /** Touch slots the guest compositor keeps for wl_touch (Android's own
          *  pointer limit); ids are recycled inside this range. */
@@ -396,7 +396,7 @@ class AnlandDisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         return true
     }
 
-    // --- mouse / trackpad modes -------------------------------------------
+    // --- external-touchpad / trackpad modes -------------------------------
 
     private fun cycleInputMode() {
         // The bar button toggles the two pointer paths: direct touch (native on
@@ -484,7 +484,7 @@ class AnlandDisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     /**
-     * Mouse mode: the finger is the left button — press on touch-down, move to
+     * External touchpad mode (value 4): the finger is the left button — press on touch-down, move to
      * drag, release on lift. Trackpad mode: a tap clicks, a long press (or a
      * quick tap-then-move) drags, two fingers scroll, a two-finger tap is a
      * right click.

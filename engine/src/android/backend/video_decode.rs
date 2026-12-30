@@ -293,6 +293,13 @@ fn spawn_daemon() {
             let started = Instant::now();
             let mut command = Command::new(&binary);
             command
+                // ByteBuffer output, not the ImageReader surface: on this
+                // KGSL gralloc stack the ImageReader pool allocation
+                // (YCrCb_420_SP + CPU_READ_OFTEN|HW_DECODER) fails with
+                // GraphicBufferAllocator error 1 for every resolution,
+                // which starves vaSyncSurface. Buffer output decodes
+                // through MediaCodec buffers with no GraphicBuffers.
+                .env("TERMUX_VA_OUTPUT", "buffer")
                 .arg("--sock")
                 .arg(&dir)
                 .stdin(Stdio::null())

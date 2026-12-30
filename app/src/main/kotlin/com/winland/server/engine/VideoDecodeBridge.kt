@@ -155,7 +155,12 @@ class VideoDecodeBridge(private val context: Context) {
         while (running) {
             val startedAt = System.currentTimeMillis()
             try {
+                // ByteBuffer output (TERMUX_VA_OUTPUT=buffer): the
+                // ImageReader surface pool fails GraphicBuffer allocation
+                // on this KGSL gralloc for every resolution, starving
+                // vaSyncSurface; buffer output needs no GraphicBuffers.
                 val proc = ProcessBuilder(binary.absolutePath, "--sock", socketDir.absolutePath)
+                    .also { it.environment()["TERMUX_VA_OUTPUT"] = "buffer" }
                     .redirectErrorStream(true)
                     .start()
                 process = proc

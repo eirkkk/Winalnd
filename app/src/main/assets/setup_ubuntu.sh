@@ -1829,6 +1829,22 @@ echo "INFO: audio/camera guest clients ready"
 # Portal's Rust engine only promotes a rootfs it can prove is an installed
 # runtime. The Debian image ships these markers; the bare ubuntu-base tarball
 # does not, so write them after all packages succeed.
+
+# Winland: Dragon Player cannot play on the guest Wayland compositor —
+# its QtQuick GL context fails on Wayland-EGL (the wl_shm fallback pools
+# are then rejected, leaving a black hung window) and FFmpeg VAAPI
+# hardware decode fails against the KGSL device. Route it through
+# XWayland with software decode, which plays correctly. /usr/local/bin
+# precedes /usr/bin in the session PATH, so the desktop file's
+# `Exec=dragon` picks this wrapper up.
+if [ -x /usr/bin/dragon ]; then
+    cat > /usr/local/bin/dragon <<'EOF'
+#!/bin/sh
+exec env QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-xcb} QT_FFMPEG_DECODING_HW_DEVICE_TYPES= /usr/bin/dragon "$@"
+EOF
+    chmod 0755 /usr/local/bin/dragon
+fi
+
 PORTAL_VERSION="ubuntu26-arm64-$(date +%Y.%m.%d)"
 PORTAL_DIGEST=$(sha256sum /etc/os-release | awk '{print $1}')
 # lfdevs' Anland KWin for resolute links a few Debian-trixie sonames that

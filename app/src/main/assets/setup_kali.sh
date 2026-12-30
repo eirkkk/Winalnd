@@ -381,6 +381,21 @@ if [ "$(id -u winland 2>/dev/null)" = "1000" ] && ! grep -q '^desktop:' /etc/pas
     chmod 0755 /home/desktop || true
 fi
 
+# Winland: Dragon Player cannot play on the guest Wayland compositor —
+# its QtQuick GL context fails on Wayland-EGL (the wl_shm fallback pools
+# are then rejected, leaving a black hung window) and FFmpeg VAAPI
+# hardware decode fails against the KGSL device. Route it through
+# XWayland with software decode, which plays correctly. /usr/local/bin
+# precedes /usr/bin in the session PATH, so the desktop file's
+# `Exec=dragon` picks this wrapper up.
+if [ -x /usr/bin/dragon ]; then
+    cat > /usr/local/bin/dragon <<'EOF'
+#!/bin/sh
+exec env QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-xcb} QT_FFMPEG_DECODING_HW_DEVICE_TYPES= /usr/bin/dragon "$@"
+EOF
+    chmod 0755 /usr/local/bin/dragon
+fi
+
 # Portal's Rust engine only promotes a rootfs it can prove is an installed
 # runtime. The bare Kali tarball does not carry these markers, so write
 # them after all packages succeed (same shape as setup_ubuntu.sh).

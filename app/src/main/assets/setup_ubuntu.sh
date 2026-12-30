@@ -1832,16 +1832,17 @@ echo "INFO: audio/camera guest clients ready"
 
 # Winland: Dragon Player cannot play on the guest Wayland compositor —
 # its QtQuick GL context fails on Wayland-EGL (the wl_shm fallback pools
-# are then rejected, leaving a black hung window) and FFmpeg VAAPI
-# hardware decode fails against the KGSL device. Route it through
-# XWayland with software decode, which plays correctly. /usr/local/bin
-# precedes /usr/bin in the session PATH, so the desktop file's
-# `Exec=dragon` picks this wrapper up.
+# are then rejected, leaving a black hung window). Route it through
+# XWayland. Hardware decode uses FFmpeg VAAPI on the termux-va bridge
+# (the daemon runs in ByteBuffer output mode; ImageReader surface
+# allocation fails on this KGSL gralloc). /usr/local/bin precedes
+# /usr/bin in the session PATH, so the desktop file's `Exec=dragon`
+# picks this wrapper up.
 if [ -x /usr/bin/dragon ]; then
     cat > /usr/local/bin/dragon <<'EOF'
 #!/bin/sh
-# Winland Dragon wrapper: XWayland + software FFmpeg decode (see setup
-# scripts). Local files are played from a temp copy on the rootfs tmpfs:
+# Winland Dragon wrapper: XWayland + VAAPI FFmpeg decode (termux-va
+# bridge; see setup scripts). Local files are played from a temp copy on the rootfs tmpfs:
 # EOS seeks on the FUSE-backed ~/Storage bind fail with EIO in
 # QtMultimedia ("Input/output error" banner and a cleared frame).
 file=""
@@ -1855,13 +1856,13 @@ done
 if [ "$count" = "1" ] && [ -f "$file" ]; then
   tmpdir=$(mktemp -d /tmp/dragon-winland.XXXXXX 2>/dev/null) && cp "$file" "$tmpdir/$(basename "$file")" 2>/dev/null
   if [ -n "$tmpdir" ] && [ -f "$tmpdir/$(basename "$file")" ]; then
-    env QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-xcb} QT_FFMPEG_DECODING_HW_DEVICE_TYPES= /usr/bin/dragon "$tmpdir/$(basename "$file")"
+    env QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-xcb} QT_FFMPEG_DECODING_HW_DEVICE_TYPES=vaapi /usr/bin/dragon "$tmpdir/$(basename "$file")"
     rc=$?
     rm -rf "$tmpdir"
     exit $rc
   fi
 fi
-exec env QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-xcb} QT_FFMPEG_DECODING_HW_DEVICE_TYPES= /usr/bin/dragon "$@"
+exec env QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-xcb} QT_FFMPEG_DECODING_HW_DEVICE_TYPES=vaapi /usr/bin/dragon "$@"
 EOF
     chmod 0755 /usr/local/bin/dragon
 fi

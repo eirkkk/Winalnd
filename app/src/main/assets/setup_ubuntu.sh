@@ -1840,6 +1840,27 @@ echo "INFO: audio/camera guest clients ready"
 if [ -x /usr/bin/dragon ]; then
     cat > /usr/local/bin/dragon <<'EOF'
 #!/bin/sh
+# Winland Dragon wrapper: XWayland + software FFmpeg decode (see setup
+# scripts). Local files are played from a temp copy on the rootfs tmpfs:
+# EOS seeks on the FUSE-backed ~/Storage bind fail with EIO in
+# QtMultimedia ("Input/output error" banner and a cleared frame).
+file=""
+count=0
+for a in "$@"; do
+  case "$a" in
+    -*) ;;
+    *) count=$((count + 1)); file="$a" ;;
+  esac
+done
+if [ "$count" = "1" ] && [ -f "$file" ]; then
+  tmpdir=$(mktemp -d /tmp/dragon-winland.XXXXXX 2>/dev/null) && cp "$file" "$tmpdir/$(basename "$file")" 2>/dev/null
+  if [ -n "$tmpdir" ] && [ -f "$tmpdir/$(basename "$file")" ]; then
+    env QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-xcb} QT_FFMPEG_DECODING_HW_DEVICE_TYPES= /usr/bin/dragon "$tmpdir/$(basename "$file")"
+    rc=$?
+    rm -rf "$tmpdir"
+    exit $rc
+  fi
+fi
 exec env QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-xcb} QT_FFMPEG_DECODING_HW_DEVICE_TYPES= /usr/bin/dragon "$@"
 EOF
     chmod 0755 /usr/local/bin/dragon

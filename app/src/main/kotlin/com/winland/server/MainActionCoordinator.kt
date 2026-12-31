@@ -66,8 +66,16 @@ class MainActionCoordinator(
                 if (result.success) {
                     viewModel.setActiveDistro(distro.id)
                     viewModel.refreshChrootRuntimeState()
-                    viewModel.updateDistroStage(distro.id, "setup")
-                    showToast("Download + extract complete. Press Setup.", false)
+                    // Sealed prebuilt images promote straight to installed
+                    // during extraction: offer Run, not the Setup pass.
+                    val prebuiltReady = ChrootInstaller.getChrootStatus(appContext, distro.id).installed
+                    if (prebuiltReady) {
+                        viewModel.updateDistroStage(distro.id, "ready")
+                        showToast("Prebuilt image ready. Press Run.", false)
+                    } else {
+                        viewModel.updateDistroStage(distro.id, "setup")
+                        showToast("Download + extract complete. Press Setup.", false)
+                    }
                 } else {
                     viewModel.updateDistroStage(distro.id, "Download/Extract failed; retry install")
                     if (result.failurePhase == DownloadAndExtractRootfsUseCase.FailurePhase.EXTRACT) {

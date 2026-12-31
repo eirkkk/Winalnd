@@ -71,6 +71,44 @@ object ChrootInstaller {
         }
     }
 
+    /**
+     * True when [rootfsDir] is a sealed prebuilt image (built by
+     * scripts/build-distro-image.sh): the Portal completion/version
+     * markers, the Winland image manifest, and the desktop binaries are
+     * all baked in, so the first-run on-device setup pass is unnecessary.
+     */
+    fun isPrebuiltSealedImage(rootfsDir: File): Boolean {
+        val versionMarker = File(rootfsDir, "etc/portal-runtime-version")
+        return File(rootfsDir, ".portal-runtime-complete").isFile &&
+            File(rootfsDir, "etc/winland-image.json").isFile &&
+            versionMarker.isFile && versionMarker.length() > 0 &&
+            File(rootfsDir, "usr/bin/kwin_wayland").exists() &&
+            File(rootfsDir, "usr/bin/startplasma-wayland").exists()
+    }
+
+    /**
+     * Marks a freshly extracted sealed image as installed (host-side
+     * marker + setup version stamp) so the dashboard offers Run directly.
+     * Returns false for bare/base rootfs downloads, which still need the
+     * classic Setup pass. Idempotent.
+     */
+    fun promotePrebuiltImage(context: Context, distroId: String): Boolean {
+        val rootfsDir = File(context.getUnifiedRootfsDir(distroId))
+        if (!isPrebuiltSealedImage(rootfsDir)) return false
+        val filesDir = context.getUnifiedFilesDir()
+        val installedMarker = File("$filesDir/profileInstalled/${getMarkerInstalled(distroId)}")
+        return try {
+            installedMarker.parentFile?.mkdirs()
+            if (!installedMarker.exists()) installedMarker.writeText("prebuilt")
+            stampSetupVersion(context, distroId)
+            _logFlow.tryEmit("INFO: prebuilt sealed $distroId image detected; skipping on-device setup")
+            true
+        } catch (error: Exception) {
+            _logFlow.tryEmit("ERROR: failed to promote prebuilt $distroId image: ${error.message}")
+            false
+        }
+    }
+
     data class ChrootStatus(
         val installed: Boolean,
         val ready: Boolean,
@@ -376,6 +414,15 @@ object ChrootInstaller {
 
             if (!extractedMarker.exists() || !hasExtractedRootfsLayout(rootfsDir)) {
                 return Result.failure(IllegalStateException("rootfs is not extracted; press Install first"))
+            }
+
+            // Fresh sealed prebuilt image (no host install marker yet):
+            // everything setup would do is already baked in, so promote
+            // and return instead of running the multi-hour guest setup.
+            // Existing installs keep the full pass: the APK-update flow
+            // (isSetupUpdatePending) relies on it to land new fixes.
+            if (!installedMarker.exists() && promotePrebuiltImage(context, distroId)) {
+                return Result.success(Unit)
             }
 
             val setupName = "setup_${distroId}.sh"

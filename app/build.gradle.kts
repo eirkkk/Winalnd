@@ -22,8 +22,8 @@ android {
         applicationId = "com.winland.server"
         minSdk = 26
         targetSdk = 34
-        versionCode = 20916
-        versionName = "2.9.16"
+        versionCode = 20917
+        versionName = "2.9.17"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

@@ -82,7 +82,7 @@ if [ ! -e "$ROOTFS/etc/os-release" ]; then
             $SUDO cp -a "${children[0]}/." "$unwrap_tmp/"
             $SUDO rm -rf "${children[0]}"
             $SUDO cp -a "$unwrap_tmp/." "$ROOTFS/"
-            rm -rf "$unwrap_tmp"
+            $SUDO rm -rf "$unwrap_tmp"
         fi
     fi
 fi

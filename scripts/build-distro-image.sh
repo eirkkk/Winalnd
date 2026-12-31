@@ -202,6 +202,10 @@ if [ -n "$MESA_URL_PIN" ] && [ -n "$MESA_SHA_PIN" ]; then
 else
     echo "WARN: could not parse pinned Mesa URL/SHA from setup script; skipping repair" >&2
 fi
+# rm first: a guest package may have replaced resolv.conf with an
+# absolute symlink into the guest /run, which tee would follow to a
+# nonexistent host path.
+$SUDO rm -f "$ROOTFS/etc/resolv.conf"
 printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\nnameserver 9.9.9.9\n' | $SUDO tee "$ROOTFS/etc/resolv.conf" >/dev/null
 guest_bash() {
     $SUDO chroot "$ROOTFS" /usr/bin/env -i HOME=/root PATH="$GUEST_PATH" DEBIAN_FRONTEND=noninteractive /bin/bash -c "$1"

@@ -15,7 +15,9 @@ object DistroCatalog {
             id = "ubuntu",
             name = "Ubuntu 26.04 (Prebuilt)",
             description = "Prebuilt Ubuntu 26.04 ARM64 image: KDE Plasma, Anland KWin/XWayland, Mesa KGSL, Firefox",
-            url = "https://github.com/eirkkk/Winalnd/releases/download/distro-ubuntu-v2.9.15-20261231/winland-ubuntu-v2.9.15-20261231-arm64.tar.zst"
+            url = "https://github.com/eirkkk/Winalnd/releases/download/distro-ubuntu-v2.9.15-20261231/winland-ubuntu-v2.9.15-20261231-arm64.tar.zst",
+            sha256 = "c639980e6d584377b020cff072adb6505158112ce89d5639c1cee3e565bb9410",
+            sizeBytes = 1237547950L
         ),
         LinuxDistro(
             id = "kali",

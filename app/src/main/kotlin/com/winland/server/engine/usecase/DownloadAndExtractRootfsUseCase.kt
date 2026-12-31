@@ -53,7 +53,13 @@ class DownloadAndExtractRootfsUseCase(
             android.util.Log.i("WinlandDownloader", "Reusing downloaded archive: ${targetFile.absolutePath}")
             true
         } else {
-            DownloadManager.downloadRootfs(distro.url, targetFile, onProgress)
+            DownloadManager.downloadRootfs(
+                distro.url,
+                targetFile,
+                onProgress,
+                expectedSize = distro.sizeBytes,
+                expectedSha256 = expectedSha
+            )
         }
         if (!downloaded) {
             return Result(success = false, failurePhase = FailurePhase.DOWNLOAD)

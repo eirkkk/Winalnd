@@ -169,6 +169,12 @@ install_mesa_263() {
     extracted=0
     tar -xzf "$MESA_TAR" -C / && extracted=1
     if [ "$extracted" != 1 ]; then
+        # One retry: tar under proot/qemu occasionally aborts mid-extract
+        # leaving a partial tree; a rerun overwrites cleanly.
+        echo "WARN: Mesa extract failed; retrying once..."
+        if tar -xzf "$MESA_TAR" -C /; then extracted=1; fi
+    fi
+    if [ "$extracted" != 1 ]; then
         echo "WARN: Mesa extract failed"
         return 0
     fi

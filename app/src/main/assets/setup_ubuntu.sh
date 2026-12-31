@@ -245,6 +245,13 @@ else
             else
                 tar -xf "$GPU_TAR" -C / && extracted=1
             fi
+            if [ "$extracted" != 1 ]; then
+                # One retry: tar under proot/qemu occasionally aborts
+                # mid-extract leaving a partial tree; a rerun overwrites.
+                echo "WARN: mesa tarball extract failed; retrying once..."
+                if tar -xzf "$GPU_TAR" -C /; then extracted=1;
+                elif tar -xf "$GPU_TAR" -C /; then extracted=1; fi
+            fi
             [ "$extracted" = 1 ] || echo "WARN: mesa tarball extract failed"
             rm -f "$GPU_TAR"
             ldconfig || true
@@ -551,8 +558,13 @@ Pin: origin packages.mozilla.org
 Pin-Priority: 1001
 EOF_MOZPIN
 else
-    echo "WARN: Mozilla repo key download failed; skipping the Mozilla source"
-    rm -f /etc/apt/sources.list.d/mozilla.list
+    echo "WARN: Mozilla repo key download failed"
+    # Keep a pre-staged source/keyring (CI builder fetches host-side) if
+    # one is already in place; only skip the repo with no key at all.
+    if [ ! -s /etc/apt/keyrings/packages.mozilla.org.gpg ]; then
+        echo "WARN: no Mozilla key available; skipping the Mozilla source"
+        rm -f /etc/apt/sources.list.d/mozilla.list
+    fi
 fi
 rm -f /tmp/mozilla-key.asc.part
 apt-get update || true

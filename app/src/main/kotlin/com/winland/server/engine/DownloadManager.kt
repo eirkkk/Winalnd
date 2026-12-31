@@ -1,6 +1,7 @@
 package com.winland.server.engine
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -272,10 +273,19 @@ object DownloadManager {
                                         }
                                         emit(force = true)
                                         val inputStream = response.body!!.byteStream()
+                                        // The block reads the body through a blocking
+                                        // InputStream, so a cancelled parent (e.g.
+                                        // Activity destroy) is only noticed at a
+                                        // suspension point. Check the job each
+                                        // iteration so the download stops with
+                                        // the Activity instead of continuing as
+                                        // an orphan.
+                                        val downloadJob = coroutineContext[Job]
                                         FileOutputStream(tempFile, append).use { output ->
                                             val buffer = ByteArray(8192)
                                             var bytesRead: Int
                                             while (true) {
+                                                if (downloadJob != null && !downloadJob.isActive) break
                                                 bytesRead = inputStream.read(buffer)
                                                 if (bytesRead == -1) break
                                                 output.write(buffer, 0, bytesRead)

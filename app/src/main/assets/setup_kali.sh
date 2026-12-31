@@ -418,6 +418,66 @@ EOF
     chmod 0755 /usr/local/bin/dragon
 fi
 
+# --- Chromium wrapper (optional browser, same as Ubuntu) -------------------
+# Chromium is not bundled (Firefox above is the shipped browser), but the
+# wrapper + wayland-ime drop-in stay baked so a later user
+# `apt-get install chromium` works immediately under proot/Wayland.
+# Chromium's own sandbox needs user and PID namespaces. The kernel here lacks
+# them, and the guest engine emulates them rather than providing them, so
+# /proc/self/ns/user is missing and Chromium refuses to start unless
+# --no-sandbox is passed. A wrapper in /usr/local/bin (higher PATH priority
+# than /usr/bin) adds the flag only when the namespace really is absent, so a
+# future image that does provide it keeps the sandbox.
+cat > /usr/local/bin/chromium <<'EOF_CHROMIUM'
+#!/bin/sh
+[ -x /usr/bin/chromium ] || { echo "chromium is not installed" >&2; exit 127; }
+# Winland: proot has no user/PID namespaces and no DRM render node, and
+# Chromium's ProcessSingleton fails when TMPDIR points at the bind-mounted
+# /tmp, so redirect temp files into the guest home.
+export TMPDIR=/home/winland
+export DISPLAY=:0
+# Xwayland writes a fresh MIT cookie file on every boot. The alphabetically
+# first match belongs to an old session and the server rejects it with
+# "Authorization required" (which also killed ANGLE/GL init), so prefer the
+# copy the session publishes, then the newest file.
+if [ -f "$HOME/.Xauthority" ]; then
+    export XAUTHORITY="$HOME/.Xauthority"
+else
+    newest=$(ls -t /tmp/winland-runtime/winland/xauth_* 2>/dev/null | head -1)
+    [ -n "$newest" ] && export XAUTHORITY="$newest"
+fi
+# Winland: force X11 (Xwayland). /usr/bin/chromium is replaced per boot by
+# the Winland wrapper, which adds --ozone-platform=x11 --disable-gpu-sandbox
+# and keeps hardware WebGL on Mesa; only --no-sandbox is mandatory here.
+set -- --no-sandbox --disable-dev-shm-usage "$@"
+# A ProcessSingleton lock left by a crashed run is unreadable when it is
+# owned by another user, and Chromium then refuses to start with
+# "Failed to create .../SingletonLock: File exists". Drop it when its pid
+# is no longer alive.
+profile="${HOME:-/root}/.config/chromium"
+if [ -L "$profile/SingletonLock" ]; then
+    target=$(readlink "$profile/SingletonLock" 2>/dev/null) || target=
+    pid=${target##*-}
+    case "$pid" in ""|*[!0-9]*) pid= ;; esac
+    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+        rm -f "$profile/SingletonLock" "$profile/SingletonCookie" "$profile/SingletonSocket" 2>/dev/null
+    fi
+fi
+rm -rf "$profile/SingletonSocket"* 2>/dev/null
+exec /usr/bin/chromium "$@"
+EOF_CHROMIUM
+chmod 0755 /usr/local/bin/chromium
+
+# Debian's chromium launcher sources /etc/chromium.d. On Wayland Chromium
+# reports text fields to the input method only with --enable-wayland-ime;
+# without it no field ever opens the on-screen keyboard.
+mkdir -p /etc/chromium.d
+cat > /etc/chromium.d/90-winland-wayland-ime <<'EOF_CHROMIUM_IME'
+# Winland: report text fields to the input method (Android keyboard) on Wayland.
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --enable-wayland-ime --wayland-text-input-version=3 --disable-dev-shm-usage"
+EOF_CHROMIUM_IME
+chmod 0644 /etc/chromium.d/90-winland-wayland-ime
+
 # Portal's Rust engine only promotes a rootfs it can prove is an installed
 # runtime. The bare Kali tarball does not carry these markers, so write
 # them after all packages succeed (same shape as setup_ubuntu.sh).

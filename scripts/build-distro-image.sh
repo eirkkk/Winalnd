@@ -164,10 +164,12 @@ fi
 if [ "$DISTRO" = kali ]; then
     chk "libkwin present"            "[ -e /usr/lib/aarch64-linux-gnu/libkwin.so.6 ]"
     chk "kwin-common installed"      "dpkg -s kwin-common >/dev/null 2>&1"
+    chk "mozilla source baked"       "[ -f /etc/apt/sources.list.d/mozilla.list ]"
+    chk "mozilla pin 1001 file"      "[ -f /etc/apt/preferences.d/mozilla ] && grep -q 'Pin-Priority: 1001' /etc/apt/preferences.d/mozilla"
 fi
 chk "dpkg audit clean"               "[ -z \"$(dpkg --audit 2>/dev/null)\" ]"
 chk "apt-get check clean"            "apt-get check >/dev/null 2>&1"
-if apt-cache policy firefox 2>/dev/null | grep -Eq '^[[:space:]]*1001[[:space:]]'; then
+if apt-cache policy firefox 2>/dev/null | grep -Eq '(^|[^0-9])1001([^0-9]|$)'; then
     ok "firefox candidate pinned at 1001"
 else
     bad "firefox candidate pinned at 1001"
@@ -185,8 +187,8 @@ fi
 if firefox --version >/dev/null 2>&1; then ok "firefox --version runs"; else bad "firefox --version runs"; fi
 # The baked Chromium wrapper must stay inert (clean 127) while the package
 # is absent, and pick the binary up automatically once installed.
-chromium >/dev/null 2>&1
-if [ "$?" -eq 127 ]; then ok "chromium wrapper guard exits 127 without package"; else bad "chromium wrapper guard exits 127 without package"; fi
+guard_out="$(chromium 2>&1)"; guard_rc=$?
+if [ "$guard_rc" -eq 127 ] && printf '%s' "$guard_out" | grep -q 'chromium is not installed'; then ok "chromium wrapper guard exits 127 without package"; else bad "chromium wrapper guard exits 127 without package"; fi
 exit "$fail"
 VERIFY_EOF
 

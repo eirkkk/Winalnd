@@ -97,7 +97,7 @@ if [ -x /usr/bin/startplasma-wayland ] && [ -x /usr/bin/kwin_wayland ]; then
 fi
 
 # NOTE: third-party PPAs (kisak/turtle, xubuntu-dev/experimental) stay removed;
-# only xtradeb/apps (for Chromium, added below) is used. Stock Ubuntu 24.04
+# only xtradeb/apps (optional Chromium source, added below) is used. Stock Ubuntu 24.04
 # (noble) archives + the mesa-gpu deb below are used.
 apt-get -yq update || true
 if [ "$DESKTOP_READY" != "1" ]; then
@@ -500,14 +500,16 @@ fi
 EOF_PROMPT
 chmod 0644 /etc/profile.d/99-winland-prompt.sh
 
-echo "INFO: Adding Chromium (xtradeb/apps PPA)..."
+echo "INFO: Adding Firefox (Mozilla repo, bundled browser) and the optional Chromium source (xtradeb/apps)..."
 # add-apt-repository shells out to Launchpad, D-Bus and a GPG keyserver
 # and failed silently on fresh installs, leaving no Chromium at all
 # while setup reported success. Add the PPA source directly with a
 # fingerprint-pinned keyring (same pattern as the Mozilla repo), and
 # only fall back to add-apt-repository if that fails. A transient
 # network failure must not abort the whole setup (set -e), so every
-# step is guarded and setup continues without Chromium as before.
+# step is guarded and setup continues without the optional Chromium
+# source; the Chromium wrapper below stays inert (exit 127) until the
+# user installs the package themselves.
 xtradeb_ok=0
 xtradeb_codename=$(. /etc/os-release 2>/dev/null && echo "${VERSION_CODENAME:-resolute}")
 xtradeb_codename=${xtradeb_codename:-resolute}
@@ -530,8 +532,37 @@ if [ "$xtradeb_ok" != "1" ]; then
     command -v add-apt-repository >/dev/null 2>&1 || apt-get -yq install software-properties-common || true
     add-apt-repository -y ppa:xtradeb/apps || echo "WARN: Chromium PPA unavailable; continuing setup without it"
 fi
-apt-get update || echo "WARN: apt-get update failed after Chromium PPA step; continuing"
-apt-get -yq install chromium || apt-get -yq install chromium-browser || true
+# Firefox is the bundled browser (same Mozilla official-repo pattern as
+# setup_kali.sh, pin 1001 so the Mozilla build wins over Ubuntu's snap
+# stub). Chromium is intentionally NOT installed: the xtradeb source
+# above plus the wrapper below keep a later user install one apt away
+# without carrying the package (or its .desktop) in every image.
+echo "INFO: Installing Firefox from Mozilla official repo..."
+install -d /etc/apt/keyrings
+rm -f /tmp/mozilla-key.asc.part
+if curl -fsSL --retry 3 --retry-delay 5 -o /tmp/mozilla-key.asc.part \
+        https://packages.mozilla.org/apt/repo-signing-key.gpg 2>/dev/null && [ -s /tmp/mozilla-key.asc.part ] \
+   && gpg --batch --yes --dearmor -o /etc/apt/keyrings/packages.mozilla.org.gpg /tmp/mozilla-key.asc.part 2>/dev/null; then
+    printf '%s\n' "deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.gpg] https://packages.mozilla.org/apt mozilla main" \
+        >/etc/apt/sources.list.d/mozilla.list
+    cat > /etc/apt/preferences.d/mozilla <<'EOF_MOZPIN'
+Package: firefox*
+Pin: origin packages.mozilla.org
+Pin-Priority: 1001
+EOF_MOZPIN
+else
+    echo "WARN: Mozilla repo key download failed; skipping the Mozilla source"
+    rm -f /etc/apt/sources.list.d/mozilla.list
+fi
+rm -f /tmp/mozilla-key.asc.part
+apt-get update || true
+if ! apt-get -yq install firefox; then
+    echo "WARN: Firefox install failed, attempting recovery..."
+    dpkg --configure -a || true
+    apt-get -yq -f install || true
+    apt-get -yq install firefox || true
+fi
+apt-get update || echo "WARN: apt-get update failed after browser source step; continuing"
 
 # --- Browser launch mechanics (ported from Portal) -------------------------
 # Chromium's own sandbox needs user and PID namespaces. The kernel here lacks

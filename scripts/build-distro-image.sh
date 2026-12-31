@@ -1,0 +1,278 @@
+#!/usr/bin/env bash
+# Build a sealed, prebuilt Winland rootfs image for one distro.
+#
+#   scripts/build-distro-image.sh <ubuntu|kali> <rootfs-dir> <image-version> [out-dir]
+#
+# The image is baked exactly the way a device installs it today: the
+# distro's app/src/main/assets/setup_<distro>.sh runs inside the rootfs
+# (chroot in CI), then the result is verified, slimmed, sealed with the
+# Portal runtime markers, and packed as a deterministic .tar.zst plus a
+# manifest + SHA256SUMS in <out-dir> (default ./dist-assets). The app
+# downloads that archive, verifies the pinned SHA-256, extracts it, and
+# boots directly — no on-device apt/setup on first run.
+#
+# Firefox is the only bundled browser in both images; Ubuntu keeps the
+# xtradeb/apps source and the Chromium wrapper baked (inert until the
+# user installs the package), but ships no chromium binary/.desktop.
+set -euo pipefail
+
+DISTRO="${1:?usage: build-distro-image.sh <ubuntu|kali> <rootfs-dir> <image-version> [out-dir]}"
+ROOTFS="${2:?usage: build-distro-image.sh <ubuntu|kali> <rootfs-dir> <image-version> [out-dir]}"
+IMAGE_VERSION="${3:?usage: build-distro-image.sh <ubuntu|kali> <rootfs-dir> <image-version> [out-dir]}"
+OUT_DIR="${4:-dist-assets}"
+
+case "$DISTRO" in
+    ubuntu) BASE_URL="https://cdimage.ubuntu.com/ubuntu-base/resolute/daily/current/resolute-base-arm64.tar.gz" ;;
+    kali)   BASE_URL="https://kali.download/nethunter-images/current/rootfs/kali-nethunter-rootfs-minimal-arm64.tar.xz" ;;
+    *) echo "ERROR: unknown distro '$DISTRO' (expected ubuntu|kali)" >&2; exit 1 ;;
+esac
+case "$IMAGE_VERSION" in
+    *[!A-Za-z0-9._-]*|"") echo "ERROR: invalid image version '$IMAGE_VERSION'" >&2; exit 1 ;;
+esac
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ASSET_NAME="winland-${DISTRO}-${IMAGE_VERSION}-arm64.tar.zst"
+# Stay comfortably under the GitHub Releases 2 GiB per-asset ceiling.
+SIZE_LIMIT=$((1900 * 1024 * 1024))
+
+if [ "$(id -u)" -eq 0 ]; then SUDO=""; else SUDO="sudo"; fi
+command -v zstd >/dev/null 2>&1 || { echo "ERROR: zstd not found (apt-get install zstd)" >&2; exit 1; }
+
+MOUNTED=()
+cleanup_mounts() {
+    local m
+    for m in "${MOUNTED[@]}"; do
+        $SUDO umount -l "$m" >/dev/null 2>&1 || true
+    done
+    MOUNTED=()
+}
+trap cleanup_mounts EXIT
+
+mount_bind() {
+    $SUDO mount --bind "$1" "$2"
+    MOUNTED+=("$2")
+}
+
+mkdir -p "$OUT_DIR" "$ROOTFS"
+
+# --- 1. Base rootfs (download + extract only when the dir is empty) -----
+BASE_SHA256="pre-extracted"
+if [ ! -e "$ROOTFS/etc/os-release" ]; then
+    BASE_DIR="$(mktemp -d)"
+    case "$BASE_URL" in
+        *.tar.gz) BASE_ARCHIVE="$BASE_DIR/base.tar.gz" ;;
+        *.tar.xz) BASE_ARCHIVE="$BASE_DIR/base.tar.xz" ;;
+        *) echo "ERROR: unsupported base archive: $BASE_URL" >&2; exit 1 ;;
+    esac
+    echo "INFO: downloading base rootfs from $BASE_URL"
+    curl -fL --retry 3 --retry-delay 5 -o "$BASE_ARCHIVE" "$BASE_URL"
+    BASE_SHA256="$(sha256sum "$BASE_ARCHIVE" | awk '{print $1}')"
+    echo "INFO: extracting base rootfs into $ROOTFS"
+    $SUDO tar -xpf "$BASE_ARCHIVE" -C "$ROOTFS"
+    rm -rf "$BASE_DIR"
+    # Some archives wrap contents in a single top-level directory
+    # (NetHunter); unwrap it the same way the app extractor does.
+    if [ ! -e "$ROOTFS/etc/os-release" ]; then
+        shopt -s nullglob
+        children=( "$ROOTFS"/* )
+        shopt -u nullglob
+        if [ "${#children[@]}" -eq 1 ] && [ -d "${children[0]}" ]; then
+            echo "INFO: unwrapping top-level directory ${children[0]}"
+            unwrap_tmp="$(mktemp -d)"
+            $SUDO cp -a "${children[0]}/." "$unwrap_tmp/"
+            $SUDO rm -rf "${children[0]}"
+            $SUDO cp -a "$unwrap_tmp/." "$ROOTFS/"
+            rm -rf "$unwrap_tmp"
+        fi
+    fi
+fi
+[ -e "$ROOTFS/etc/os-release" ] || { echo "ERROR: rootfs extraction failed (no etc/os-release)" >&2; exit 1; }
+
+# --- 2. Prepare the guest: real resolv.conf, staged setup + assets -----
+$SUDO rm -f "$ROOTFS/etc/resolv.conf"
+printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' | $SUDO tee "$ROOTFS/etc/resolv.conf" >/dev/null
+$SUDO mkdir -p "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/dev/pts" "$ROOTFS/run" "$ROOTFS/tmp" "$ROOTFS/root"
+$SUDO chmod 1777 "$ROOTFS/tmp"
+
+$SUDO install -m 0755 "$REPO_ROOT/app/src/main/assets/setup_${DISTRO}.sh" "$ROOTFS/tmp/setup_${DISTRO}.sh"
+# Stage the pinned Mesa runtime exactly like ChrootInstaller does on device.
+if [ -f "$REPO_ROOT/app/src/main/assets/mesa/anland-mesa.bin" ]; then
+    $SUDO install -m 0644 "$REPO_ROOT/app/src/main/assets/mesa/anland-mesa.bin" "$ROOTFS/tmp/anland-mesa.tar.gz"
+fi
+# Stage the Kali-native Anland KWin .debs like ChrootInstaller does.
+if [ "$DISTRO" = "kali" ]; then
+    $SUDO mkdir -p "$ROOTFS/tmp/anland-kali"
+    for deb in "$REPO_ROOT"/app/src/main/assets/anland-kali/*.deb; do
+        [ -f "$deb" ] || continue
+        $SUDO install -m 0644 "$deb" "$ROOTFS/tmp/anland-kali/$(basename "$deb")"
+    done
+fi
+
+# --- 3. Run the distro setup inside the rootfs --------------------------
+mount_bind /proc "$ROOTFS/proc"
+mount_bind /dev "$ROOTFS/dev"
+mount_bind /dev/pts "$ROOTFS/dev/pts"
+if ! mount_bind /sys "$ROOTFS/sys"; then
+    echo "WARN: could not bind /sys; continuing without it" >&2
+    MOUNTED=("${MOUNTED[@]:0:$((${#MOUNTED[@]} - 1))}")
+fi
+
+GUEST_PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+echo "INFO: running setup_${DISTRO}.sh inside $ROOTFS (log: $OUT_DIR/setup-${DISTRO}.log)"
+$SUDO chroot "$ROOTFS" /usr/bin/env -i \
+    HOME=/root USER=root LOGNAME=root PATH="$GUEST_PATH" DEBIAN_FRONTEND=noninteractive \
+    /bin/bash "/tmp/setup_${DISTRO}.sh" 2>&1 | tee "$OUT_DIR/setup-${DISTRO}.log"
+
+# --- 4. Verify the baked image ------------------------------------------
+$SUDO tee "$ROOTFS/root/winland-verify.sh" >/dev/null <<'VERIFY_EOF'
+#!/bin/bash
+DISTRO="$1"
+fail=0
+ok()   { echo "VERIFY OK:   $1"; }
+bad()  { echo "VERIFY FAIL: $1"; fail=1; }
+chk()  { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+
+chk "kwin_wayland executable"        "[ -x /usr/bin/kwin_wayland ]"
+chk "startplasma-wayland executable" "[ -x /usr/bin/startplasma-wayland ]"
+chk "KGSL dri driver non-empty"      "[ -s /usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so ]"
+chk "gallium core non-empty"         "[ -s /usr/lib/aarch64-linux-gnu/libgallium-27.0.0-portal20261229.so ]"
+chk "mesa stamp present"             "[ -s /usr/local/lib/winland/mesa-gpu.sha ]"
+chk "portal complete marker"         "[ -s /.portal-runtime-complete ]"
+chk "portal version marker"          "[ -s /etc/portal-runtime-version ]"
+chk "winland user is uid 1000"       "[ \"$(id -u winland 2>/dev/null)\" = 1000 ]"
+chk "firefox installed"              "[ -x /usr/bin/firefox ]"
+chk "no chromium binary baked"       "[ ! -e /usr/bin/chromium ]"
+chk "no chromium .desktop baked"     "[ ! -e /usr/share/applications/chromium.desktop ]"
+chk "chromium wrapper baked"         "[ -x /usr/local/bin/chromium ]"
+chk "chromium wayland-ime drop-in"   "[ -f /etc/chromium.d/90-winland-wayland-ime ]"
+if [ "$DISTRO" = ubuntu ]; then
+    chk "anland daemon built"        "[ -x /usr/local/bin/anland ]"
+    chk "xtradeb source baked"       "[ -f /etc/apt/sources.list.d/xtradeb-apps.list ]"
+    chk "xtradeb keyring baked"      "[ -s /etc/apt/keyrings/xtradeb-apps.gpg ]"
+    chk "mozilla source baked"       "[ -f /etc/apt/sources.list.d/mozilla.list ]"
+    chk "mozilla keyring baked"      "[ -s /etc/apt/keyrings/packages.mozilla.org.gpg ]"
+    chk "mozilla pin 1001"           "[ -f /etc/apt/preferences.d/mozilla ] && grep -q 'Pin-Priority: 1001' /etc/apt/preferences.d/mozilla"
+fi
+if [ "$DISTRO" = kali ]; then
+    chk "libkwin present"            "[ -e /usr/lib/aarch64-linux-gnu/libkwin.so.6 ]"
+    chk "kwin-common installed"      "dpkg -s kwin-common >/dev/null 2>&1"
+fi
+chk "dpkg audit clean"               "[ -z \"$(dpkg --audit 2>/dev/null)\" ]"
+chk "apt-get check clean"            "apt-get check >/dev/null 2>&1"
+if apt-cache policy firefox 2>/dev/null | grep -Eq '^[[:space:]]*1001[[:space:]]'; then
+    ok "firefox candidate pinned at 1001"
+else
+    bad "firefox candidate pinned at 1001"
+fi
+# The baked apt sources (Mozilla pin, optional xtradeb) must not break a
+# later user update: a full update has to succeed with no fetch/key errors.
+apt-get update >/tmp/winland-apt-update.log 2>&1
+apt_rc=$?
+if [ "$apt_rc" -eq 0 ] && ! grep -qiE 'no_pubkey|failed to fetch|xtradeb.*(err|fail)|mozilla.*(err|fail)' /tmp/winland-apt-update.log; then
+    ok "apt-get update clean with baked sources"
+else
+    bad "apt-get update clean with baked sources"
+    tail -20 /tmp/winland-apt-update.log || true
+fi
+if firefox --version >/dev/null 2>&1; then ok "firefox --version runs"; else bad "firefox --version runs"; fi
+# The baked Chromium wrapper must stay inert (clean 127) while the package
+# is absent, and pick the binary up automatically once installed.
+chromium >/dev/null 2>&1
+if [ "$?" -eq 127 ]; then ok "chromium wrapper guard exits 127 without package"; else bad "chromium wrapper guard exits 127 without package"; fi
+exit "$fail"
+VERIFY_EOF
+
+echo "INFO: verifying baked image..."
+$SUDO chroot "$ROOTFS" /bin/bash /root/winland-verify.sh "$DISTRO"
+
+# --- 5. Slim + seal ------------------------------------------------------
+$SUDO tee "$ROOTFS/root/winland-seal.sh" >/dev/null <<'SEAL_EOF'
+#!/bin/bash
+set -e
+export DEBIAN_FRONTEND=noninteractive
+# The compiler was only needed to build the Anland daemon during setup;
+# drop it from the shipped image (the built binary stays).
+if [ "$1" = ubuntu ] && [ -x /usr/local/bin/anland ] && dpkg -s build-essential >/dev/null 2>&1; then
+    apt-get purge -y build-essential || true
+fi
+apt-get autoremove -y --purge || true
+dpkg --configure -a || true
+apt-get clean || true
+rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb /var/cache/man/* 2>/dev/null || true
+find /var/log -mindepth 1 -delete 2>/dev/null || true
+find /tmp -mindepth 1 -delete 2>/dev/null || true
+chmod 1777 /tmp || true
+# Docs/man pages are dead weight on a phone image; changelog.gz etc. go,
+# copyright files stay (license notices must ship with the packages).
+find /usr/share/doc -type f ! -name copyright -delete 2>/dev/null || true
+find /usr/share/doc -mindepth 1 -type d -empty -delete 2>/dev/null || true
+find /usr/share/man -type f -delete 2>/dev/null || true
+ldconfig || true
+SEAL_EOF
+
+echo "INFO: slimming and sealing image..."
+$SUDO chroot "$ROOTFS" /bin/bash /root/winland-seal.sh "$DISTRO"
+$SUDO rm -f "$ROOTFS/root/winland-verify.sh" "$ROOTFS/root/winland-seal.sh"
+
+# --- 6. Manifest inside the image ---------------------------------------
+PORTAL_VERSION="$(cat "$ROOTFS/etc/portal-runtime-version" 2>/dev/null || echo unknown)"
+MESA_SHA="$(cat "$ROOTFS/usr/local/lib/winland/mesa-gpu.sha" 2>/dev/null || echo unknown)"
+FIREFOX_VERSION="$($SUDO chroot "$ROOTFS" dpkg-query -W -f='${Version}' firefox 2>/dev/null || echo unknown)"
+BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+$SUDO tee "$ROOTFS/etc/winland-image.json" >/dev/null <<JSON_EOF
+{
+  "distro": "$DISTRO",
+  "imageVersion": "$IMAGE_VERSION",
+  "portalVersion": "$PORTAL_VERSION",
+  "browser": "firefox-only",
+  "firefoxVersion": "$FIREFOX_VERSION",
+  "mesaSha256": "$MESA_SHA",
+  "baseRootfsSha256": "$BASE_SHA256",
+  "builtAtUtc": "$BUILT_AT"
+}
+JSON_EOF
+
+cleanup_mounts
+
+# --- 7. Pack deterministic .tar.zst + checksums + external manifest -----
+echo "INFO: packing $ASSET_NAME (this takes a while)..."
+$SUDO tar --sort=name --numeric-owner --owner=0 --group=0 \
+    --exclude='./proc/*' --exclude='./sys/*' --exclude='./dev/*' \
+    --exclude='./run/*' --exclude='./tmp/*' \
+    -cf - -C "$ROOTFS" . | zstd -19 -T0 -q -o "$OUT_DIR/$ASSET_NAME"
+
+ASSET_SIZE="$(stat -c%s "$OUT_DIR/$ASSET_NAME")"
+ASSET_SHA256="$(sha256sum "$OUT_DIR/$ASSET_NAME" | awk '{print $1}')"
+echo "INFO: $ASSET_NAME is $ASSET_SIZE bytes (sha256 $ASSET_SHA256)"
+if [ "$ASSET_SIZE" -gt "$SIZE_LIMIT" ]; then
+    echo "ERROR: image exceeds the safe GitHub asset size ($SIZE_LIMIT bytes); slim further before publishing" >&2
+    exit 1
+fi
+( cd "$OUT_DIR" && sha256sum "$ASSET_NAME" > SHA256SUMS )
+cat > "$OUT_DIR/winland-${DISTRO}-${IMAGE_VERSION}-image.json" <<JSON_EOF
+{
+  "distro": "$DISTRO",
+  "imageVersion": "$IMAGE_VERSION",
+  "portalVersion": "$PORTAL_VERSION",
+  "browser": "firefox-only",
+  "firefoxVersion": "$FIREFOX_VERSION",
+  "mesaSha256": "$MESA_SHA",
+  "baseRootfsSha256": "$BASE_SHA256",
+  "builtAtUtc": "$BUILT_AT",
+  "asset": "$ASSET_NAME",
+  "sizeBytes": $ASSET_SIZE,
+  "sha256": "$ASSET_SHA256"
+}
+JSON_EOF
+
+echo "IMAGE_ASSET=$ASSET_NAME"
+echo "IMAGE_SHA256=$ASSET_SHA256"
+echo "IMAGE_SIZE=$ASSET_SIZE"
+if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    {
+        echo "asset=$ASSET_NAME"
+        echo "sha256=$ASSET_SHA256"
+        echo "size=$ASSET_SIZE"
+    } >> "$GITHUB_OUTPUT"
+fi
+echo "INFO: done -> $OUT_DIR/$ASSET_NAME"

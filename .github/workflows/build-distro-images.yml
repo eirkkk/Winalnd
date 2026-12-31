@@ -1,0 +1,109 @@
+# Prebuilt Winland rootfs images (KDE + Mesa KGSL + Anland, Firefox only).
+#
+# Each run bakes one sealed .tar.zst per distro on an arm64 runner by
+# executing the exact on-device setup script inside the base rootfs
+# (scripts/build-distro-image.sh), then publishes it to a dedicated
+# GitHub Release: distro-<ubuntu|kali>-<image_version>. The app's
+# DistroCatalog pins that release URL plus the asset SHA-256, so a
+# device only downloads, verifies, extracts and boots — no first-run apt.
+#
+# Manual trigger only: bump image_version together with the app version
+# it ships with (e.g. v2.9.15-20261231), then pin the printed
+# IMAGE_SHA256/IMAGE_SIZE into DistroCatalog.kt.
+
+name: Build distro images
+
+on:
+  workflow_dispatch:
+    inputs:
+      distro:
+        description: "Which distro image(s) to build"
+        type: choice
+        options:
+          - all
+          - ubuntu
+          - kali
+        default: all
+      image_version:
+        description: "Image version suffix (e.g. v2.9.15-20261231)"
+        type: string
+        required: true
+        default: "v2.9.15-20261231"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-distro-images-${{ inputs.distro }}-${{ inputs.image_version }}
+  cancel-in-progress: false
+
+jobs:
+  ubuntu:
+    name: Ubuntu image
+    if: inputs.distro == 'all' || inputs.distro == 'ubuntu'
+    runs-on: ubuntu-24.04-arm64
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install packing tools
+        run: sudo apt-get update && sudo apt-get install -y zstd xz-utils
+      - name: Build Ubuntu image
+        env:
+          IMAGE_VERSION: ${{ inputs.image_version }}
+        run: bash scripts/build-distro-image.sh ubuntu "$RUNNER_TEMP/rootfs-ubuntu" "$IMAGE_VERSION" dist-assets
+      - name: Upload setup log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: setup-log-ubuntu-${{ inputs.image_version }}
+          path: dist-assets/*.log
+          if-no-files-found: ignore
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_VERSION: ${{ inputs.image_version }}
+        run: |
+          tag="distro-ubuntu-${IMAGE_VERSION}"
+          assets=(dist-assets/winland-ubuntu-*-arm64.tar.zst dist-assets/winland-ubuntu-*-image.json dist-assets/SHA256SUMS)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${assets[@]}" --clobber
+          else
+            gh release create "$tag" "${assets[@]}" \
+              --title "Winland Ubuntu image $IMAGE_VERSION" \
+              --notes "Prebuilt Ubuntu 26.04 ARM64 Winland rootfs (KDE Plasma, Anland KWin/XWayland, Mesa KGSL, Firefox-only browser). Download, verify SHA256SUMS, extract, boot — no first-run setup. Pin the SHA-256 from SHA256SUMS into DistroCatalog."
+          fi
+
+  kali:
+    name: Kali image
+    if: inputs.distro == 'all' || inputs.distro == 'kali'
+    runs-on: ubuntu-24.04-arm64
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install packing tools
+        run: sudo apt-get update && sudo apt-get install -y zstd xz-utils
+      - name: Build Kali image
+        env:
+          IMAGE_VERSION: ${{ inputs.image_version }}
+        run: bash scripts/build-distro-image.sh kali "$RUNNER_TEMP/rootfs-kali" "$IMAGE_VERSION" dist-assets
+      - name: Upload setup log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: setup-log-kali-${{ inputs.image_version }}
+          path: dist-assets/*.log
+          if-no-files-found: ignore
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_VERSION: ${{ inputs.image_version }}
+        run: |
+          tag="distro-kali-${IMAGE_VERSION}"
+          assets=(dist-assets/winland-kali-*-arm64.tar.zst dist-assets/winland-kali-*-image.json dist-assets/SHA256SUMS)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${assets[@]}" --clobber
+          else
+            gh release create "$tag" "${assets[@]}" \
+              --title "Winland Kali image $IMAGE_VERSION" \
+              --notes "Prebuilt Kali NetHunter ARM64 Winland rootfs (KDE Plasma, Kali-native Anland KWin, Mesa KGSL, Firefox-only browser). Download, verify SHA256SUMS, extract, boot — no first-run setup. Pin the SHA-256 from SHA256SUMS into DistroCatalog."
+          fi

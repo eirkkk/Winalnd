@@ -90,10 +90,10 @@ fi
 
 # --- 2. Prepare the guest: real resolv.conf, staged setup + assets -----
 $SUDO rm -f "$ROOTFS/etc/resolv.conf"
-# Host resolver first (CI stub cache is far steadier under qemu than
-# querying public DNS directly), public resolvers as fallbacks.
-{ grep -h '^nameserver' /etc/resolv.conf 2>/dev/null || true; printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n'; } \
-    | awk '!seen[$0]++' | $SUDO tee "$ROOTFS/etc/resolv.conf" >/dev/null
+# Public resolvers only: the host stub resolver degraded under qemu after
+# long apt runs in testing (late temporary resolution failures), while
+# direct public DNS carried the full Kali build.
+printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\nnameserver 9.9.9.9\n' | $SUDO tee "$ROOTFS/etc/resolv.conf" >/dev/null
 $SUDO mkdir -p "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/dev/pts" "$ROOTFS/run" "$ROOTFS/tmp" "$ROOTFS/root"
 $SUDO chmod 1777 "$ROOTFS/tmp"
 
@@ -176,7 +176,50 @@ $SUDO chroot "$ROOTFS" /usr/bin/env -i \
     HOME=/root USER=root LOGNAME=root PATH="$GUEST_PATH" DEBIAN_FRONTEND=noninteractive \
     /bin/bash "/tmp/setup_${DISTRO}.sh" 2>&1 | tee "$OUT_DIR/setup-${DISTRO}.log"
 
-# --- 4. Verify the baked image ------------------------------------------
+# --- 4. CI repair pass for qemu/guest-environment flakes -----------------
+# Two guest-only failure modes were observed in the Ubuntu build (the
+# same flows pass under Kali and on device):
+#  * tar in the Ubuntu 26.04 guest dies with ENOSYS ("Cannot mkdir") —
+#    its glibc uses newer syscalls (mkdirat2) that the runner's
+#    qemu-user does not emulate, so the Mesa overlay never lands.
+#    Repair by extracting the pinned tarball host-side (native tar).
+#  * Guest DNS collapses late in long qemu apt runs, so the in-setup
+#    Firefox install can fail even with a healthy Mozilla source.
+#    Repair with a fresh public-resolver resolv.conf + retried install.
+# Verification below still gates the final image either way.
+echo "INFO: CI repair pass (host-side Mesa overlay, Firefox retry)..."
+SETUP_FILE="$REPO_ROOT/app/src/main/assets/setup_${DISTRO}.sh"
+MESA_URL_PIN="$(grep -oE 'https://[^" ]*mesa-for-android-container[^" ]*\.tar\.gz' "$SETUP_FILE" | head -1)"
+MESA_SHA_PIN="$(grep -oE '(GPU_SHA|MESA_SHA)="[a-f0-9]{64}"' "$SETUP_FILE" | head -1 | cut -d'"' -f2)"
+if [ -n "$MESA_URL_PIN" ] && [ -n "$MESA_SHA_PIN" ]; then
+    curl -fsSL --retry 3 --retry-delay 5 -o "$OUT_DIR/.mesa-pinned.tar.gz" "$MESA_URL_PIN"
+    echo "$MESA_SHA_PIN  $OUT_DIR/.mesa-pinned.tar.gz" | sha256sum -c - >/dev/null
+    $SUDO tar -xzf "$OUT_DIR/.mesa-pinned.tar.gz" -C "$ROOTFS"
+    $SUDO mkdir -p "$ROOTFS/usr/local/lib/winland"
+    printf '%s\n' "$MESA_SHA_PIN" | $SUDO tee "$ROOTFS/usr/local/lib/winland/mesa-gpu.sha" >/dev/null
+    rm -f "$OUT_DIR/.mesa-pinned.tar.gz"
+    echo "INFO: Mesa overlay repaired host-side"
+else
+    echo "WARN: could not parse pinned Mesa URL/SHA from setup script; skipping repair" >&2
+fi
+printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\nnameserver 9.9.9.9\n' | $SUDO tee "$ROOTFS/etc/resolv.conf" >/dev/null
+guest_bash() {
+    $SUDO chroot "$ROOTFS" /usr/bin/env -i HOME=/root PATH="$GUEST_PATH" DEBIAN_FRONTEND=noninteractive /bin/bash -c "$1"
+}
+guest_bash 'command -v firefox >/dev/null 2>&1' || {
+    echo "INFO: Firefox missing after setup; retrying install (public DNS)..."
+    for attempt in 1 2 3; do
+        if guest_bash 'apt-get update && apt-get install -y firefox'; then
+            echo "INFO: Firefox repaired on attempt $attempt"
+            break
+        fi
+        echo "WARN: Firefox repair attempt $attempt failed; retrying in 10s" >&2
+        sleep 10
+    done
+}
+guest_bash 'dpkg --configure -a >/dev/null 2>&1; ldconfig || true' || true
+
+# --- 5. Verify the baked image ------------------------------------------
 $SUDO tee "$ROOTFS/root/winland-verify.sh" >/dev/null <<'VERIFY_EOF'
 #!/bin/bash
 DISTRO="$1"
@@ -250,7 +293,7 @@ VERIFY_EOF
 echo "INFO: verifying baked image..."
 $SUDO chroot "$ROOTFS" /bin/bash /root/winland-verify.sh "$DISTRO"
 
-# --- 5. Slim + seal ------------------------------------------------------
+# --- 6. Slim + seal ------------------------------------------------------
 $SUDO tee "$ROOTFS/root/winland-seal.sh" >/dev/null <<'SEAL_EOF'
 #!/bin/bash
 set -e
@@ -279,7 +322,7 @@ echo "INFO: slimming and sealing image..."
 $SUDO chroot "$ROOTFS" /bin/bash /root/winland-seal.sh "$DISTRO"
 $SUDO rm -f "$ROOTFS/root/winland-verify.sh" "$ROOTFS/root/winland-seal.sh"
 
-# --- 6. Manifest inside the image ---------------------------------------
+# --- 7. Manifest inside the image ---------------------------------------
 PORTAL_VERSION="$(cat "$ROOTFS/etc/portal-runtime-version" 2>/dev/null || echo unknown)"
 MESA_SHA="$(cat "$ROOTFS/usr/local/lib/winland/mesa-gpu.sha" 2>/dev/null || echo unknown)"
 FIREFOX_VERSION="$($SUDO chroot "$ROOTFS" dpkg-query -W -f='${Version}' firefox 2>/dev/null || echo unknown)"
@@ -300,7 +343,7 @@ JSON_EOF
 cleanup_mounts
 $SUDO rm -f "$ROOTFS/usr/bin/qemu-aarch64-static"
 
-# --- 7. Pack deterministic .tar.zst + checksums + external manifest -----
+# --- 8. Pack deterministic .tar.zst + checksums + external manifest -----
 echo "INFO: packing $ASSET_NAME (this takes a while)..."
 $SUDO tar --sort=name --numeric-owner --owner=0 --group=0 \
     --exclude='./proc/*' --exclude='./sys/*' --exclude='./dev/*' \

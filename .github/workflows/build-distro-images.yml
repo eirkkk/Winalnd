@@ -1,7 +1,7 @@
 # Prebuilt Winland rootfs images (KDE + Mesa KGSL + Anland, Firefox only).
 #
-# Each run bakes one sealed .tar.zst per distro on an arm64 runner by
-# executing the exact on-device setup script inside the base rootfs
+# Each run bakes one sealed .tar.zst per distro on an x86 runner under
+# qemu-user (arm64 guest) by executing the exact on-device setup script inside the base rootfs
 # (scripts/build-distro-image.sh), then publishes it to a dedicated
 # GitHub Release: distro-<ubuntu|kali>-<image_version>. The app's
 # DistroCatalog pins that release URL plus the asset SHA-256, so a
@@ -41,12 +41,19 @@ jobs:
   ubuntu:
     name: Ubuntu image
     if: inputs.distro == 'all' || inputs.distro == 'ubuntu'
-    runs-on: ubuntu-24.04-arm64
-    timeout-minutes: 240
+    # x86 host + qemu-user for the arm64 guest: the arm64 hosted runners
+    # sat queued without provisioning, while x86 runners start at once.
+    # The guest setup is mostly package unpacking, so emulation stays
+    # well inside the timeout (the pack step itself is native).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@v4
-      - name: Install packing tools
-        run: sudo apt-get update && sudo apt-get install -y zstd xz-utils
+      - name: Install packing tools and arm64 emulation
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd xz-utils qemu-user-static
+          sudo update-binfmts --enable qemu-aarch64 || true
       - name: Build Ubuntu image
         env:
           IMAGE_VERSION: ${{ inputs.image_version }}
@@ -76,12 +83,15 @@ jobs:
   kali:
     name: Kali image
     if: inputs.distro == 'all' || inputs.distro == 'kali'
-    runs-on: ubuntu-24.04-arm64
-    timeout-minutes: 240
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@v4
-      - name: Install packing tools
-        run: sudo apt-get update && sudo apt-get install -y zstd xz-utils
+      - name: Install packing tools and arm64 emulation
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd xz-utils qemu-user-static
+          sudo update-binfmts --enable qemu-aarch64 || true
       - name: Build Kali image
         env:
           IMAGE_VERSION: ${{ inputs.image_version }}

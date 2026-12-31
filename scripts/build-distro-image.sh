@@ -95,6 +95,14 @@ $SUDO mkdir -p "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/dev/pts" "$ROOTFS/run" "$RO
 $SUDO chmod 1777 "$ROOTFS/tmp"
 
 $SUDO install -m 0755 "$REPO_ROOT/app/src/main/assets/setup_${DISTRO}.sh" "$ROOTFS/tmp/setup_${DISTRO}.sh"
+# On an x86 CI host the arm64 guest runs under qemu-user; the binfmt
+# interpreter must exist inside the chroot or exec of guest binaries
+# fails there. Copy it in now, remove it again before packing (it is a
+# host build tool, not part of the image; dpkg never owned it).
+if [ -f /usr/bin/qemu-aarch64-static ]; then
+    $SUDO install -m 0755 /usr/bin/qemu-aarch64-static "$ROOTFS/usr/bin/qemu-aarch64-static"
+fi
+
 # Stage the pinned Mesa runtime exactly like ChrootInstaller does on device.
 if [ -f "$REPO_ROOT/app/src/main/assets/mesa/anland-mesa.bin" ]; then
     $SUDO install -m 0644 "$REPO_ROOT/app/src/main/assets/mesa/anland-mesa.bin" "$ROOTFS/tmp/anland-mesa.tar.gz"
@@ -233,6 +241,7 @@ $SUDO tee "$ROOTFS/etc/winland-image.json" >/dev/null <<JSON_EOF
 JSON_EOF
 
 cleanup_mounts
+$SUDO rm -f "$ROOTFS/usr/bin/qemu-aarch64-static"
 
 # --- 7. Pack deterministic .tar.zst + checksums + external manifest -----
 echo "INFO: packing $ASSET_NAME (this takes a while)..."

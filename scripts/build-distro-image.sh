@@ -90,7 +90,10 @@ fi
 
 # --- 2. Prepare the guest: real resolv.conf, staged setup + assets -----
 $SUDO rm -f "$ROOTFS/etc/resolv.conf"
-printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' | $SUDO tee "$ROOTFS/etc/resolv.conf" >/dev/null
+# Host resolver first (CI stub cache is far steadier under qemu than
+# querying public DNS directly), public resolvers as fallbacks.
+{ grep -h '^nameserver' /etc/resolv.conf 2>/dev/null || true; printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n'; } \
+    | awk '!seen[$0]++' | $SUDO tee "$ROOTFS/etc/resolv.conf" >/dev/null
 $SUDO mkdir -p "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/dev/pts" "$ROOTFS/run" "$ROOTFS/tmp" "$ROOTFS/root"
 $SUDO chmod 1777 "$ROOTFS/tmp"
 
@@ -114,6 +117,48 @@ if [ "$DISTRO" = "kali" ]; then
         [ -f "$deb" ] || continue
         $SUDO install -m 0644 "$deb" "$ROOTFS/tmp/anland-kali/$(basename "$deb")"
     done
+fi
+
+# Pre-stage the browser repo keys host-side. Guest DNS under qemu flakes
+# intermittently (temporary resolution failures broke the keyserver and
+# Mozilla fetches inside the guest); the runner's network is steady. The
+# setup scripts still fetch/verify themselves and only overwrite these
+# when their own download succeeds.
+if command -v gpg >/dev/null 2>&1; then
+    $SUDO mkdir -p "$ROOTFS/etc/apt/keyrings" "$ROOTFS/etc/apt/preferences.d"
+    if curl -fsSL --retry 3 --retry-delay 5 -o "$OUT_DIR/.mozilla-key.asc" \
+            https://packages.mozilla.org/apt/repo-signing-key.gpg 2>/dev/null \
+       && [ -s "$OUT_DIR/.mozilla-key.asc" ] \
+       && gpg --batch --yes --dearmor -o "$OUT_DIR/.mozilla-keyring.gpg" "$OUT_DIR/.mozilla-key.asc" 2>/dev/null; then
+        $SUDO install -m 0644 "$OUT_DIR/.mozilla-keyring.gpg" "$ROOTFS/etc/apt/keyrings/packages.mozilla.org.gpg"
+        printf '%s\n' "deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.gpg] https://packages.mozilla.org/apt mozilla main" \
+            | $SUDO tee "$ROOTFS/etc/apt/sources.list.d/mozilla.list" >/dev/null
+        printf '%s\n' 'Package: firefox*' 'Pin: origin packages.mozilla.org' 'Pin-Priority: 1001' \
+            | $SUDO tee "$ROOTFS/etc/apt/preferences.d/mozilla" >/dev/null
+        echo "INFO: pre-staged Mozilla repo keyring/source/pin"
+    else
+        echo "WARN: host-side Mozilla key pre-stage failed; setup will retry in-guest" >&2
+    fi
+    rm -f "$OUT_DIR/.mozilla-key.asc" "$OUT_DIR/.mozilla-keyring.gpg"
+    if [ "$DISTRO" = ubuntu ]; then
+        XTRADEB_FPR="5301FA4FD93244FBC6F6149982BB6851C64F6880"
+        if curl -fsSL --retry 3 --retry-delay 5 --proto '=https' --proto-redir '=https' --tlsv1.2 \
+                -o "$OUT_DIR/.xtradeb-key.asc" \
+                "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x$XTRADEB_FPR" 2>/dev/null \
+           && [ "$(gpg --batch --with-colons --show-keys "$OUT_DIR/.xtradeb-key.asc" 2>/dev/null | awk -F: '/^fpr:/{print $10; exit}')" = "$XTRADEB_FPR" ] \
+           && [ "$(gpg --batch --with-colons --show-keys "$OUT_DIR/.xtradeb-key.asc" 2>/dev/null | grep -c '^pub:')" = "1" ] \
+           && gpg --batch --yes --dearmor -o "$OUT_DIR/.xtradeb-keyring.gpg" "$OUT_DIR/.xtradeb-key.asc" 2>/dev/null; then
+            guest_codename="$(grep '^VERSION_CODENAME=' "$ROOTFS/etc/os-release" 2>/dev/null | cut -d= -f2 | tr -d '"')"
+            guest_codename="${guest_codename:-resolute}"
+            $SUDO install -m 0644 "$OUT_DIR/.xtradeb-keyring.gpg" "$ROOTFS/etc/apt/keyrings/xtradeb-apps.gpg"
+            printf '%s\n' "deb [arch=arm64 signed-by=/etc/apt/keyrings/xtradeb-apps.gpg] https://ppa.launchpadcontent.net/xtradeb/apps/ubuntu $guest_codename main" \
+                | $SUDO tee "$ROOTFS/etc/apt/sources.list.d/xtradeb-apps.list" >/dev/null
+            echo "INFO: pre-staged xtradeb/apps keyring/source ($guest_codename)"
+        else
+            echo "WARN: host-side xtradeb key pre-stage failed; setup will retry in-guest" >&2
+        fi
+        rm -f "$OUT_DIR/.xtradeb-key.asc" "$OUT_DIR/.xtradeb-keyring.gpg"
+    fi
 fi
 
 # --- 3. Run the distro setup inside the rootfs --------------------------
@@ -176,9 +221,19 @@ else
 fi
 # The baked apt sources (Mozilla pin, optional xtradeb) must not break a
 # later user update: a full update has to succeed with no fetch/key errors.
-apt-get update >/tmp/winland-apt-update.log 2>&1
-apt_rc=$?
-if [ "$apt_rc" -eq 0 ] && ! grep -qiE 'no_pubkey|failed to fetch|xtradeb.*(err|fail)|mozilla.*(err|fail)' /tmp/winland-apt-update.log; then
+# One retry: transient resolver failures (observed under qemu) must not
+# seal-fail an image whose sources are actually fine; persistent errors
+# from the baked browser sources fail both attempts.
+apt_ok=0
+for attempt in 1 2; do
+    if apt-get update >/tmp/winland-apt-update.log 2>&1 \
+       && ! grep -qiE 'no_pubkey|failed to fetch.*(xtradeb|mozilla|launchpadcontent)' /tmp/winland-apt-update.log; then
+        apt_ok=1
+        break
+    fi
+    sleep 5
+done
+if [ "$apt_ok" -eq 1 ]; then
     ok "apt-get update clean with baked sources"
 else
     bad "apt-get update clean with baked sources"

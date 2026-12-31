@@ -21,7 +21,9 @@ object DistroCatalog {
             id = "kali",
             name = "Kali (Prebuilt)",
             description = "Prebuilt Kali ARM64 image: KDE Plasma, Kali-native Anland KWin, Mesa KGSL, Firefox",
-            url = "https://github.com/eirkkk/Winalnd/releases/download/distro-kali-v2.9.15-20261231/winland-kali-v2.9.15-20261231-arm64.tar.zst"
+            url = "https://github.com/eirkkk/Winalnd/releases/download/distro-kali-v2.9.15-20261231/winland-kali-v2.9.15-20261231-arm64.tar.zst",
+            sha256 = "22e5f8e99cbf883fa115990653594b381e3be26111c4c80db13596679b47de49",
+            sizeBytes = 1313271660L
         )
     )
 }

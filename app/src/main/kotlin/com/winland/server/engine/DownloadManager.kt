@@ -1,9 +1,11 @@
 package com.winland.server.engine
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -12,6 +14,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Rootfs archive downloader with HTTP Range resume.
@@ -37,6 +40,25 @@ object DownloadManager {
         .build()
 
     fun isDownloadInProgress(): Boolean = isDownloading.get()
+
+    // The in-flight OkHttp call and the user-cancel flag. Cancelling the
+    // call interrupts the blocking body read immediately (the coroutine
+    // job check in the read loop is only noticed between reads), so the
+    // download-service Stop action takes effect within a read, not after
+    // the 60s read timeout.
+    private val activeCall = AtomicReference<Call?>(null)
+
+    @Volatile
+    private var cancellationRequested = false
+
+    fun isCancellationRequested(): Boolean = cancellationRequested
+
+    fun cancelDownload() {
+        cancellationRequested = true
+        val call = activeCall.get()
+        android.util.Log.i(TAG, "cancelDownload requested (call=${call != null})")
+        runCatching { call?.cancel() }
+    }
 
     private fun looksLikeSupportedArchive(file: File): Boolean {
         if (!file.exists() || file.length() < 1024L) return false
@@ -83,7 +105,7 @@ object DownloadManager {
         val bytesPerSec: Long
     )
 
-    private enum class AttemptOutcome { DONE, RETRY, FAIL }
+    private enum class AttemptOutcome { DONE, RETRY, FAIL, CANCELLED }
 
     suspend fun downloadRootfs(
         urlString: String,
@@ -96,6 +118,7 @@ object DownloadManager {
             android.util.Log.w(TAG, "Download already in progress; skipping duplicate request")
             return@withContext false
         }
+        cancellationRequested = false
         val expectedSha = expectedSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
 
         try {
@@ -186,6 +209,10 @@ object DownloadManager {
 
             var attempt = 0
             while (attempt < MAX_ATTEMPTS) {
+                if (cancellationRequested) {
+                    android.util.Log.i(TAG, "Download cancelled by user; keeping partial for resume")
+                    return@withContext false
+                }
                 attempt++
                 val resumeFrom = if (tempFile.isFile && looksLikeSupportedArchive(tempFile)) {
                     tempFile.length()
@@ -199,7 +226,9 @@ object DownloadManager {
                         requestBuilder.header("Range", "bytes=$resumeFrom-")
                     }
                     var outcome = AttemptOutcome.RETRY
-                    client.newCall(requestBuilder.build()).execute().use { response ->
+                    val call = client.newCall(requestBuilder.build())
+                    activeCall.set(call)
+                    call.execute().use { response ->
                         when {
                             response.code == 416 && resumeFrom > 0 -> {
                                 // Server confirms the range is unsatisfiable:
@@ -285,6 +314,7 @@ object DownloadManager {
                                             val buffer = ByteArray(8192)
                                             var bytesRead: Int
                                             while (true) {
+                                                if (cancellationRequested) break
                                                 if (downloadJob != null && !downloadJob.isActive) break
                                                 bytesRead = inputStream.read(buffer)
                                                 if (bytesRead == -1) break
@@ -301,16 +331,17 @@ object DownloadManager {
                                             contentLength > 0 -> sessionRead == contentLength
                                             else -> true
                                         }
-                                        outcome = if (!lengthOk) {
-                                            android.util.Log.w(
-                                                TAG,
-                                                "Download incomplete on attempt $attempt: have=$totalBytesRead expected=$totalExpected; keeping partial for resume"
-                                            )
-                                            AttemptOutcome.RETRY
-                                        } else if (finalizePart()) {
-                                            AttemptOutcome.DONE
-                                        } else {
-                                            AttemptOutcome.FAIL
+                                        outcome = when {
+                                            cancellationRequested -> AttemptOutcome.CANCELLED
+                                            !lengthOk -> {
+                                                android.util.Log.w(
+                                                    TAG,
+                                                    "Download incomplete on attempt $attempt: have=$totalBytesRead expected=$totalExpected; keeping partial for resume"
+                                                )
+                                                AttemptOutcome.RETRY
+                                            }
+                                            finalizePart() -> AttemptOutcome.DONE
+                                            else -> AttemptOutcome.FAIL
                                         }
                                     }
                                 }
@@ -322,6 +353,10 @@ object DownloadManager {
                             android.util.Log.d(TAG, "Download completed successfully")
                             return@withContext true
                         }
+                        AttemptOutcome.CANCELLED -> {
+                            android.util.Log.i(TAG, "Download cancelled by user; keeping partial for resume")
+                            return@withContext false
+                        }
                         AttemptOutcome.FAIL -> return@withContext false
                         AttemptOutcome.RETRY -> {
                             if (attempt >= MAX_ATTEMPTS) return@withContext false
@@ -330,18 +365,30 @@ object DownloadManager {
                             delay(backoffMs)
                         }
                     }
+                } catch (e: CancellationException) {
+                    android.util.Log.i(TAG, "Download cancelled (attempt $attempt); keeping partial for resume")
+                    return@withContext false
                 } catch (e: IOException) {
+                    if (cancellationRequested || activeCall.get()?.isCanceled() == true) {
+                        android.util.Log.i(TAG, "Download cancelled by user (attempt $attempt): ${e.message}; keeping partial for resume")
+                        return@withContext false
+                    }
                     android.util.Log.w(TAG, "Network error during download (attempt $attempt/$MAX_ATTEMPTS): ${e.message}; keeping partial for resume")
                     if (attempt >= MAX_ATTEMPTS) return@withContext false
                     val backoffMs = minOf(30_000L, 2_000L shl (attempt - 1))
                     delay(backoffMs)
                 } catch (e: Exception) {
+                    if (cancellationRequested) {
+                        android.util.Log.i(TAG, "Download cancelled by user (attempt $attempt); keeping partial for resume")
+                        return@withContext false
+                    }
                     android.util.Log.e(TAG, "Unexpected error during download", e)
                     return@withContext false
                 }
             }
             false
         } finally {
+            activeCall.set(null)
             isDownloading.set(false)
         }
     }

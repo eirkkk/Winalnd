@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -208,6 +209,90 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             refreshChrootRuntimeState()
         }
         startTelemetryLoop()
+        startDownloadStatusCollector()
+    }
+
+    /**
+     * Mirrors the background [DownloadService] status into the distro
+     * card state. The service publishes through the process-wide
+     * holder, so this collector replays the latest snapshot after an
+     * Activity recreation instead of showing a stale PENDING state.
+     * Terminal statuses are edge-triggered once per generation, then
+     * reset to IDLE so the progress bar never spins on a stale value.
+     */
+    private fun startDownloadStatusCollector() {
+        viewModelScope.launch {
+            var handledTerminalGeneration = -1L
+            DownloadStatusHolder.status.collect { status ->
+                val distroId = status.distroId ?: return@collect
+                when (status.phase) {
+                    DownloadPhase.DOWNLOADING -> {
+                        setDistroDownloading(distroId, true)
+                        setDistroProgressDetail(
+                            distroId, status.fraction, status.bytesRead,
+                            status.totalBytes, status.bytesPerSec
+                        )
+                    }
+                    DownloadPhase.EXTRACTING -> {
+                        setDistroDownloading(distroId, true)
+                        setDistroProgressDetail(
+                            distroId, 1f, status.bytesRead, status.totalBytes, 0L
+                        )
+                        updateDistroStage(distroId, "Extracting…")
+                    }
+                    DownloadPhase.DONE -> {
+                        if (handledTerminalGeneration != status.generation) {
+                            handledTerminalGeneration = status.generation
+                            setDistroDownloading(distroId, false)
+                            setActiveDistro(distroId)
+                            refreshChrootRuntimeState()
+                            // Sealed prebuilt images promote straight to
+                            // installed during extraction: offer Run,
+                            // not the Setup pass.
+                            val prebuiltReady = withContext(Dispatchers.IO) {
+                                ChrootInstaller.getChrootStatus(getApplication(), distroId).installed
+                            }
+                            if (prebuiltReady) {
+                                updateDistroStage(distroId, "ready")
+                                showMessage("Prebuilt image ready. Press Run.")
+                            } else {
+                                updateDistroStage(distroId, "setup")
+                                showMessage("Download + extract complete. Press Setup.")
+                            }
+                            DownloadStatusHolder.resetToIdle(status.generation)
+                        }
+                    }
+                    DownloadPhase.FAILED -> {
+                        if (handledTerminalGeneration != status.generation) {
+                            handledTerminalGeneration = status.generation
+                            setDistroDownloading(distroId, false)
+                            updateDistroStage(distroId, "Download/Extract failed; retry install")
+                            showMessage(
+                                if (status.failurePhase ==
+                                    com.winland.server.engine.usecase.DownloadAndExtractRootfsUseCase.FailurePhase.EXTRACT.name
+                                ) {
+                                    "Extract failed. Re-download rootfs."
+                                } else {
+                                    "Download failed"
+                                },
+                                true
+                            )
+                            DownloadStatusHolder.resetToIdle(status.generation)
+                        }
+                    }
+                    DownloadPhase.CANCELLED -> {
+                        if (handledTerminalGeneration != status.generation) {
+                            handledTerminalGeneration = status.generation
+                            setDistroDownloading(distroId, false)
+                            updateDistroStage(distroId, "Download stopped — tap Install to resume")
+                            showMessage("Download stopped", true)
+                            DownloadStatusHolder.resetToIdle(status.generation)
+                        }
+                    }
+                    DownloadPhase.IDLE -> Unit
+                }
+            }
+        }
     }
 
     private fun readThemeSettings(): ThemeSettings {

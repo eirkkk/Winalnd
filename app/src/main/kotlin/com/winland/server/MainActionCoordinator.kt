@@ -1,7 +1,13 @@
 package com.winland.server
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.winland.server.desktop.WinlandDesktopActivity
 import com.winland.server.engine.ChrootInstaller
 import com.winland.server.engine.usecase.DownloadAndExtractRootfsUseCase
@@ -36,56 +42,95 @@ class MainActionCoordinator(
     private val showToast: (String, Boolean) -> Unit,
     private val runtimeLauncher: RuntimeLauncher
 ) {
-    private val downloadAndExtractRootfsUseCase = DownloadAndExtractRootfsUseCase()
     private val setupRootfsUseCase = SetupRootfsUseCase()
     private val prepareRunUseCase = PrepareRunUseCase()
     private val stopChrootUseCase = StopChrootUseCase()
     private val restartChrootUseCase = RestartChrootUseCase()
 
     fun handleDistroInstall(distro: LinuxDistro) {
+        // DownloadService owns the download now; its published status is
+        // the source of truth. A running download for this distro is a
+        // silent no-op (the dashboard recomposes often enough to have
+        // spammed duplicate requests when this lived in the Activity).
+        val running = DownloadStatusHolder.current
+        if (running.isActive) {
+            if (running.distroId != distro.id) {
+                showToast("Another download is running. Wait until it finishes.", false)
+            }
+            return
+        }
         if (!viewModel.tryBeginOperation(MainViewModel.UiOperation.DOWNLOAD)) {
             showToast("Another operation is running. Wait until it finishes.", false)
             return
         }
 
-        viewModel.setDistroDownloading(distro.id, true)
-        viewModel.setDistroProgress(distro.id, 0f)
-        scope.launch(Dispatchers.IO) {
-            Log.d("WinlandDownloader", "Download started for ${distro.name}...")
-            val result = try {
-                downloadAndExtractRootfsUseCase(
-                    context = appContext,
-                    distro = distro,
-                    onProgress = { p -> viewModel.setDistroProgressDetail(distro.id, p.fraction, p.bytesRead, p.totalBytes, p.bytesPerSec) }
-                )
-            } finally {
-                viewModel.setDistroDownloading(distro.id, false)
-            }
+        requestBatteryExemptionIfNeeded()
 
-            withContext(Dispatchers.Main) {
-                if (result.success) {
-                    viewModel.setActiveDistro(distro.id)
-                    viewModel.refreshChrootRuntimeState()
-                    // Sealed prebuilt images promote straight to installed
-                    // during extraction: offer Run, not the Setup pass.
-                    val prebuiltReady = ChrootInstaller.getChrootStatus(appContext, distro.id).installed
-                    if (prebuiltReady) {
-                        viewModel.updateDistroStage(distro.id, "ready")
-                        showToast("Prebuilt image ready. Press Run.", false)
-                    } else {
-                        viewModel.updateDistroStage(distro.id, "setup")
-                        showToast("Download + extract complete. Press Setup.", false)
-                    }
-                } else {
-                    viewModel.updateDistroStage(distro.id, "Download/Extract failed; retry install")
-                    if (result.failurePhase == DownloadAndExtractRootfsUseCase.FailurePhase.EXTRACT) {
-                        showToast("Extract failed. Re-download rootfs.", true)
-                    } else {
-                        showToast("Download failed", true)
-                    }
-                }
-                viewModel.endOperation(MainViewModel.UiOperation.DOWNLOAD)
+        // Persist the active download synchronously BEFORE starting the
+        // service: the service treats this preference as authoritative
+        // on redelivery after a kill. The generation rejects intents
+        // from an older run.
+        val prefs = appContext.getSharedPreferences(
+            DownloadService.PREFS_NAME, Context.MODE_PRIVATE
+        )
+        val generation = prefs.getLong(DownloadService.KEY_GENERATION, 0L) + 1
+        prefs.edit()
+            .putString(DownloadService.KEY_ACTIVE_DISTRO, distro.id)
+            .putLong(DownloadService.KEY_GENERATION, generation)
+            .commit()
+
+        try {
+            ContextCompat.startForegroundService(
+                appContext,
+                DownloadService.startIntent(appContext, distro.id, generation)
+            )
+        } catch (e: Exception) {
+            Log.e("WinlandDownloader", "Failed to start download service", e)
+            prefs.edit()
+                .remove(DownloadService.KEY_ACTIVE_DISTRO)
+                .putLong(DownloadService.KEY_GENERATION, generation + 1)
+                .commit()
+            DownloadStatusHolder.emit(
+                DownloadStatus(
+                    phase = DownloadPhase.FAILED,
+                    distroId = distro.id,
+                    message = "Could not start the background download service",
+                    failurePhase = DownloadAndExtractRootfsUseCase.FailurePhase.DOWNLOAD.name,
+                    generation = generation + 1
+                )
+            )
+            viewModel.endOperation(MainViewModel.UiOperation.DOWNLOAD)
+            showToast("Could not start background download", true)
+            return
+        }
+
+        // Handoff complete: the service owns the operation from here.
+        // Release the UI guard immediately so closing the Activity can
+        // never leave it locked; duplicate installs are rejected by the
+        // holder check above, and progress/results flow back through
+        // DownloadStatusHolder into the ViewModel.
+        viewModel.endOperation(MainViewModel.UiOperation.DOWNLOAD)
+        Log.d("WinlandDownloader", "Download handed to DownloadService for ${distro.name}")
+    }
+
+    /**
+     * Ask for battery-optimization exemption at download start (only
+     * when not already granted): a ~1 GiB foreground download is exactly
+     * the workload OEM killers abort. Must be fired from a foreground
+     * context — this runs on the Install tap.
+     */
+    private fun requestBatteryExemptionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        if (powerManager.isIgnoringBatteryOptimizations(appContext.packageName)) return
+        try {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:${appContext.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
+            appContext.startActivity(intent)
+        } catch (e: Exception) {
+            Log.w("WinlandDownloader", "Battery exemption request failed", e)
         }
     }
 

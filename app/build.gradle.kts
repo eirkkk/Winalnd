@@ -120,9 +120,11 @@ dependencies {
     // OkHttp for downloading
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
-    // Pure-Java tar/xz extraction for rootless (proot) mode — no busybox needed
+    // Pure-Java tar/xz/zstd extraction for rootless (proot) mode — no busybox needed
     implementation("org.apache.commons:commons-compress:1.26.2")
     implementation("org.tukaani:xz:1.9")
+    // commons-compress' ZstdCompressorInputStream needs the zstd-jni runtime
+    implementation("com.github.luben:zstd-jni:1.5.7-26")
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")

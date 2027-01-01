@@ -1,0 +1,47 @@
+# Build the whole graphics stack in ONE run: Mesa KGSL layer +
+# KWin Ubuntu (6.6.6) + KWin Kali (6.7.4), each via its reusable
+# workflow. With publish=true every component cuts its own GitHub
+# release (mesa-*-devel-portal-*, ubuntu-anland-*-winland3,
+# kali-anland-*-winland1); the app pins/downloads those assets at
+# runtime (MesaKgslLayer, setup_ubuntu.sh, setup_kali.sh) — nothing
+# graphics-binary is embedded in the APK anymore.
+#
+# Standalone dispatch/push triggers on the three component workflows
+# keep working unchanged; this caller is the one-button path.
+#
+# permissions: contents:write at the top level is the capability ceiling
+# for the reusable publish jobs (GitHub caps called-workflow token
+# permissions at the caller's). It is only exercised when publish=true
+# on a manual dispatch.
+
+name: Graphics stack (Mesa + KWin)
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish Mesa + both KWin builds as GitHub releases
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  mesa:
+    name: Mesa KGSL layer
+    uses: ./.github/workflows/mesa-kgsl-layer-arm64.yml
+    with:
+      publish: ${{ inputs.publish }}
+
+  kwin-ubuntu:
+    name: KWin Ubuntu 6.6.6
+    uses: ./.github/workflows/build-kwin-ubuntu.yml
+    with:
+      publish: ${{ inputs.publish }}
+
+  kwin-kali:
+    name: KWin Kali 6.7.4
+    uses: ./.github/workflows/build-kali-kwin.yml
+    with:
+      publish: ${{ inputs.publish }}

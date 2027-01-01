@@ -17,12 +17,25 @@
 # Uploads kwin_anland-<tag>.zip (the four runtime debs + sha256sums.txt,
 # same layout as the canonical asset) as a run artifact.
 #
-# permissions: contents:read. No secrets, releases or pushes.
+# permissions: contents:read, elevated to write only in the publish job.
+# Dispatch with publish=true (alone or via build-graphics-stack.yml) to
+# cut the release setup_ubuntu.sh downloads (tag in env below).
 
 name: KWin Ubuntu packages (ARM64)
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish this KWin build as a GitHub release
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        required: false
+        default: false
   pull_request:
     paths:
       - .github/workflows/build-kwin-ubuntu.yml
@@ -37,11 +50,16 @@ on:
 permissions:
   contents: read
 
+# Literal group prefix (not github.workflow): when called from
+# build-graphics-stack.yml all reusable workflows share the caller's
+# github.workflow name and would cancel each other otherwise.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  group: kwin-ubuntu-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
+  # Release cut by the publish job (setup_ubuntu.sh downloads this zip).
+  WINLAND_KWIN_RELEASE: ubuntu-anland-5.13.4-winland3
   # Pinned lfdevs KWin state (matches the 5.13.4 release asset installed
   # by setup_ubuntu.sh today). Advance explicitly, never silently.
   LFDEVS_KWIN_TAG: anland-5.13-4_6.6.6-0ubuntu91
@@ -184,3 +202,38 @@ jobs:
             kwin_anland-*.zip
             /tmp/compare-kwin-ubuntu.md
           if-no-files-found: error
+
+  publish:
+    name: Publish release
+    needs: build
+    if: inputs.publish
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: kwin_${{ env.LFDEVS_KWIN_TAG }}
+          path: release-assets
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          ZIP="kwin_anland-${LFDEVS_KWIN_TAG}.zip"
+          test -f "$ZIP"
+          ZIP_SHA="$(sha256sum "$ZIP" | awk '{print $1}')"
+          echo "zip: $ZIP sha256: $ZIP_SHA"
+          if gh release view "$WINLAND_KWIN_RELEASE" >/dev/null 2>&1; then
+            echo "::error::$WINLAND_KWIN_RELEASE already published; bump WINLAND_KWIN_RELEASE"
+            exit 1
+          fi
+          # Never the "latest" release: that one is the app.
+          gh release create "$WINLAND_KWIN_RELEASE" "$ZIP" \
+            --latest=false --target "$GITHUB_SHA" \
+            --title "Ubuntu Anland KWin (${LFDEVS_KWIN_TAG}, Winland patches incl. Portal 0021/0022/0023/0026)" \
+            --notes "Ubuntu Anland KWin zip (four runtime debs + sha256sums.txt) built by this repository's KWin Ubuntu workflow from lfdevs/kwin ${LFDEVS_KWIN_TAG} with the Winland quilt patches in patches/kwin/ubuntu-6.6.6/. Zip SHA-256: $ZIP_SHA. setup_ubuntu.sh downloads and verifies this asset."

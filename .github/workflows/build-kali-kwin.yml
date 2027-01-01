@@ -9,18 +9,31 @@
 # image build layers are cached in GitHub Actions, so repeat runs only
 # pay for the compile itself.
 #
-# Produces the four runtime .deb packages staged in
-# app/src/main/assets/anland-kali/ (kwin-common, kwin-data,
-# kwin-wayland, libkwin6 — version 4:6.7.4-96kali2: Kali KWin 6.7.4
-# sources with the lfdevs Ubuntu Anland patches ported forward, see
-# scripts/kali-kwin/patches/).
+# Produces the four runtime .deb packages (kwin-common, kwin-data,
+# kwin-wayland, libkwin6 — version 4:6.7.4-96kali3: Kali KWin 6.7.4
+# sources with the lfdevs Ubuntu Anland patches ported forward plus the
+# Winland/Portal patch series, see scripts/kali-kwin/patches/).
 #
-# permissions: contents:read. No secrets, releases or pushes.
+# permissions: contents:read, elevated to write only in the publish job.
+# Dispatch with publish=true (alone or via build-graphics-stack.yml) to
+# cut the release setup_kali.sh downloads (tag in env below). The debs
+# are NOT embedded in the APK anymore.
 
 name: KWin Anland Kali packages (ARM64)
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish this KWin build as a GitHub release
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        required: false
+        default: false
   pull_request:
     paths:
       - scripts/kali-kwin/**
@@ -39,9 +52,17 @@ on:
 permissions:
   contents: read
 
+# Literal group prefix (not github.workflow): when called from
+# build-graphics-stack.yml all reusable workflows share the caller's
+# github.workflow name and would cancel each other otherwise.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  group: kwin-kali-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
+
+env:
+  # Release cut by the publish job (setup_kali.sh downloads this zip).
+  WINLAND_KWIN_RELEASE: kali-anland-6.7.4-winland1
+  KALI_KWIN_ZIP: kali_kwin_anland-6.7.4-96kali3.zip
 
 jobs:
   build:
@@ -75,15 +96,48 @@ jobs:
             winland-kali-builder:latest \
             /winland/scripts/kali-kwin/guest-build.sh /winland /out
 
-      - name: Compare with the shipped-in-APK packages
+      - name: List built packages
         run: |
           echo "built packages:"
-          (cd out && sha256sum *.deb)
-          echo "shipped packages (assets/anland-kali):"
-          (cd app/src/main/assets/anland-kali && sha256sum *.deb)
+          (cd out && sha256sum *.deb && ls -la)
 
       - uses: actions/upload-artifact@v7
         with:
           name: kali-kwin-6.7.4-anland
           path: out/
           if-no-files-found: error
+
+  publish:
+    name: Publish release
+    needs: build
+    if: inputs.publish
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: kali-kwin-6.7.4-anland
+          path: release-assets
+
+      - name: Package and create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          (cd . && sha256sum -c SHA256SUMS)
+          zip -9 "../$KALI_KWIN_ZIP" ./*.deb SHA256SUMS
+          ZIP_SHA="$(sha256sum "../$KALI_KWIN_ZIP" | awk '{print $1}')"
+          echo "zip: $KALI_KWIN_ZIP sha256: $ZIP_SHA"
+          if gh release view "$WINLAND_KWIN_RELEASE" >/dev/null 2>&1; then
+            echo "::error::$WINLAND_KWIN_RELEASE already published; bump WINLAND_KWIN_RELEASE"
+            exit 1
+          fi
+          # Never the "latest" release: that one is the app.
+          gh release create "$WINLAND_KWIN_RELEASE" "../$KALI_KWIN_ZIP" \
+            --latest=false --target "$GITHUB_SHA" \
+            --title "Kali Anland KWin 6.7.4 (Winland patches incl. Portal generic + 0021/0022/0023/0026)" \
+            --notes "Kali Anland KWin zip (four runtime debs + SHA256SUMS) built by this repository's KWin Kali workflow from Debian kwin 4:6.7.4-3 with scripts/kali-kwin/patches/. Zip SHA-256: $ZIP_SHA. setup_kali.sh downloads and verifies this asset."

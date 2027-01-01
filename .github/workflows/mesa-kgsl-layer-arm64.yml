@@ -18,6 +18,12 @@ on:
         description: Publish this driver as a release
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        required: false
+        default: false
   push:
     branches:
       - main
@@ -28,8 +34,11 @@ on:
 permissions:
   contents: read
 
+# Literal group prefix (not github.workflow): when called from
+# build-graphics-stack.yml all reusable workflows share the caller's
+# github.workflow name and would cancel each other otherwise.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}
+  group: mesa-kgsl-layer-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
@@ -172,7 +181,7 @@ jobs:
   publish:
     name: Publish
     needs: [source, package]
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    if: inputs.publish
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     permissions:

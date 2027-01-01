@@ -162,10 +162,30 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # Download by name (not merge-multiple over the whole run): when
+      # this workflow is called from build-graphics-stack.yml the run
+      # also contains other jobs' artifacts (e.g. the Kali Docker build
+      # cache tarball), which must not leak into the driver release.
       - uses: actions/download-artifact@v7
         with:
+          name: source
           path: builds
-          merge-multiple: true
+      - uses: actions/download-artifact@v7
+        with:
+          name: debian
+          path: builds
+      - uses: actions/download-artifact@v7
+        with:
+          name: flatpak-24.08
+          path: builds
+      - uses: actions/download-artifact@v7
+        with:
+          name: flatpak-25.08
+          path: builds
+      - uses: actions/download-artifact@v7
+        with:
+          name: flatpak-26.08
+          path: builds
 
       - name: Package
         run: |

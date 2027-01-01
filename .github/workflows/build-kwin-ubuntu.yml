@@ -200,7 +200,6 @@ jobs:
           retention-days: 90
           path: |
             kwin_anland-*.zip
-            /tmp/compare-kwin-ubuntu.md
           if-no-files-found: error
 
   publish:
@@ -225,7 +224,10 @@ jobs:
           set -euo pipefail
           cd release-assets
           ZIP="kwin_anland-${LFDEVS_KWIN_TAG}.zip"
-          test -f "$ZIP"
+          # Defensive: locate the zip even if the artifact layout nests it.
+          ZIP_PATH="$(find . -name "$ZIP" -print -quit)"
+          test -n "$ZIP_PATH" && test -f "$ZIP_PATH"
+          ZIP="$ZIP_PATH"
           ZIP_SHA="$(sha256sum "$ZIP" | awk '{print $1}')"
           echo "zip: $ZIP sha256: $ZIP_SHA"
           if gh release view "$WINLAND_KWIN_RELEASE" >/dev/null 2>&1; then

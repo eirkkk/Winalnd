@@ -43,7 +43,7 @@ jobs:
     permissions:
       contents: write # Create GitHub Release (tag builds only)
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # Gradle 8.8 runs on Java 17-21; the on-device build uses JDK 21.
       - name: Set up JDK 21

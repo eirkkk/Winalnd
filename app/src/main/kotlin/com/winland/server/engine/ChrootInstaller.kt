@@ -466,27 +466,9 @@ object ChrootInstaller {
                 // Ignore; setup falls back to downloading the runtime.
             }
 
-            // Ship the Kali-native Anland KWin .deb set from the APK so the
-            // Kali setup installs exactly the Anland build validated in the
-            // build chroot (Kali Qt 6.11/KDE 6.7) instead of downloading the
-            // Debian Anland build. Assets live in assets/anland-kali/ and are
-            // staged as guest /tmp/anland-kali/*.deb (tmpDir is the guest /tmp).
-            if (distroId == "kali") {
-                try {
-                    val debDir = File(tmpDir, "anland-kali")
-                    debDir.mkdirs()
-                    for (assetName in context.assets.list("anland-kali").orEmpty()) {
-                        if (!assetName.endsWith(".deb")) continue
-                        context.assets.open("anland-kali/$assetName").use { input ->
-                            File(debDir, assetName).outputStream().use { output ->
-                                input.copyTo(output)
-                            }
-                        }
-                    }
-                } catch (_: Exception) {
-                    // Ignore; setup falls back to the stock Kali KWin.
-                }
-            }
+            // Kali's Anland KWin .deb set is no longer embedded in the APK:
+            // setup_kali.sh downloads the pinned release zip (same flow as
+            // Ubuntu), so no per-distro deb staging happens here anymore.
 
             // --- Setup always runs entirely under proot (fake root) ---
             // Real-root chroot setup (winland-setup mounts + busybox

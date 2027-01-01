@@ -71,7 +71,7 @@ surface, accelerated by Mesa's KGSL/Turnip driver on Adreno GPUs.
 | ID | Distribution | Desktop session | Notes |
 |----|--------------|-----------------|-------|
 | `ubuntu` | Ubuntu 26.04 ARM64 (`resolute` base) | KDE Plasma + Anland KWin | Rootfs from `cdimage.ubuntu.com` (see `DistroCatalog.kt`) |
-| `kali` | Kali NetHunter ARM64 (minimal rootfs) | KDE Plasma + **Kali-native** Anland KWin 6.7.4 | Ships `.deb`s built for Kali (`assets/anland-kali/`), installed by `setup_kali.sh` |
+| `kali` | Kali NetHunter ARM64 (minimal rootfs) | KDE Plasma + **Kali-native** Anland KWin 6.7.4 | Downloads the Kali-built Anland KWin `.deb` set from GitHub Releases, installed by `setup_kali.sh` |
 
 Both distros run the same Portal/engine session stack. A legacy Debian Portal
 runtime (`runtime-B`) is still recognised by the engine's root selection.
@@ -217,9 +217,10 @@ tests/                Test assets
 ```
 
 Distro setup lives in `app/src/main/assets/setup_*.sh` (`setup_ubuntu.sh`,
-`setup_kali.sh`, `setup_debian.sh`). Kali's Anland KWin packages staged in
-`assets/anland-kali/` are built from Kali's KWin 6.7.4 sources with the lfdevs
-Ubuntu Anland patch set (see Development Notes).
+`setup_kali.sh`, `setup_debian.sh`). Both distros' Anland KWin packages are
+built by GitHub Actions (`build-graphics-stack.yml` builds Mesa + both KWin
+variants in one run) and published as GitHub releases that the setup scripts
+download and SHA-256-verify; nothing KWin-binary is embedded in the APK.
 
 ## Configuration
 
@@ -259,11 +260,14 @@ See also [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
   stops the old Anland session, waits for the guest worker to exit, then
   rebuilds the backend for the newly selected rootfs. The engine resolves the
   rootfs path live from `runtime-root` (`engine/src/core/config.rs`).
-- **Kali-native KWin packages** (`assets/anland-kali/*6.7.4-96kali2*.deb`) are
-  built inside a Kali chroot from Kali's `kwin` 6.7.4 sources with the lfdevs
-  Ubuntu (`ubuntu/resolute`) Anland packaging/patches, ported to 6.7.4/Qt 6.11.
-  `setup_kali.sh` installs them over Kali's stock KWin from the same transaction
-  that installs `kde-plasma-desktop`.
+- **Kali-native KWin packages** are built inside a Kali chroot from Kali's
+  `kwin` 6.7.4 sources with the lfdevs Ubuntu (`ubuntu/resolute`) Anland
+  packaging/patches ported to 6.7.4/Qt 6.11, plus the Winland/Portal patch
+  series (`scripts/kali-kwin/patches/`: udev/QPA hardening and the Portal
+  performance ports). The resulting zip is published as the
+  `kali-anland-6.7.4-winland1` release; `setup_kali.sh` downloads and
+  SHA-256-verifies it and installs it over Kali's stock KWin from the same
+  transaction that installs `kde-plasma-desktop`.
 - **On-device builds** are the supported path for this tree: `./build-arm64.sh`
   from Termux. A full build takes several minutes (Rust + Gradle).
 

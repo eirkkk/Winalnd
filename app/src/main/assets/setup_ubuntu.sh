@@ -148,9 +148,14 @@ install_kde_plasma_anland() {
     dpkg -i /tmp/xwayland_24.1.10-92_arm64.deb || apt-get -yq -f install || true
 
     echo "INFO: Installing Anland KWin..."
+    _kwin_zip_sha="99b21f109b19e172ea4f900abcfa31d35cb942142619c6842c2f19d708ad3a10"
     if ! curl -fL --retry 3 --retry-delay 5 -o /tmp/kwin_anland.zip \
-        https://github.com/eirkkk/Winalnd/releases/download/ubuntu-anland-5.13.4-winland2/kwin_anland-5.13-4_6.6.6-0ubuntu91.zip; then
+        https://github.com/eirkkk/Winalnd/releases/download/ubuntu-anland-5.13.4-winland3/kwin_anland-anland-5.13-4_6.6.6-0ubuntu91.zip; then
         echo "WARN: Anland KWin download failed; keeping existing install"
+        return 0
+    fi
+    if ! echo "$_kwin_zip_sha  /tmp/kwin_anland.zip" | sha256sum -c - >/dev/null 2>&1; then
+        echo "WARN: Anland KWin zip SHA-256 mismatch; keeping existing install"
         return 0
     fi
     rm -rf /tmp/kwin_anland && mkdir -p /tmp/kwin_anland

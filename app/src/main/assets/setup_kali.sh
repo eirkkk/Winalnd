@@ -259,10 +259,11 @@ fi
 
 # ---------------------------------------------------------------------------
 # Anland desktop (Kali-native): KDE Plasma from Kali rolling + the
-# Kali-built Anland KWin .deb set staged by the APK at /tmp/anland-kali/
-# (built from Kali KWin 6.7.4 sources with the lfdevs Ubuntu Anland
-# patches; see the build chroot notes in the project repo). KDE is the
-# only session on Kali (same Portal launcher as Ubuntu).
+# Kali-built Anland KWin .deb set, downloaded from the pinned GitHub
+# release below (same flow as Ubuntu; built from Kali KWin 6.7.4 sources
+# with the lfdevs Ubuntu Anland patches plus the Winland/Portal patch
+# series in scripts/kali-kwin/patches). KDE is the only session on Kali
+# (same Portal launcher as Ubuntu).
 #
 # This replaces the earlier approach of pinning the whole Qt/KDE stack to
 # Debian trixie and installing the Debian Anland build (Qt 6.8.2 private
@@ -280,15 +281,21 @@ install_kali_anland_stack() {
     apt-get -yq update || true
     install_with_retry unzip curl ca-certificates kde-plasma-desktop plasma-workspace || true
 
-    # Install the Kali-built Anland KWin set staged by the APK. Its version
-    # (4:6.7.4-96kali2) outranks Kali's stock kwin (4:6.7.4-2), so apt
-    # upgrades the stock packages installed above in place.
-    if ls /tmp/anland-kali/*.deb >/dev/null 2>&1; then
+    # Install the Kali-built Anland KWin set from the pinned release zip.
+    # Its version (4:6.7.4-96kali3) outranks Kali's stock kwin, so apt
+    # upgrades the stock packages installed above in place. Fail closed:
+    # a failed download or SHA mismatch keeps the existing install.
+    _kwin_zip_sha="f66ccf0e427218d7f2b06a00cb18c9056486121d57bd1c0a7d29697dfa50ee1e"
+    if curl -fL --retry 3 --retry-delay 5 -o /tmp/kali_kwin_anland.zip \
+        https://github.com/eirkkk/Winalnd/releases/download/kali-anland-6.7.4-winland1/kali_kwin_anland-6.7.4-96kali3.zip \
+       && echo "$_kwin_zip_sha  /tmp/kali_kwin_anland.zip" | sha256sum -c - >/dev/null 2>&1; then
+        rm -rf /tmp/kali-kwin && mkdir -p /tmp/kali-kwin
+        (cd /tmp/kali-kwin && unzip -o /tmp/kali_kwin_anland.zip)
         echo "INFO: Installing Anland KWin (Kali build)..."
-        apt-get -yq install --allow-downgrades /tmp/anland-kali/*.deb \
-            || { for _deb in /tmp/anland-kali/*.deb; do dpkg -i "$_deb" || true; done; apt-get -yq -f install || true; }
+        apt-get -yq install --allow-downgrades /tmp/kali-kwin/*.deb \
+            || { for _deb in /tmp/kali-kwin/*.deb; do dpkg -i "$_deb" || true; done; apt-get -yq -f install || true; }
     else
-        echo "WARN: no Kali Anland KWin .deb set staged at /tmp/anland-kali; continuing with stock Kali KWin (no Anland backend)"
+        echo "WARN: Kali Anland KWin download failed or SHA-256 mismatch; continuing with stock Kali KWin (no Anland backend)"
     fi
     ldconfig || true
 
@@ -315,8 +322,8 @@ install_kali_anland_stack() {
         dpkg --configure -a || true
         apt-get -yq -f install || true
         install_with_retry kde-plasma-desktop plasma-workspace || true
-        if ls /tmp/anland-kali/*.deb >/dev/null 2>&1; then
-            apt-get -yq install --allow-downgrades /tmp/anland-kali/*.deb || true
+        if ls /tmp/kali-kwin/*.deb >/dev/null 2>&1; then
+            apt-get -yq install --allow-downgrades /tmp/kali-kwin/*.deb || true
         fi
         ldconfig || true
         if dpkg -s kwin-common >/dev/null 2>&1 && dpkg -s plasma-workspace >/dev/null 2>&1 \

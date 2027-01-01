@@ -1,0 +1,35 @@
+diff --git a/src/core/gpumanager.cpp b/src/core/gpumanager.cpp
+index e6f5ac6..c9069a5 100644
+--- a/src/core/gpumanager.cpp
++++ b/src/core/gpumanager.cpp
+@@ -76,12 +76,16 @@ GpuManager::GpuManager()
+     , m_udmabufDevId(getDevId(m_udmabuf))
+     , m_udev(std::make_unique<Udev>())
+     , m_udevMonitor(m_udev->createMonitor())
+-    , m_udevNotifier(std::make_unique<QSocketNotifier>(m_udevMonitor->fd(), QSocketNotifier::Read))
++    , m_udevNotifier(m_udevMonitor ? std::make_unique<QSocketNotifier>(m_udevMonitor->fd(), QSocketNotifier::Read) : nullptr)
+     , m_explicitRenderNodes(qEnvironmentVariableIsSet("KWIN_RENDER_NODES") ? splitPathList(qEnvironmentVariable("KWIN_RENDER_NODES")) : std::optional<QStringList>())
+ {
+-    m_udevMonitor->filterSubsystemDevType("drm");
+-    connect(m_udevNotifier.get(), &QSocketNotifier::activated, this, &GpuManager::handleUdevEvent);
+-    m_udevMonitor->enable();
++    if (m_udevMonitor) {
++        m_udevMonitor->filterSubsystemDevType("drm");
++        connect(m_udevNotifier.get(), &QSocketNotifier::activated, this, &GpuManager::handleUdevEvent);
++        m_udevMonitor->enable();
++    } else {
++        qCWarning(KWIN_CORE) << "udev monitor unavailable; continuing without DRM hotplug events";
++    }
+     scanForRenderDevices();
+ }
+ 
+@@ -227,6 +231,9 @@ void GpuManager::scanForRenderDevices()
+ 
+ void GpuManager::handleUdevEvent()
+ {
++    if (!m_udevMonitor) {
++        return;
++    }
+     while (auto udevDevice = m_udevMonitor->getDevice()) {
+         int devNum = -1;
+         const bool isPrimaryNode = sscanf(udevDevice->sysName().data(), DRM_PRIMARY_MINOR_NAME "%d", &devNum) == 1;

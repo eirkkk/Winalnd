@@ -1,0 +1,110 @@
+diff --git a/src/scene/workspacescene.cpp b/src/scene/workspacescene.cpp
+index 2e9d5b4..597f03f 100644
+--- a/src/scene/workspacescene.cpp
++++ b/src/scene/workspacescene.cpp
+@@ -73,6 +73,7 @@
+ #include "scene/surfaceitem.h"
+ #include "scene/windowitem.h"
+ #include "utils/envvar.h"
++#include "wayland/display.h"
+ #include "wayland/seat.h"
+ #include "wayland_server.h"
+ #include "window.h"
+@@ -502,6 +503,53 @@ double WorkspaceScene::desiredHdrHeadroom() const
+     return maxHeadroom;
+ }
+ 
++static void preprocessTree(Item *item)
++{
++    if (!item->isVisible()) {
++        return;
++    }
++    item->preprocess();
++    const auto childItems = item->childItems();
++    for (Item *childItem : childItems) {
++        preprocessTree(childItem);
++    }
++}
++
++void WorkspaceScene::sendEarlyFrameCallbacks()
++{
++    // The contents of this frame are settled once every client buffer it shows
++    // has been uploaded or referenced, so clients can start their next frame
++    // while this one is painted. Told only after the frame was presented, they
++    // lose that time from every refresh cycle and miss the next one sooner.
++    // The upload comes first: it releases shm buffers, and a client that finds
++    // its buffer busy allocates another one and copies the whole window.
++    if (!m_earlyFrameCallbacksPending || !painted_screen || !waylandServer()) {
++        return;
++    }
++    m_earlyFrameCallbacksPending = false;
++
++    for (const Phase2Data &paintData : std::as_const(m_paintContext.phase2Data)) {
++        if (!paintData.deviceRegion.isEmpty()) {
++            preprocessTree(paintData.item);
++        }
++    }
++
++    const std::chrono::milliseconds frameTime =
++        std::chrono::duration_cast<std::chrono::milliseconds>(painted_screen->backendOutput()->renderLoop()->lastPresentationTimestamp());
++    for (const Phase2Data &paintData : std::as_const(m_paintContext.phase2Data)) {
++        const Window *window = paintData.item->window();
++        if (window->moveResizeOutput() != painted_screen) {
++            continue;
++        }
++        if (SurfaceInterface *surface = window->surface()) {
++            surface->traverseTree([&frameTime](SurfaceInterface *surface) {
++                surface->frameRendered(frameTime.count());
++            });
++        }
++    }
++    waylandServer()->display()->flush();
++}
++
+ void WorkspaceScene::frame(SceneView *delegate, OutputFrame *frame)
+ {
+     LogicalOutput *logicalOutput = delegate->logicalOutput();
+@@ -696,7 +744,9 @@ void WorkspaceScene::paint(const RenderTarget &renderTarget, const QPoint &devic
+ 
+     m_renderer->beginFrame(renderTarget, viewport);
+ 
++    m_earlyFrameCallbacksPending = true;
+     effects->paintScreen(renderTarget, viewport, m_paintContext.mask, deviceRegion, painted_screen);
++    m_earlyFrameCallbacksPending = false;
+     m_paintScreenCount = 0;
+ 
+     if (m_overlayItem) {
+@@ -730,6 +780,8 @@ void WorkspaceScene::finalPaintScreen(const RenderTarget &renderTarget, const Re
+ // It simply paints bottom-to-top.
+ void WorkspaceScene::paintGenericScreen(const RenderTarget &renderTarget, const RenderViewport &viewport, int, LogicalOutput *screen)
+ {
++    sendEarlyFrameCallbacks();
++
+     if (m_paintContext.mask & PAINT_SCREEN_BACKGROUND_FIRST) {
+         if (m_paintScreenCount == 1) {
+             m_renderer->renderBackground(renderTarget, viewport, Region::infinite());
+@@ -766,6 +818,8 @@ void WorkspaceScene::paintSimpleScreen(const RenderTarget &renderTarget, const R
+         }
+     }
+ 
++    sendEarlyFrameCallbacks();
++
+     m_renderer->renderBackground(renderTarget, viewport, visible);
+ 
+     for (const Phase2Data &paintData : std::as_const(m_paintContext.phase2Data)) {
+diff --git a/src/scene/workspacescene.h b/src/scene/workspacescene.h
+index 26745c8..00e2f24 100644
+--- a/src/scene/workspacescene.h
++++ b/src/scene/workspacescene.h
+@@ -107,9 +107,11 @@ protected:
+ private:
+     void createDndIconItem();
+     void destroyDndIconItem();
++    void sendEarlyFrameCallbacks();
+     void updateCursor();
+ 
+     std::chrono::milliseconds m_expectedPresentTimestamp = std::chrono::milliseconds::zero();
++    bool m_earlyFrameCallbacksPending = false;
+     // how many times finalPaintScreen() has been called
+     int m_paintScreenCount = 0;
+     PaintContext m_paintContext;

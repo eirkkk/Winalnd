@@ -1,0 +1,36 @@
+diff --git a/src/wayland/surface.cpp b/src/wayland/surface.cpp
+index bb9e67f..0dd3328 100644
+--- a/src/wayland/surface.cpp
++++ b/src/wayland/surface.cpp
+@@ -309,9 +309,23 @@ void SurfaceInterfacePrivate::surface_attach(Resource *resource, struct ::wl_res
+     }
+ }
+ 
++// Toolkits report every item that moved on its own, so a scrolled list arrives
++// as some eighty rectangles that cover nearly all of the area between them.
++// Adding them up, mapping them to the outputs and culling with them then costs
++// more than painting the few pixels that so exact a region leaves out.
++template<typename T>
++static void limitDamage(T &damage)
++{
++    constexpr int maxRects = 16;
++    if (damage.rects().size() > maxRects) {
++        damage = T(damage.boundingRect());
++    }
++}
++
+ void SurfaceInterfacePrivate::surface_damage(Resource *, int32_t x, int32_t y, int32_t width, int32_t height)
+ {
+     pending->damage += Rect(x, y, width, height);
++    limitDamage(pending->damage);
+ }
+ 
+ void SurfaceInterfacePrivate::surface_frame(Resource *resource, uint32_t callback)
+@@ -471,6 +485,7 @@ void SurfaceInterfacePrivate::surface_set_buffer_scale(Resource *resource, int32
+ void SurfaceInterfacePrivate::surface_damage_buffer(Resource *resource, int32_t x, int32_t y, int32_t width, int32_t height)
+ {
+     pending->bufferDamage += Rect(x, y, width, height);
++    limitDamage(pending->bufferDamage);
+ }
+ 
+ void SurfaceInterfacePrivate::surface_offset(Resource *resource, int32_t x, int32_t y)

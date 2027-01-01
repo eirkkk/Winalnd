@@ -1,0 +1,36 @@
+diff --git a/src/scene/item.cpp b/src/scene/item.cpp
+index fe600b2..2dcc71a 100644
+--- a/src/scene/item.cpp
++++ b/src/scene/item.cpp
+@@ -341,7 +341,14 @@ Rect Item::paintedDeviceArea(RenderView *view, const RectF &rect) const
+ 
+         snapped.translate(snapToPixelGridF(item->position() * scale));
+     }
+-    return view->mapToDeviceCoordinatesAligned(scaledRect(snapped, 1.0 / scale)) & view->deviceRect();
++    Rect result = view->mapToDeviceCoordinatesAligned(scaledRect(snapped, 1.0 / scale)) & view->deviceRect();
++    // The aligned mapping rounds outwards, so with a fractional scale the
++    // damage can grow past the snapped device pixels it came from and repaint
++    // neighbours (the panel below a maximized window) every frame. Keep it
++    // inside those pixels. (Portal 0023, adapted to the device-space
++    // paintedDeviceArea API here.)
++    result &= snapped.toAlignedRect();
++    return result;
+ }
+ 
+ Region Item::paintedDeviceArea(RenderView *view, const Region &region) const
+diff --git a/src/scene/surfaceitem.cpp b/src/scene/surfaceitem.cpp
+index 2c291b3..b46bfca 100644
+--- a/src/scene/surfaceitem.cpp
++++ b/src/scene/surfaceitem.cpp
+@@ -164,6 +164,11 @@ void SurfaceItem::addDamage(const Region &region)
+             const int xPadding = std::ceil(0.5 / xScale);
+             const int yPadding = std::ceil(0.5 / yScale);
+             viewDamage = expandRegion(viewDamage, QMargins(xPadding, yPadding, xPadding, yPadding));
++            // Nothing of the surface is outside its own rectangle. Damage that
++            // reaches past it repaints the neighbours: the panel below a
++            // maximized window, and with it the blur and the wallpaper behind
++            // the panel, for every frame of the window.
++            viewDamage &= rect().toAlignedRect();
+         }
+         scheduleRepaint(view, viewDamage);
+     }

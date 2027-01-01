@@ -1,7 +1,13 @@
-kwin (4:6.7.4-96kali2) kali-rolling; urgency=medium
+kwin (4:6.7.4-96kali3) kali-rolling; urgency=medium
 
   * [PATCH] backends/anland: Come back quickly to a resized consumer (0019)
   * [PATCH] backends/anland: Do not crash on exit with a clipboard owner (0020)
+  * [PATCH] core: Tolerate a missing udev monitor (Portal generic 0001)
+  * [PATCH] qpa: Survive backing-store allocation failure (Portal generic 0002, adapted)
+  * [PATCH] Fence only what someone waits for (Portal 0021)
+  * [PATCH] scene: Send frame callbacks before painting (Portal 0022)
+  * [PATCH] scene: Do not damage pixels next to a surface (Portal 0023)
+  * [PATCH] wayland: Limit the number of damage rectangles (Portal 0026)
 
  -- Winland <winland@local>  Tue, 29 Dec 2026 09:30:00 +0000
 

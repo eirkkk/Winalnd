@@ -1,0 +1,87 @@
+diff --git a/src/backends/anland/anland_egl_backend.cpp b/src/backends/anland/anland_egl_backend.cpp
+index 951add1..cc69757 100644
+--- a/src/backends/anland/anland_egl_backend.cpp
++++ b/src/backends/anland/anland_egl_backend.cpp
+@@ -219,7 +219,6 @@ std::optional<OutputLayerBeginFrameInfo> AnlandEglLayer::doBeginFrame()
+ 
+ bool AnlandEglLayer::doEndFrame(const Region &renderedDeviceRegion, const Region &damagedDeviceRegion, OutputFrame *frame)
+ {
+-    glFlush(); // flush pending rendering commands into the dmabuf.
+     for (int i = 0; i < m_bufCount; i++)
+         m_accumDamage[i] = m_accumDamage[i] + damagedDeviceRegion;
+ 
+@@ -232,8 +231,9 @@ bool AnlandEglLayer::doEndFrame(const Region &renderedDeviceRegion, const Region
+     if (m_damageFlags != 0)
+         scheduleRepaint(nullptr);
+ 
+-    // Instead of CPU-blocking on glFinish, create a fence for the just-submitted
+-    // GPU work and hand it to the consumer (via the transport). The consumer passes
++    // Instead of CPU-blocking on glFinish, create a fence for the pending GPU work
++    // (which submits that work, so a glFlush() before it would only add a second
++    // submission) and hand it to the consumer (via the transport). The consumer passes
+     // it to ANativeWindow_queueBuffer, so SurfaceFlinger waits on it GPU-side before
+     // scanout -- letting us submit the buffer before its render completes.
+     EGLNativeFence fence{m_backend->openglContext()->displayObject()};
+diff --git a/src/opengl/glvertexbuffer.cpp b/src/opengl/glvertexbuffer.cpp
+index 46df09b..4083e4e 100644
+--- a/src/opengl/glvertexbuffer.cpp
++++ b/src/opengl/glvertexbuffer.cpp
+@@ -209,6 +209,7 @@ public:
+     intptr_t baseAddress;
+     uint8_t *map;
+     std::deque<BufferFence> fences;
++    size_t unfencedSize = 0;
+     FrameSizesArray<4> frameSizes;
+     std::array<VertexAttrib, VertexAttributeCount> attrib;
+     size_t attribStride = 0;
+@@ -321,6 +322,7 @@ GLvoid *GLVertexBufferPrivate::getIdleRange(size_t size)
+             fences.push_back(BufferFence{
+                 .sync = sync,
+                 .nextEnd = intptr_t(bufferSize)});
++            unfencedSize = 0;
+         } else {
+             return nullptr;
+         }
+@@ -544,6 +546,7 @@ void GLVertexBuffer::endOfFrame()
+     // Emit a fence if we have uploaded data
+     if (d->frameSize > 0) {
+         d->frameSizes.push(d->frameSize);
++        d->unfencedSize += d->frameSize;
+         d->frameSize = 0;
+ 
+         // Force the buffer to be reallocated at the beginning of the next frame
+@@ -556,11 +559,18 @@ void GLVertexBuffer::endOfFrame()
+             d->bufferSize = 0;
+             d->nextOffset = 0;
+             d->map = nullptr;
+-        } else {
++            d->unfencedSize = 0;
++        } else if (d->unfencedSize >= d->bufferSize / 8) {
++            // A fence is a GPU submission of its own, and it splits a frame
++            // that is painted in several steps, such as the scene and then the
++            // cursor, into as many render passes. The fence emitted when the
++            // buffer wraps around already covers whatever has none here, so
++            // these only need to be frequent enough not to wait for long.
+             if (auto sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)) {
+                 d->fences.push_back(BufferFence{
+                     .sync = sync,
+                     .nextEnd = intptr_t(d->nextOffset + d->bufferSize)});
++                d->unfencedSize = 0;
+             }
+         }
+     }
+diff --git a/src/scene/itemrenderer_opengl.cpp b/src/scene/itemrenderer_opengl.cpp
+index 034f3ae..0d15c11 100644
+--- a/src/scene/itemrenderer_opengl.cpp
++++ b/src/scene/itemrenderer_opengl.cpp
+@@ -51,7 +51,9 @@ void ItemRendererOpenGL::endFrame()
+     GLVertexBuffer::streamingBuffer()->endOfFrame();
+     GLFramebuffer::popFramebuffer();
+ 
+-    if (m_eglDisplay) {
++    // A fence is a GPU submission of its own, so ask for one only when a client
++    // waits for it.
++    if (m_eglDisplay && !m_releasePoints.empty()) {
+         EGLNativeFence fence(m_eglDisplay);
+         if (fence.isValid()) {
+             for (const auto &releasePoint : m_releasePoints) {

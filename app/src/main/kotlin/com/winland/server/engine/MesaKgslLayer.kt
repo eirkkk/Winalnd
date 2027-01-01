@@ -35,16 +35,16 @@ class MesaKgslLayer(private val context: Context) {
     companion object {
         private const val TAG = "MesaKgslLayer"
 
-        /** Winland-built `mesa-27.0.0-devel-portal-20261229` release asset
+        /** Winland-built `mesa-27.0.0-devel-portal-20261231` release asset
          *  (this repository's Mesa KGSL layer workflow; provisioning
          *  fails closed on a missing or mismatched asset). */
-        const val LAYER_VERSION = "27.0.0-20261229"
+        const val LAYER_VERSION = "27.0.0-20261231"
         const val LAYER_URL =
-            "https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261229/" +
-                "mesa-for-android-container_27.0.0-20261229_debian_trixie_arm64.tar.gz"
-        const val LAYER_COMPRESSED_BYTES = 14_864_326L
+            "https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261231/" +
+                "mesa-for-android-container_27.0.0-20261231_debian_trixie_arm64.tar.gz"
+        const val LAYER_COMPRESSED_BYTES = 14_878_607L
         const val LAYER_SHA256 =
-            "53016481ead08264bee81f07c79929036d7f0119c846a203b0f6035487f3be11"
+            "ccb146e5b4c7defab9ae44e9610651e161484faf2e32ae3b4995ec76f0d35472"
 
         private const val LAYER_DIR = "mesa-kgsl-layer"
         private const val TURNIP_DIR = "portal-turnip"

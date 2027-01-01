@@ -1,16 +1,17 @@
 diff --git a/src/scene/workspacescene.cpp b/src/scene/workspacescene.cpp
-index 2e9d5b4..597f03f 100644
+index 2e9d5b4..30fa26d 100644
 --- a/src/scene/workspacescene.cpp
 +++ b/src/scene/workspacescene.cpp
-@@ -73,6 +73,7 @@
+@@ -73,6 +73,8 @@
  #include "scene/surfaceitem.h"
  #include "scene/windowitem.h"
  #include "utils/envvar.h"
 +#include "wayland/display.h"
++#include "wayland/surface.h"
  #include "wayland/seat.h"
  #include "wayland_server.h"
  #include "window.h"
-@@ -502,6 +503,53 @@ double WorkspaceScene::desiredHdrHeadroom() const
+@@ -502,6 +504,53 @@ double WorkspaceScene::desiredHdrHeadroom() const
      return maxHeadroom;
  }
  
@@ -64,7 +65,7 @@ index 2e9d5b4..597f03f 100644
  void WorkspaceScene::frame(SceneView *delegate, OutputFrame *frame)
  {
      LogicalOutput *logicalOutput = delegate->logicalOutput();
-@@ -696,7 +744,9 @@ void WorkspaceScene::paint(const RenderTarget &renderTarget, const QPoint &devic
+@@ -696,7 +745,9 @@ void WorkspaceScene::paint(const RenderTarget &renderTarget, const QPoint &devic
  
      m_renderer->beginFrame(renderTarget, viewport);
  
@@ -74,7 +75,7 @@ index 2e9d5b4..597f03f 100644
      m_paintScreenCount = 0;
  
      if (m_overlayItem) {
-@@ -730,6 +780,8 @@ void WorkspaceScene::finalPaintScreen(const RenderTarget &renderTarget, const Re
+@@ -730,6 +781,8 @@ void WorkspaceScene::finalPaintScreen(const RenderTarget &renderTarget, const Re
  // It simply paints bottom-to-top.
  void WorkspaceScene::paintGenericScreen(const RenderTarget &renderTarget, const RenderViewport &viewport, int, LogicalOutput *screen)
  {
@@ -83,7 +84,7 @@ index 2e9d5b4..597f03f 100644
      if (m_paintContext.mask & PAINT_SCREEN_BACKGROUND_FIRST) {
          if (m_paintScreenCount == 1) {
              m_renderer->renderBackground(renderTarget, viewport, Region::infinite());
-@@ -766,6 +818,8 @@ void WorkspaceScene::paintSimpleScreen(const RenderTarget &renderTarget, const R
+@@ -766,6 +819,8 @@ void WorkspaceScene::paintSimpleScreen(const RenderTarget &renderTarget, const R
          }
      }
  

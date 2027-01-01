@@ -1,16 +1,17 @@
 diff --git a/src/scene/workspacescene.cpp b/src/scene/workspacescene.cpp
-index 571948e..641e30a 100644
+index 571948e..0a65d33 100644
 --- a/src/scene/workspacescene.cpp
 +++ b/src/scene/workspacescene.cpp
-@@ -73,6 +73,7 @@
+@@ -73,6 +73,8 @@
  #include "scene/surfaceitem.h"
  #include "scene/windowitem.h"
  #include "utils/envvar.h"
 +#include "wayland/display.h"
++#include "wayland/surface.h"
  #include "wayland/seat.h"
  #include "wayland_server.h"
  #include "window.h"
-@@ -503,6 +504,53 @@ double WorkspaceScene::desiredHdrHeadroom() const
+@@ -503,6 +505,53 @@ double WorkspaceScene::desiredHdrHeadroom() const
      return maxHeadroom;
  }
  
@@ -64,7 +65,7 @@ index 571948e..641e30a 100644
  void WorkspaceScene::frame(SceneView *delegate, OutputFrame *frame)
  {
      LogicalOutput *logicalOutput = delegate->logicalOutput();
-@@ -689,7 +737,9 @@ void WorkspaceScene::paint(const RenderTarget &renderTarget, const QPoint &devic
+@@ -689,7 +738,9 @@ void WorkspaceScene::paint(const RenderTarget &renderTarget, const QPoint &devic
  
      m_renderer->beginFrame(renderTarget, viewport);
  
@@ -74,7 +75,7 @@ index 571948e..641e30a 100644
  
      Q_EMIT frameRendered();
      m_renderer->endFrame();
-@@ -709,6 +759,8 @@ void WorkspaceScene::finalPaintScreen(const RenderTarget &renderTarget, const Re
+@@ -709,6 +760,8 @@ void WorkspaceScene::finalPaintScreen(const RenderTarget &renderTarget, const Re
  // It simply paints bottom-to-top.
  void WorkspaceScene::paintGenericScreen(const RenderTarget &renderTarget, const RenderViewport &viewport, int, LogicalOutput *screen)
  {
@@ -83,7 +84,7 @@ index 571948e..641e30a 100644
      m_renderer->renderBackground(renderTarget, viewport, Region::infinite());
  
      for (const Phase2Data &paintData : std::as_const(m_paintContext.phase2Data)) {
-@@ -746,6 +798,8 @@ void WorkspaceScene::paintSimpleScreen(const RenderTarget &renderTarget, const R
+@@ -746,6 +799,8 @@ void WorkspaceScene::paintSimpleScreen(const RenderTarget &renderTarget, const R
          }
      }
  

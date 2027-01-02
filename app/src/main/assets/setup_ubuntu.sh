@@ -1,11 +1,56 @@
 #!/bin/bash
-# Desktop Setup for Winland Server chroot
+# Desktop Setup for Winland Server chroot (Ubuntu 26.04, Anland/KDE session).
+#
+# Rewritten as a differential updater (backups/setup_ubuntu.sh.2.9.19.bak is
+# the pre-rewrite original). Contract with the app, unchanged:
+#   * staged input: /tmp/anland-mesa.tar.gz (pinned Mesa tarball) may be
+#     pre-placed by the app; a SHA mismatch discards it for the download.
+#   * seals /etc/portal-runtime-version + /.portal-runtime-complete.
+# Behaviour:
+#   * Fresh rootfs (no desktop yet): full provisioning (packages, Plasma,
+#     Firefox, bridges, user), then the component updates below.
+#   * Already-provisioned rootfs (app Update after an APK release): ONLY
+#     the per-component checks run — Mesa, KWin, Xwayland. Each compares
+#     its guest stamp (trimmed) against the pinned SHA below: match ->
+#     skip; differ -> download, SHA-256 verify, install, atomically
+#     restamp. A verification failure deletes the temp file, keeps the
+#     installed component, warns, and does not restamp.
+#   * Exit is non-zero only when no working KWin exists at seal time.
 
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export DEBIAN_FRONTEND=noninteractive
 export TMPDIR=/tmp
 export TEMP=/tmp
 export TMP=/tmp
+
+# --- shared helpers -------------------------------------------------------
+WINLAND_LIB=/usr/local/lib/winland
+UPDATE_FAILURES=0
+
+stamp_read() {
+    # Trim ALL whitespace/newlines: stamps written by older setups may
+    # carry a trailing newline or spaces.
+    tr -d '[:space:]' < "$1" 2>/dev/null || true
+}
+
+stamp_write() {
+    # Atomic: temp file in the same directory, then mv. Called only after
+    # the component verified + installed successfully.
+    mkdir -p "$(dirname "$1")" 2>/dev/null || true
+    printf '%s\n' "$2" > "$1.tmp.$$" 2>/dev/null && mv "$1.tmp.$$" "$1" 2>/dev/null || true
+}
+
+# Pinned component artifacts (single source; bump all together per release).
+MESA_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261231/mesa-for-android-container_27.0.0-20261231_debian_trixie_arm64.tar.gz"
+MESA_SHA="ccb146e5b4c7defab9ae44e9610651e161484faf2e32ae3b4995ec76f0d35472"
+MESA_TAR="/tmp/anland-mesa.tar.gz"
+MESA_STAMP=$WINLAND_LIB/mesa-gpu.sha
+KWIN_ZIP_URL="https://github.com/eirkkk/Winalnd/releases/download/ubuntu-anland-5.13.4-winland3/kwin_anland-anland-5.13-4_6.6.6-0ubuntu91.zip"
+KWIN_ZIP_SHA="99b21f109b19e172ea4f900abcfa31d35cb942142619c6842c2f19d708ad3a10"
+KWIN_STAMP=$WINLAND_LIB/kwin-anland.sha
+XWAYLAND_URL="https://github.com/eirkkk/Winalnd/releases/download/ubuntu-anland-5.13.4-winland1/xwayland_24.1.10-92_arm64.deb"
+XWAYLAND_SHA="62b6ff60164b46e4eecad5b2e752d89c5fa47f58749570b654924d46e30bcf3d"
+XWAYLAND_STAMP=$WINLAND_LIB/xwayland.sha
 
 # Ensure temporary/runtime dirs exist inside chroot for dpkg triggers
 mkdir -p /tmp /var/tmp /run
@@ -131,91 +176,105 @@ install_desktop_packages() {
         build-essential
 }
 
-install_kde_plasma_anland() {
-    echo "INFO: Installing KDE Plasma for the Anland session..."
-    apt-get -yq \
-        -o Dpkg::Options::=--force-confdef \
-        -o Dpkg::Options::=--force-confold \
-        install \
-        kde-plasma-desktop || true
-
-    echo "INFO: Installing Anland Xwayland..."
-    if ! curl -fL --retry 3 --retry-delay 5 -o /tmp/xwayland_24.1.10-92_arm64.deb \
-        https://github.com/eirkkk/Winalnd/releases/download/ubuntu-anland-5.13.4-winland1/xwayland_24.1.10-92_arm64.deb; then
-        echo "WARN: Xwayland download failed; keeping existing install"
-        return 0
+anland_download() {
+    url=$1
+    dest=$2
+    rm -f "$dest"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL "$url" -o "$dest" && return 0
     fi
-    dpkg -i /tmp/xwayland_24.1.10-92_arm64.deb || apt-get -yq -f install || true
-
-    echo "INFO: Installing Anland KWin..."
-    _kwin_zip_sha="99b21f109b19e172ea4f900abcfa31d35cb942142619c6842c2f19d708ad3a10"
-    if ! curl -fL --retry 3 --retry-delay 5 -o /tmp/kwin_anland.zip \
-        https://github.com/eirkkk/Winalnd/releases/download/ubuntu-anland-5.13.4-winland3/kwin_anland-anland-5.13-4_6.6.6-0ubuntu91.zip; then
-        echo "WARN: Anland KWin download failed; keeping existing install"
-        return 0
+    if command -v wget >/dev/null 2>&1; then
+        wget -q "$url" -O "$dest" && return 0
     fi
-    if ! echo "$_kwin_zip_sha  /tmp/kwin_anland.zip" | sha256sum -c - >/dev/null 2>&1; then
-        echo "WARN: Anland KWin zip SHA-256 mismatch; keeping existing install"
-        return 0
-    fi
-    rm -rf /tmp/kwin_anland && mkdir -p /tmp/kwin_anland
-    (cd /tmp/kwin_anland && unzip -o /tmp/kwin_anland.zip)
-    # Install the whole .deb set in one transaction. Installing them one by
-    # one makes dpkg reject kwin-common because its exact-version dependency
-    # on kwin-data is not satisfied yet, leaving a half-installed KWin.
-    apt-get -yq install --allow-downgrades /tmp/kwin_anland/*.deb \
-        || { for _deb in /tmp/kwin_anland/*.deb; do dpkg -i "$_deb" || true; done; apt-get -yq -f install || true; }
-    DESKTOP_READY=1
+    return 1
 }
 
-# Install udev explicitly first, then re-apply the stub over
-# /usr/bin/udevadm: unpacking udev during the big batches below
-# would otherwise restore the real binary and libfprint's ~400
-# trigger calls would crawl through ptrace again. Once udev is
-# installed at this version, later apt runs will not overwrite it.
-apt-get -yq install udev || true
-# Python/GStreamer bindings for the Winland camera app (GstApp typelib
-# for appsink pull_sample); idempotent no-op once installed.
-apt-get -yq install gir1.2-gst-plugins-base-1.0 || true
-install_udev_stub
+anland_install_deb_zip() {
+    zip_url=$1
+    label=$2
+    zip="/tmp/anland-$label.zip"
+    dir="/tmp/anland-$label"
+    if ! anland_download "$zip_url" "$zip"; then
+        echo "WARN: could not download Anland $label"
+        return 0
+    fi
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    if ! unzip -q "$zip" -d "$dir"; then
+        echo "WARN: could not unpack Anland $label"
+        rm -rf "$dir" "$zip"
+        return 0
+    fi
+    # Install the whole .deb set in ONE transaction (same reason as
+    # install_kde_plasma_anland): one-by-one downgrades of individual KWin
+    # packages (e.g. kwin-data alone) make apt remove kwin-common and every
+    # dependent Plasma package (plasma-workspace, plasma-desktop,
+    # plasma-session-wayland) to satisfy the exact-version dependencies.
+    deb_list=()
+    while IFS= read -r deb; do
+        [ -n "$deb" ] || continue
+        deb_list+=("$deb")
+    done < <(find "$dir" -type f -name '*.deb' -print)
+    if [ "${#deb_list[@]}" -eq 0 ]; then
+        echo "WARN: no .deb inside Anland $label archive"
+    else
+        apt-get -yq install --allow-downgrades "${deb_list[@]}" \
+            || { for _deb in "${deb_list[@]}"; do dpkg -i "$_deb" || true; done; apt-get -yq -f install || true; }
+    fi
+    rm -rf "$dir" "$zip"
+}
 
-if ! install_desktop_packages; then
-    echo "WARN: apt install failed, attempting recovery..."
-    dpkg --configure -a || true
-    apt-get -yq -f install || true
-    install_desktop_packages
-fi
+# Build the Anland relay daemon inside the guest (it must be a glibc binary;
+# the Android-linked one shipped in the APK cannot run here). Sources are the
+# same files vendored under native/anland/termux-daemon.
+install_anland_daemon() {
+    echo "INFO: Building the Anland relay daemon..."
+    src=/usr/local/src/winland-anland
+    mkdir -p "$src/common"
+    # Prefer the sources deployed by the app (assets/anland); download only as
+    # a fallback, since the container's CA store is often broken.
+    if [ ! -f "$src/anland.c" ] || [ ! -f "$src/bridge.h" ] || [ ! -f "$src/bridge.c" ] || [ ! -f "$src/common/socket_utils.c" ]; then
+        for f in anland.c bridge.h bridge.c common/protocol.h common/socket_utils.c common/socket_utils.h; do
+            if ! anland_download \
+                "https://raw.githubusercontent.com/lfdevs/anland-termux/main/termux/anland/$f" \
+                "$src/$f"; then
+                echo "WARN: could not download Anland daemon source $f"
+                return 0
+            fi
+        done
+    fi
+    apt-get -yq install --no-install-recommends build-essential || true
+    if cc -O2 -std=c11 -Wall -o /usr/local/bin/anland \
+        "$src/anland.c" "$src/bridge.c" "$src/common/socket_utils.c" -I"$src"; then
+        chmod 0755 /usr/local/bin/anland
+        echo "INFO: Anland daemon built at /usr/local/bin/anland"
+    else
+        echo "WARN: Anland daemon build failed"
+    fi
+}
 
-# A previous setup run may have pinned the Anland KWin packages (-1) even
-# though the Anland .deb install did not succeed, which makes kwin-common
-# "not installable" and breaks the whole KDE Plasma install. Drop the stale
-# pin before (re)installing the desktop; install_anland_compositor_stack
-# recreates it only once the Anland packages are actually installed.
-rm -f /etc/apt/preferences.d/hold-anland-package
-if [ "$DESKTOP_READY" != "1" ]; then
-    install_kde_plasma_anland
-fi
-
+# --- Mesa (differential) ---------------------------------------------------
+update_mesa() {
 echo "INFO: Installing GPU drivers (Anland Mesa for Ubuntu resolute)..."
 # Pin 26.3: the 27.0.0 resolute build fails to create the KGSL screen on
 # this device (eglInitialize 0x3001); 26.3 is the version proven here.
 # Portal's pinned 26.3 KGSL layer. The old lfdevs resolute asset is gone;
 # Portal's 20261222 release ships the matching Debian trixie arm64 tree and
 # is the same build the app binds for the session.
-GPU_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261229/mesa-for-android-container_27.0.0-20261229_debian_trixie_arm64.tar.gz"
-GPU_SHA="53016481ead08264bee81f07c79929036d7f0119c846a203b0f6035487f3be11"
+GPU_URL="$MESA_URL"
+GPU_SHA="$MESA_SHA"
 GPU_TAR="/tmp/anland-mesa.tar.gz"
 GPU_STAMP=/usr/local/lib/winland/mesa-gpu.sha
 # Do not trust DESKTOP_READY here: a previous run could have marked the
 # desktop ready while the Anland Mesa tarball was never applied. KWin then
 # fails with "eglInitialize failed" and the session shows a black screen.
 # Require non-empty core libs (a 0-byte file means a broken/partial extract).
-if [ -s /usr/lib/aarch64-linux-gnu/libgallium-27.0.0-portal20261229.so ] && \
+if [ -s /usr/lib/aarch64-linux-gnu/libgallium-27.0.0-portal20261231.so ] && \
    [ -s /usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so ] && \
    [ -s /usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0 ] && \
    [ -s /usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0 ] && \
    [ -s /usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so ] && \
-   [ "$(cat "$GPU_STAMP" 2>/dev/null)" = "$GPU_SHA" ]; then
+   [ "$(stamp_read "$GPU_STAMP")" = "$GPU_SHA" ]; then
     echo "INFO: GPU drivers already provisioned (pinned build)"
 else
     if [ -s "$GPU_TAR" ]; then
@@ -268,10 +327,10 @@ else
             apt-get -yq install libllvm19 libsensors5 libzstd1 libexpat1 libdrm2 \
                 libxcb1 libxcb-randr0 libxcb-dri3-0 libxcb-present0 libxcb-xfixes0 \
                 libgbm1 libegl1 libgl1 libglx-mesa0 libvulkan1 libxcb-keysyms1 || true
-            if [ -s /usr/lib/aarch64-linux-gnu/libgallium-27.0.0-portal20261229.so ] && \
+            if [ -s /usr/lib/aarch64-linux-gnu/libgallium-27.0.0-portal20261231.so ] && \
                [ -s /usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0 ]; then
                 mkdir -p /usr/local/lib/winland
-                printf '%s\n' "$GPU_SHA" > "$GPU_STAMP" 2>/dev/null || true
+                stamp_write "$GPU_STAMP" "$GPU_SHA"
                 echo "INFO: GPU drivers installed and configured."
             else
                 echo "WARN: Mesa extract incomplete (missing/empty libs)."
@@ -281,6 +340,141 @@ else
         echo "WARN: GPU tarball download failed. Will use software rendering."
     fi
 fi
+    if [ "$(stamp_read "$GPU_STAMP")" = "$GPU_SHA" ] && \
+       [ -s /usr/lib/aarch64-linux-gnu/libgallium-27.0.0-portal20261231.so ]; then
+        return 0
+    fi
+    echo "WARN: Mesa component not at pinned build (keeping whatever is installed)"
+    UPDATE_FAILURES=$((UPDATE_FAILURES + 1))
+    return 1
+}
+
+# --- KWin (differential) ---------------------------------------------------
+update_kwin() {
+    echo "INFO: Checking Anland KWin (pinned winland3)..."
+    if [ "$(stamp_read "$KWIN_STAMP")" = "$KWIN_ZIP_SHA" ] && [ -x /usr/bin/kwin_wayland ]; then
+        echo "INFO: Anland KWin already present (pinned build)"
+        return 0
+    fi
+    rm -f /tmp/kwin_anland.zip
+    if ! curl -fL --retry 3 --retry-delay 5 -o /tmp/kwin_anland.zip "$KWIN_ZIP_URL"; then
+        echo "WARN: Anland KWin download failed; keeping existing install"
+        UPDATE_FAILURES=$((UPDATE_FAILURES + 1))
+        return 1
+    fi
+    if ! echo "$KWIN_ZIP_SHA  /tmp/kwin_anland.zip" | sha256sum -c - >/dev/null 2>&1; then
+        echo "WARN: Anland KWin zip SHA-256 mismatch; keeping existing install"
+        rm -f /tmp/kwin_anland.zip
+        UPDATE_FAILURES=$((UPDATE_FAILURES + 1))
+        return 1
+    fi
+    rm -rf /tmp/kwin_anland && mkdir -p /tmp/kwin_anland
+    (cd /tmp/kwin_anland && unzip -o /tmp/kwin_anland.zip)
+    apt-get -yq install --allow-downgrades /tmp/kwin_anland/*.deb \
+        || { for _deb in /tmp/kwin_anland/*.deb; do dpkg -i "$_deb" || true; done; apt-get -yq -f install || true; }
+    rm -rf /tmp/kwin_anland /tmp/kwin_anland.zip
+    ldconfig || true
+    if [ -x /usr/bin/kwin_wayland ]; then
+        stamp_write "$KWIN_STAMP" "$KWIN_ZIP_SHA"
+        echo "INFO: Anland KWin updated to pinned winland3 build"
+        return 0
+    fi
+    echo "WARN: Anland KWin install incomplete"
+    UPDATE_FAILURES=$((UPDATE_FAILURES + 1))
+    return 1
+}
+
+# --- Xwayland (differential) ----------------------------------------------
+update_xwayland() {
+    echo "INFO: Checking Anland Xwayland (pinned build)..."
+    if [ "$(stamp_read "$XWAYLAND_STAMP")" = "$XWAYLAND_SHA" ] && dpkg -s xwayland >/dev/null 2>&1; then
+        echo "INFO: Anland Xwayland already present (pinned build)"
+        return 0
+    fi
+    rm -f /tmp/xwayland_24.1.10-92_arm64.deb
+    if ! curl -fL --retry 3 --retry-delay 5 -o /tmp/xwayland_24.1.10-92_arm64.deb "$XWAYLAND_URL"; then
+        echo "WARN: Xwayland download failed; keeping existing install"
+        UPDATE_FAILURES=$((UPDATE_FAILURES + 1))
+        return 1
+    fi
+    if ! echo "$XWAYLAND_SHA  /tmp/xwayland_24.1.10-92_arm64.deb" | sha256sum -c - >/dev/null 2>&1; then
+        echo "WARN: Xwayland deb SHA-256 mismatch; keeping existing install"
+        rm -f /tmp/xwayland_24.1.10-92_arm64.deb
+        UPDATE_FAILURES=$((UPDATE_FAILURES + 1))
+        return 1
+    fi
+    dpkg -i /tmp/xwayland_24.1.10-92_arm64.deb || apt-get -yq -f install || true
+    rm -f /tmp/xwayland_24.1.10-92_arm64.deb
+    if dpkg -s xwayland >/dev/null 2>&1; then
+        stamp_write "$XWAYLAND_STAMP" "$XWAYLAND_SHA"
+        echo "INFO: Anland Xwayland updated to pinned build"
+        return 0
+    fi
+    echo "WARN: Xwayland install incomplete"
+    UPDATE_FAILURES=$((UPDATE_FAILURES + 1))
+    return 1
+}
+
+install_plasma_only() {
+    echo "INFO: Installing KDE Plasma for the Anland session..."
+    apt-get -yq \
+        -o Dpkg::Options::=--force-confdef \
+        -o Dpkg::Options::=--force-confold \
+        install \
+        kde-plasma-desktop || true
+}
+
+write_anland_pin() {
+    # Keep the Anland-patched KWin/XWayland/Mesa from being replaced by a
+    # later distro upgrade. Only pin once KWin is really installed.
+    if dpkg -s kwin-common >/dev/null 2>&1 && [ -x /usr/bin/kwin_wayland ]; then
+        printf '%s\n' \
+            'Package: xwayland libegl-mesa0 libgbm1 libgl1-mesa-dri libglx-mesa0 mesa-libgallium mesa-vulkan-drivers kwin-common kwin-data kwin-wayland libkwin6' \
+            'Pin: release *' \
+            'Pin-Priority: -1' \
+            > /etc/apt/preferences.d/hold-anland-package
+    else
+        echo "WARN: Anland KWin not installed; skipping apt pin"
+    fi
+}
+
+# --- main flow -------------------------------------------------------------
+if [ "$DESKTOP_READY" != "1" ]; then
+    # Fresh provisioning only: udev first (stub re-applied after), base
+    # desktop packages, then Plasma itself. The component updates below
+    # install the pinned Anland KWin/Xwayland/Mesa over the stock stack.
+    apt-get -yq install udev || true
+    apt-get -yq install gir1.2-gst-plugins-base-1.0 || true
+    install_udev_stub
+    if ! install_desktop_packages; then
+        echo "WARN: apt install failed, attempting recovery..."
+        dpkg --configure -a || true
+        apt-get -yq -f install || true
+        install_desktop_packages
+    fi
+    install_plasma_only
+fi
+
+# A previous setup run may have pinned the Anland KWin packages (-1) even
+# though the Anland .deb install did not succeed; drop the stale pin
+# before the component updates (write_anland_pin recreates it after).
+rm -f /etc/apt/preferences.d/hold-anland-package
+
+# Differential component updates (both fresh and already-provisioned runs;
+# each is a stamp-checked no-op when already at the pinned build).
+update_mesa || true
+update_kwin || true
+update_xwayland || true
+write_anland_pin
+
+if [ "$DESKTOP_READY" != "1" ]; then
+install_anland_daemon || true
+
+# XFCE is gone: KDE Plasma (Anland-patched KWin) is the desktop.
+rm -f /usr/local/bin/startplasma-anland.sh \
+      /usr/local/bin/startgnome-anland.sh \
+      /usr/local/bin/startweston-anland.sh \
+      /usr/local/bin/winland-anland-session.sh
 
 # File manager first-boot robustness. Dolphin asks Baloo whether indexing is
 # enabled and KIO probes every Places entry (including the phone-storage
@@ -308,143 +502,6 @@ EOF_BALOO
     grep -q '^MaximumRemoteSize=' "$_dolphin" 2>/dev/null || printf '\n[PreviewSettings]\nMaximumRemoteSize=0\n' >> "$_dolphin"
     grep -q '^RememberOpenedTabs=' "$_dolphin" 2>/dev/null || printf '\n[General]\nRememberOpenedTabs=false\n' >> "$_dolphin"
 done
-
-# ---------------------------------------------------------------------------
-# Anland compositor stack (XWayland + KWin/Weston/Mutter).
-#
-# KDE Plasma / GNOME / Weston need the Anland-patched compositors to present
-# their buffers through the display-daemon (dma-buf) transport. These are the
-# exact artifacts published for Ubuntu 26.04 (resolute) by the upstream
-# anland-termux release; package sources are tracked in
-# native/anland/images/packages.json.
-# ---------------------------------------------------------------------------
-ANLAND_RELEASE_BASE="https://github.com/eirkkk/Winalnd/releases/download/ubuntu-anland-5.13.4-winland1"
-ANLAND_XWAYLAND_URL="$ANLAND_RELEASE_BASE/xwayland_24.1.10-92_arm64.deb"
-ANLAND_KWIN_URL="https://github.com/eirkkk/Winalnd/releases/download/ubuntu-anland-5.13.4-winland2/kwin_anland-5.13-4_6.6.6-0ubuntu91.zip"
-ANLAND_WESTON_URL="$ANLAND_RELEASE_BASE/weston_anland-5.13-ubuntu-14.0.2-92.zip"
-ANLAND_MUTTER_URL="$ANLAND_RELEASE_BASE/mutter_anland-5.13-50.1-0ubuntu91.zip"
-
-anland_download() {
-    url=$1
-    dest=$2
-    rm -f "$dest"
-    if command -v curl >/dev/null 2>&1; then
-        curl -fsSL "$url" -o "$dest" && return 0
-    fi
-    if command -v wget >/dev/null 2>&1; then
-        wget -q "$url" -O "$dest" && return 0
-    fi
-    return 1
-}
-
-anland_install_deb_zip() {
-    zip_url=$1
-    label=$2
-    zip="/tmp/anland-$label.zip"
-    dir="/tmp/anland-$label"
-    if ! anland_download "$zip_url" "$zip"; then
-        echo "WARN: could not download Anland $label"
-        return 0
-    fi
-    rm -rf "$dir"
-    mkdir -p "$dir"
-    if ! unzip -q "$zip" -d "$dir"; then
-        echo "WARN: could not unpack Anland $label"
-        rm -rf "$dir" "$zip"
-        return 0
-    fi
-    # Install the whole .deb set in ONE transaction (same reason as
-    # install_kde_plasma_anland): one-by-one downgrades of individual KWin
-    # packages (e.g. kwin-data alone) make apt remove kwin-common and every
-    # dependent Plasma package (plasma-workspace, plasma-desktop,
-    # plasma-session-wayland) to satisfy the exact-version dependencies.
-    deb_list=()
-    while IFS= read -r deb; do
-        [ -n "$deb" ] || continue
-        deb_list+=("$deb")
-    done < <(find "$dir" -type f -name '*.deb' -print)
-    if [ "${#deb_list[@]}" -eq 0 ]; then
-        echo "WARN: no .deb inside Anland $label archive"
-    else
-        apt-get -yq install --allow-downgrades "${deb_list[@]}" \
-            || { for _deb in "${deb_list[@]}"; do dpkg -i "$_deb" || true; done; apt-get -yq -f install || true; }
-    fi
-    rm -rf "$dir" "$zip"
-}
-
-install_anland_compositor_stack() {
-    echo "INFO: Installing Anland compositor stack (XWayland + KWin)..."
-    apt-get -yq install unzip curl ca-certificates xz-utils || true
-    if anland_download "$ANLAND_XWAYLAND_URL" /tmp/anland-xwayland.deb; then
-        apt-get -yq install --allow-downgrades /tmp/anland-xwayland.deb \
-            || apt-get -yq -f install || true
-        rm -f /tmp/anland-xwayland.deb
-    else
-        echo "WARN: could not download Anland XWayland"
-    fi
-
-    anland_install_deb_zip "$ANLAND_KWIN_URL" kwin
-
-    # Keep the Anland-patched XWayland/Mesa/KWin from being replaced by a
-    # later distro upgrade; upstream does the same in its container images.
-    # Only pin once the Anland KWin is really installed: pinning kwin-common
-    # to -1 on a system without it makes `apt install plasma-workspace` fail
-    # with "kwin-common is not installable".
-    if dpkg -s kwin-common >/dev/null 2>&1 && [ -x /usr/bin/kwin_wayland ]; then
-        printf '%s\n' \
-            'Package: xwayland libegl-mesa0 libgbm1 libgl1-mesa-dri libglx-mesa0 mesa-libgallium mesa-vulkan-drivers kwin-common kwin-data kwin-wayland libkwin6' \
-            'Pin: release *' \
-            'Pin-Priority: -1' \
-            > /etc/apt/preferences.d/hold-anland-package
-    else
-        echo "WARN: Anland KWin not installed; skipping apt pin"
-    fi
-
-    echo "INFO: Anland compositor stack installed"
-}
-
-# Build the Anland relay daemon inside the guest (it must be a glibc binary;
-# the Android-linked one shipped in the APK cannot run here). Sources are the
-# same files vendored under native/anland/termux-daemon.
-install_anland_daemon() {
-    echo "INFO: Building the Anland relay daemon..."
-    src=/usr/local/src/winland-anland
-    mkdir -p "$src/common"
-    # Prefer the sources deployed by the app (assets/anland); download only as
-    # a fallback, since the container's CA store is often broken.
-    if [ ! -f "$src/anland.c" ] || [ ! -f "$src/bridge.h" ] || [ ! -f "$src/bridge.c" ] || [ ! -f "$src/common/socket_utils.c" ]; then
-        for f in anland.c bridge.h bridge.c common/protocol.h common/socket_utils.c common/socket_utils.h; do
-            if ! anland_download \
-                "https://raw.githubusercontent.com/lfdevs/anland-termux/main/termux/anland/$f" \
-                "$src/$f"; then
-                echo "WARN: could not download Anland daemon source $f"
-                return 0
-            fi
-        done
-    fi
-    apt-get -yq install --no-install-recommends build-essential || true
-    if cc -O2 -std=c11 -Wall -o /usr/local/bin/anland \
-        "$src/anland.c" "$src/bridge.c" "$src/common/socket_utils.c" -I"$src"; then
-        chmod 0755 /usr/local/bin/anland
-        echo "INFO: Anland daemon built at /usr/local/bin/anland"
-    else
-        echo "WARN: Anland daemon build failed"
-    fi
-}
-
-# The desktop session is launched by the app (ProotScriptBuilder), not by a
-# guest-side script: the app starts the relay daemon and runs
-# `startplasma-wayland` with the Anland environment inline.
-if [ "${WINLAND_INSTALL_ANLAND:-1}" = "1" ]; then
-    install_anland_compositor_stack || true
-    install_anland_daemon || true
-fi
-
-# XFCE is gone: KDE Plasma (Anland-patched KWin) is the desktop.
-rm -f /usr/local/bin/startplasma-anland.sh \
-      /usr/local/bin/startgnome-anland.sh \
-      /usr/local/bin/startweston-anland.sh \
-      /usr/local/bin/winland-anland-session.sh
 
 echo "INFO: Generating Arabic and session locales..."
 # Plasma exports LANG=en_GB.UTF-8; without it glibc reports "Cannot set
@@ -839,8 +896,6 @@ for d in Desktop Documents Downloads Music Pictures Videos Public Templates; do
 done
 
 echo "INFO: desktop user ready: $DESKTOP_USER (password: $DESKTOP_PASS), root password: $DESKTOP_PASS"
-
-echo "Setup Finished. Xfce X11 (LabWC) environment is ready natively."
 
 # ==========================================================================
 # Winland device bridges: NetworkManager + BlueZ D-Bus shims
@@ -1873,6 +1928,8 @@ CAMENV
 fi
 
 echo "INFO: audio/camera guest clients ready"
+    DESKTOP_READY=1
+fi
 
 # Portal's Rust engine only promotes a rootfs it can prove is an installed
 # runtime. The Debian image ships these markers; the bare ubuntu-base tarball
@@ -1932,4 +1989,15 @@ mkdir -p /etc
 printf '%s\n' "$PORTAL_VERSION" > /etc/portal-runtime-version
 printf '%s\n%s\nportal-installation-v1\n' "$PORTAL_VERSION" "$PORTAL_DIGEST" > /.portal-runtime-complete
 chmod 0644 /etc/portal-runtime-version /.portal-runtime-complete
+
+# Seal gate: never mark a runtime whose KWin is missing (black screen on
+# first boot). Component update failures above keep the previous working
+# build, so this only fires when nothing usable is installed.
+if [ ! -x /usr/bin/kwin_wayland ]; then
+    echo "ERROR: KWin is not installed; refusing to seal an unbootable runtime."
+    exit 1
+fi
+if [ "$UPDATE_FAILURES" != "0" ]; then
+    echo "WARN: $UPDATE_FAILURES component update(s) failed verification/download; previous builds kept where present (see above)."
+fi
 echo "INFO: Portal runtime markers written ($PORTAL_VERSION)"

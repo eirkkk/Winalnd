@@ -1,11 +1,56 @@
 #!/bin/bash
 # Winland environment: installs KDE Plasma on Kali for the Anland session
 # (same Portal/engine session stack as Ubuntu; no XFCE/LabWC fallback).
+#
+# Rewritten as a differential updater (backups/setup_kali.sh.2.9.19.bak is
+# the pre-rewrite original). Contract with the app, unchanged:
+#   * staged input: /tmp/anland-mesa.tar.gz may be pre-placed by the app;
+#     a SHA mismatch discards it for the pinned download.
+#   * seals /etc/portal-runtime-version + /.portal-runtime-complete.
+# Behaviour:
+#   * Fresh rootfs (no desktop yet): full provisioning (packages, Plasma,
+#     Firefox, VA/Flatpak GL, user), then the component updates below.
+#   * Already-provisioned rootfs (app Update after an APK release): ONLY
+#     the per-component checks run — Mesa, KWin, Xwayland. Each compares
+#     its guest stamp (trimmed) against the pinned value below: match ->
+#     skip; differ -> download/upgrade, verify where pinned, install,
+#     atomically restamp. A verification failure deletes the temp file,
+#     keeps the installed component, warns, and does not restamp.
+#   * KWin is then verified (repair pass on a missing KWin, as before);
+#     exit is non-zero only when no working KWin exists at seal time.
+
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export DEBIAN_FRONTEND=noninteractive
 export TMPDIR=/tmp
 export TEMP=/tmp
 export TMP=/tmp
+
+# --- shared helpers -------------------------------------------------------
+WINLAND_LIB=/usr/local/lib/winland
+UPDATE_FAILURES=0
+
+stamp_read() {
+    # Trim ALL whitespace/newlines: stamps written by older setups may
+    # carry a trailing newline or spaces.
+    tr -d '[:space:]' < "$1" 2>/dev/null || true
+}
+
+stamp_write() {
+    # Atomic: temp file in the same directory, then mv. Called only after
+    # the component verified + installed successfully.
+    mkdir -p "$(dirname "$1")" 2>/dev/null || true
+    printf '%s\n' "$2" > "$1.tmp.$$" 2>/dev/null && mv "$1.tmp.$$" "$1" 2>/dev/null || true
+}
+
+# Pinned component artifacts (single source; bump all together per release).
+MESA_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261231/mesa-for-android-container_27.0.0-20261231_debian_trixie_arm64.tar.gz"
+MESA_SHA="ccb146e5b4c7defab9ae44e9610651e161484faf2e32ae3b4995ec76f0d35472"
+MESA_TAR="/tmp/anland-mesa.tar.gz"
+MESA_STAMP=$WINLAND_LIB/mesa-gpu.sha
+KWIN_ZIP_URL="https://github.com/eirkkk/Winalnd/releases/download/kali-anland-6.7.4-winland1/kali_kwin_anland-6.7.4-96kali3.zip"
+KWIN_ZIP_SHA="f66ccf0e427218d7f2b06a00cb18c9056486121d57bd1c0a7d29697dfa50ee1e"
+KWIN_STAMP=$WINLAND_LIB/kwin-anland.sha
+XWAYLAND_STAMP=$WINLAND_LIB/xwayland.sha
 
 mkdir -p /tmp /var/tmp /run
 chmod 1777 /tmp /var/tmp || true
@@ -70,36 +115,17 @@ mkdir -p /etc/apt/sources.list.d /etc/apt/preferences.d
 
 apt-get -yq update || true
 
-# Install udev explicitly first, then re-apply the stub over
-# /usr/bin/udevadm: unpacking udev during the big batches below
-# would otherwise restore the real binary and libfprint's ~400
-# trigger calls would crawl through ptrace again. Once udev is
-# installed at this version, later apt runs will not overwrite it.
-apt-get -yq install udev || true
-# Python/GStreamer bindings for the Winland camera app (GstApp typelib
-# for appsink pull_sample); idempotent no-op once installed.
-apt-get -yq install gir1.2-gst-plugins-base-1.0 || true
-install_udev_stub
-
-install_with_retry \
-    sudo wget libwayland-client0 xwayland dbus-x11 \
-    pulseaudio pulseaudio-utils wlr-randr \
-    fonts-noto-core locales \
-    xsel wl-clipboard flatpak unzip curl ca-certificates
-
-# ---------------------------------------------------------------------------
-# GPU: Mesa 26.3 (Portal KGSL build) — one source for Ubuntu and Kali.
-# Distro Mesa has no KGSL winsys, so it never finds /dev/kgsl-3d0 and every
-# client falls back to llvmpipe. The tarball is pinned by SHA-256; a mismatch
-# aborts the overlay instead of breaking a working guest.
-# ---------------------------------------------------------------------------
-MESA_URL="https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261229/mesa-for-android-container_27.0.0-20261229_debian_trixie_arm64.tar.gz"
-MESA_SHA="53016481ead08264bee81f07c79929036d7f0119c846a203b0f6035487f3be11"
-MESA_TAR="/tmp/anland-mesa.tar.gz"
-MESA_STAMP=/usr/local/lib/winland/mesa-gpu.sha
+# Re-running Setup is also how new packages reach an existing rootfs, so
+# it must not reinstall the whole desktop every time.
+# DESKTOP_READY=1 => only the differential component updates below run.
+DESKTOP_READY=0
+if [ -x /usr/bin/startplasma-wayland ] && [ -x /usr/bin/kwin_wayland ]; then
+    DESKTOP_READY=1
+    echo "INFO: KDE Plasma already provisioned; incremental setup only"
+fi
 
 install_mesa_deps() {
-    # libgallium-27.0.0-portal20261229.so links libLLVM.so.19.1 and libsensors.so.5.
+    # libgallium-27.0.0-portal20261231.so links libLLVM.so.19.1 and libsensors.so.5.
     # Kali rolling dropped the libllvm19 and libxml2 package names (only
     # LLVM 22 / libxml2t64 remain), and one unavailable name poisons the
     # whole apt transaction — so install the Kali-native deps first, then
@@ -129,15 +155,15 @@ install_mesa_deps() {
     apt-get -yq -f install || true
 }
 
-install_mesa_263() {
+update_mesa() {
     echo "INFO: Installing Mesa 27.0 KGSL (Portal pinned build)"
     # Require non-empty core libs (a 0-byte file means a broken/partial extract).
     if [ -s /usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so ] && \
-       [ -s /usr/lib/aarch64-linux-gnu/libgallium-27.0.0-portal20261229.so ] && \
+       [ -s /usr/lib/aarch64-linux-gnu/libgallium-27.0.0-portal20261231.so ] && \
        [ -s /usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0 ] && \
        [ -s /usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0 ] && \
        [ -s /usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so ] && \
-       [ "$(cat "$MESA_STAMP" 2>/dev/null)" = "$MESA_SHA" ]; then
+       [ "$(stamp_read "$MESA_STAMP")" = "$MESA_SHA" ]; then
         echo "INFO: Mesa 27.0 already present (pinned build)"
         return 0
     fi
@@ -181,8 +207,15 @@ install_mesa_263() {
     rm -f "$MESA_TAR"
     ldconfig || true
     mkdir -p /usr/local/lib/winland
-    printf '%s\n' "$MESA_SHA" > "$MESA_STAMP" 2>/dev/null || true
-    echo "INFO: Mesa 26.3 KGSL installed"
+    stamp_write "$MESA_STAMP" "$MESA_SHA"
+    echo "INFO: Mesa 27.0 KGSL installed"
+    if [ "$(stamp_read "$MESA_STAMP")" = "$MESA_SHA" ] && \
+       [ -s /usr/lib/aarch64-linux-gnu/libgallium-27.0.0-portal20261231.so ]; then
+        return 0
+    fi
+    echo "WARN: Mesa component not at pinned build (keeping whatever is installed)"
+    UPDATE_FAILURES=$((UPDATE_FAILURES + 1))
+    return 1
 }
 
 install_va_layer() {
@@ -208,12 +241,12 @@ install_flatpak_gl() {
     # Flatpak GL extensions for org.freedesktop.Platform (24.08/25.08/26.08).
     command -v flatpak >/dev/null 2>&1 || return 0
     [ -e /dev/kgsl-3d0 ] || return 0
-    BASE="https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261229"
+    BASE="https://github.com/eirkkk/Winalnd/releases/download/mesa-27.0.0-devel-portal-20261231"
     for branch in 24.08 25.08 26.08; do
         case "$branch" in
-            24.08) sha=8d3a984794f6d2f95a8268edef364eeb00c623498590a2612b77e6c1b212164d ;;
-            25.08) sha=a6ef9459f1ad9df303cb278cc87ada7415752012877863591d5fa200e2df18e4 ;;
-            26.08) sha=cd97909d00705df5ef213b80d24a67a5471cc16a10d523c21257f9ee940c62ad ;;
+            24.08) sha=c1399ae6e76763229ad74802f6eaad172c715c97cb4857ac69f08e75d0416b87 ;;
+            25.08) sha=06be1389ecacdc12ba612ce5b4e90eacf0205d8f97290aafca072d9fc1f9c9c2 ;;
+            26.08) sha=56f37dbdbcfb1b2f7f0b0b361e1ccdbe4fd9809a2a04ffebe6761f4e7860dd68 ;;
         esac
         bundle=/tmp/gl-portal-$branch.flatpak
         if command -v curl >/dev/null 2>&1; then
@@ -228,11 +261,157 @@ install_flatpak_gl() {
     flatpak override --system --env=FLATPAK_GL_DRIVERS=portal:default:host || true
 }
 
-install_mesa_deps
-install_mesa_263
-install_va_layer
-install_flatpak_gl
+install_kali_plasma() {
+    echo "INFO: Installing KDE Plasma (Kali native) for the Anland session..."
+    # Remove any leftover trixie pinning from earlier setups.
+    rm -f /etc/apt/preferences.d/debian-trixie-qt-kde \
+          /etc/apt/sources.list.d/debian-trixie.list \
+          /etc/apt/preferences.d/hold-anland-package
+    mkdir -p /etc/apt/preferences.d
+    apt-get -yq update || true
+    install_with_retry unzip curl ca-certificates kde-plasma-desktop plasma-workspace || true
+}
 
+write_kwin_variant_stock() {
+    # The Kali-native libkwin is used directly ("stock" variant): the
+    # Portal per-launch overlay lib is a 6.3.6 build and must not shadow it.
+    mkdir -p /var/lib/localdesktop
+    printf '%s\n' "stock" > /var/lib/localdesktop/kwin-variant
+}
+
+write_anland_pin() {
+    printf '%s\n' \
+        'Package: kwin-common kwin-data kwin-wayland libkwin6' \
+        'Pin: release *' \
+        'Pin-Priority: -1' \
+        > /etc/apt/preferences.d/hold-anland-package
+}
+
+verify_and_hold_kwin() {
+    if dpkg -s kwin-common >/dev/null 2>&1 && [ -x /usr/bin/kwin_wayland ]; then
+        # Hold the Anland KWin packages so later apt transactions cannot
+        # silently replace them with Kali's stock build.
+        write_anland_pin
+        return 0
+    fi
+    # The desktop batch can be interrupted mid-transaction (hundreds of
+    # unpacked packages, no kwin) while this script carries on under
+    # || true and would seal an unbootable runtime. Repair once, then
+    # verify before sealing: a missing KWin fails provisioning loudly
+    # instead of producing a black screen on first boot.
+    echo "WARN: KWin missing after first pass; repairing the desktop transaction..."
+    dpkg --configure -a || true
+    apt-get -yq -f install || true
+    install_with_retry kde-plasma-desktop plasma-workspace || true
+    if ls /tmp/kali-kwin/*.deb >/dev/null 2>&1; then
+        apt-get -yq install --allow-downgrades /tmp/kali-kwin/*.deb || true
+    fi
+    ldconfig || true
+    if dpkg -s kwin-common >/dev/null 2>&1 && dpkg -s plasma-workspace >/dev/null 2>&1 \
+        && [ -x /usr/bin/kwin_wayland ] && [ -e /usr/lib/aarch64-linux-gnu/libkwin.so.6 ]; then
+        write_anland_pin
+        echo "INFO: KWin recovered by repair pass."
+    else
+        echo "ERROR: KDE Plasma/KWin still missing after repair; refusing to seal an unbootable runtime."
+        exit 1
+    fi
+}
+
+# --- KWin (differential) ---------------------------------------------------
+update_kwin() {
+    echo "INFO: Checking Anland KWin (pinned winland1, 96kali3)..."
+    write_kwin_variant_stock
+    if [ "$(stamp_read "$KWIN_STAMP")" = "$KWIN_ZIP_SHA" ] && [ -x /usr/bin/kwin_wayland ]; then
+        echo "INFO: Anland KWin already present (pinned build)"
+        return 0
+    fi
+    rm -f /tmp/kali_kwin_anland.zip
+    if ! curl -fL --retry 3 --retry-delay 5 -o /tmp/kali_kwin_anland.zip "$KWIN_ZIP_URL"; then
+        echo "WARN: Anland KWin download failed; keeping existing install"
+        UPDATE_FAILURES=$((UPDATE_FAILURES + 1))
+        return 1
+    fi
+    if ! echo "$KWIN_ZIP_SHA  /tmp/kali_kwin_anland.zip" | sha256sum -c - >/dev/null 2>&1; then
+        echo "WARN: Anland KWin zip SHA-256 mismatch; keeping existing install"
+        rm -f /tmp/kali_kwin_anland.zip
+        UPDATE_FAILURES=$((UPDATE_FAILURES + 1))
+        return 1
+    fi
+    rm -rf /tmp/kali-kwin && mkdir -p /tmp/kali-kwin
+    (cd /tmp/kali-kwin && unzip -o /tmp/kali_kwin_anland.zip)
+    echo "INFO: Installing Anland KWin (Kali build)..."
+    apt-get -yq install --allow-downgrades /tmp/kali-kwin/*.deb \
+        || { for _deb in /tmp/kali-kwin/*.deb; do dpkg -i "$_deb" || true; done; apt-get -yq -f install || true; }
+    ldconfig || true
+    if [ -x /usr/bin/kwin_wayland ]; then
+        stamp_write "$KWIN_STAMP" "$KWIN_ZIP_SHA"
+        echo "INFO: Anland KWin updated to pinned winland1 build"
+        return 0
+    fi
+    echo "WARN: Anland KWin install incomplete"
+    UPDATE_FAILURES=$((UPDATE_FAILURES + 1))
+    return 1
+}
+
+# --- Xwayland (differential, distro package) -------------------------------
+update_xwayland() {
+    echo "INFO: Checking Xwayland..."
+    local candidate installed
+    candidate=$(apt-cache policy xwayland 2>/dev/null | awk '/Candidate:/{print $2; exit}')
+    installed=$(dpkg-query -W -f='${Version}' xwayland 2>/dev/null || true)
+    if [ -n "$candidate" ] && [ "$candidate" != "(none)" ] \
+       && [ "$(stamp_read "$XWAYLAND_STAMP")" = "$candidate" ] && [ "$installed" = "$candidate" ]; then
+        echo "INFO: Xwayland already present ($candidate)"
+        return 0
+    fi
+    if ! apt-get -yq install --only-upgrade xwayland; then
+        echo "WARN: Xwayland upgrade failed; keeping installed version"
+        UPDATE_FAILURES=$((UPDATE_FAILURES + 1))
+        return 1
+    fi
+    installed=$(dpkg-query -W -f='${Version}' xwayland 2>/dev/null || true)
+    if [ -n "$installed" ]; then
+        stamp_write "$XWAYLAND_STAMP" "$installed"
+        echo "INFO: Xwayland at $installed"
+        return 0
+    fi
+    echo "WARN: Xwayland not installed"
+    UPDATE_FAILURES=$((UPDATE_FAILURES + 1))
+    return 1
+}
+
+# --- main flow -------------------------------------------------------------
+if [ "$DESKTOP_READY" != "1" ]; then
+    # Fresh provisioning basics Mesa/KWin depend on.
+# Install udev explicitly first, then re-apply the stub over
+# /usr/bin/udevadm: unpacking udev during the big batches below
+# would otherwise restore the real binary and libfprint's ~400
+# trigger calls would crawl through ptrace again. Once udev is
+# installed at this version, later apt runs will not overwrite it.
+apt-get -yq install udev || true
+# Python/GStreamer bindings for the Winland camera app (GstApp typelib
+# for appsink pull_sample); idempotent no-op once installed.
+apt-get -yq install gir1.2-gst-plugins-base-1.0 || true
+install_udev_stub
+install_with_retry \
+    sudo wget libwayland-client0 xwayland dbus-x11 \
+    pulseaudio pulseaudio-utils wlr-randr \
+    fonts-noto-core locales \
+    xsel wl-clipboard flatpak unzip curl ca-certificates
+    install_mesa_deps
+    install_kali_plasma
+fi
+
+# Differential component updates (both fresh and already-provisioned runs;
+# each is a stamp-checked no-op when already at the pinned build).
+update_mesa || true
+update_kwin || true
+update_xwayland || true
+verify_and_hold_kwin
+
+if [ "$DESKTOP_READY" != "1" ]; then
+    install_va_layer
+    install_flatpak_gl
 echo "INFO: Generating Arabic locale..."
 locale-gen ar_SA.UTF-8 || true
 grep -q '^LANG=ar_SA.UTF-8' /etc/default/locale 2>/dev/null || echo 'LANG=ar_SA.UTF-8' >> /etc/default/locale 2>/dev/null || true
@@ -256,93 +435,6 @@ if [ -n "$extra_pkg" ]; then
     echo "INFO: Installing $extra_pkg ..."
     install_with_retry "$extra_pkg" || true
 fi
-
-# ---------------------------------------------------------------------------
-# Anland desktop (Kali-native): KDE Plasma from Kali rolling + the
-# Kali-built Anland KWin .deb set, downloaded from the pinned GitHub
-# release below (same flow as Ubuntu; built from Kali KWin 6.7.4 sources
-# with the lfdevs Ubuntu Anland patches plus the Winland/Portal patch
-# series in scripts/kali-kwin/patches). KDE is the only session on Kali
-# (same Portal launcher as Ubuntu).
-#
-# This replaces the earlier approach of pinning the whole Qt/KDE stack to
-# Debian trixie and installing the Debian Anland build (Qt 6.8.2 private
-# ABI / KDE 6.3): everything now resolves natively against Kali Qt 6.11 /
-# KDE 6.7, so there are no trixie pins and no soname-compat symlinks.
-# ---------------------------------------------------------------------------
-
-install_kali_anland_stack() {
-    echo "INFO: Installing KDE Plasma (Kali native) for the Anland session..."
-    # Remove any leftover trixie pinning from earlier setups.
-    rm -f /etc/apt/preferences.d/debian-trixie-qt-kde \
-          /etc/apt/sources.list.d/debian-trixie.list \
-          /etc/apt/preferences.d/hold-anland-package
-    mkdir -p /etc/apt/preferences.d
-    apt-get -yq update || true
-    install_with_retry unzip curl ca-certificates kde-plasma-desktop plasma-workspace || true
-
-    # Install the Kali-built Anland KWin set from the pinned release zip.
-    # Its version (4:6.7.4-96kali3) outranks Kali's stock kwin, so apt
-    # upgrades the stock packages installed above in place. Fail closed:
-    # a failed download or SHA mismatch keeps the existing install.
-    _kwin_zip_sha="f66ccf0e427218d7f2b06a00cb18c9056486121d57bd1c0a7d29697dfa50ee1e"
-    if curl -fL --retry 3 --retry-delay 5 -o /tmp/kali_kwin_anland.zip \
-        https://github.com/eirkkk/Winalnd/releases/download/kali-anland-6.7.4-winland1/kali_kwin_anland-6.7.4-96kali3.zip \
-       && echo "$_kwin_zip_sha  /tmp/kali_kwin_anland.zip" | sha256sum -c - >/dev/null 2>&1; then
-        rm -rf /tmp/kali-kwin && mkdir -p /tmp/kali-kwin
-        (cd /tmp/kali-kwin && unzip -o /tmp/kali_kwin_anland.zip)
-        echo "INFO: Installing Anland KWin (Kali build)..."
-        apt-get -yq install --allow-downgrades /tmp/kali-kwin/*.deb \
-            || { for _deb in /tmp/kali-kwin/*.deb; do dpkg -i "$_deb" || true; done; apt-get -yq -f install || true; }
-    else
-        echo "WARN: Kali Anland KWin download failed or SHA-256 mismatch; continuing with stock Kali KWin (no Anland backend)"
-    fi
-    ldconfig || true
-
-    # The Kali-native libkwin is used directly ("stock" variant): the
-    # Portal per-launch overlay lib is a 6.3.6 build and must not shadow it.
-    mkdir -p /var/lib/localdesktop
-    printf '%s\n' "stock" > /var/lib/localdesktop/kwin-variant
-
-    if dpkg -s kwin-common >/dev/null 2>&1 && [ -x /usr/bin/kwin_wayland ]; then
-        # Hold the Anland KWin packages so later apt transactions cannot
-        # silently replace them with Kali's stock build.
-        printf '%s\n' \
-            'Package: kwin-common kwin-data kwin-wayland libkwin6' \
-            'Pin: release *' \
-            'Pin-Priority: -1' \
-            > /etc/apt/preferences.d/hold-anland-package
-    else
-        # The desktop batch can be interrupted mid-transaction (hundreds of
-        # unpacked packages, no kwin) while this script carries on under
-        # || true and would seal an unbootable runtime. Repair once, then
-        # verify before sealing: a missing KWin fails provisioning loudly
-        # instead of producing a black screen on first boot.
-        echo "WARN: KWin missing after first pass; repairing the desktop transaction..."
-        dpkg --configure -a || true
-        apt-get -yq -f install || true
-        install_with_retry kde-plasma-desktop plasma-workspace || true
-        if ls /tmp/kali-kwin/*.deb >/dev/null 2>&1; then
-            apt-get -yq install --allow-downgrades /tmp/kali-kwin/*.deb || true
-        fi
-        ldconfig || true
-        if dpkg -s kwin-common >/dev/null 2>&1 && dpkg -s plasma-workspace >/dev/null 2>&1 \
-            && [ -x /usr/bin/kwin_wayland ] && [ -e /usr/lib/aarch64-linux-gnu/libkwin.so.6 ]; then
-            printf '%s\n' \
-                'Package: kwin-common kwin-data kwin-wayland libkwin6' \
-                'Pin: release *' \
-                'Pin-Priority: -1' \
-                > /etc/apt/preferences.d/hold-anland-package
-            echo "INFO: KWin recovered by repair pass."
-        else
-            echo "ERROR: KDE Plasma/KWin still missing after repair; refusing to seal an unbootable runtime."
-            exit 1
-        fi
-    fi
-}
-
-install_kali_anland_stack
-
 ensure_desktop_user() {
     echo "INFO: Ensuring desktop account 'winland' with working sudo..."
     if ! getent passwd winland >/dev/null 2>&1; then
@@ -393,7 +485,6 @@ if [ "$(id -u winland 2>/dev/null)" = "1000" ] && ! grep -q '^desktop:' /etc/pas
     chown 1000:1000 /home/desktop 2>/dev/null || true
     chmod 0755 /home/desktop || true
 fi
-
 # Winland: Dragon Player cannot play on the guest Wayland compositor —
 # its QtQuick GL context fails on Wayland-EGL (the wl_shm fallback pools
 # are then rejected, leaving a black hung window). Route it through
@@ -430,7 +521,6 @@ exec env QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-xcb} QT_FFMPEG_DECODING_HW_DEVICE_TY
 EOF
     chmod 0755 /usr/local/bin/dragon
 fi
-
 # --- Chromium wrapper (optional browser, same as Ubuntu) -------------------
 # Chromium is not bundled (Firefox above is the shipped browser), but the
 # wrapper + wayland-ime drop-in stay baked so a later user
@@ -490,6 +580,8 @@ cat > /etc/chromium.d/90-winland-wayland-ime <<'EOF_CHROMIUM_IME'
 export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --enable-wayland-ime --wayland-text-input-version=3 --disable-dev-shm-usage"
 EOF_CHROMIUM_IME
 chmod 0644 /etc/chromium.d/90-winland-wayland-ime
+    DESKTOP_READY=1
+fi
 
 # Portal's Rust engine only promotes a rootfs it can prove is an installed
 # runtime. The bare Kali tarball does not carry these markers, so write
@@ -502,4 +594,7 @@ printf '%s\n%s\nportal-installation-v1\n' "$PORTAL_VERSION" "$PORTAL_DIGEST" > /
 chmod 0644 /etc/portal-runtime-version /.portal-runtime-complete
 echo "INFO: Portal runtime markers written ($PORTAL_VERSION)"
 
+if [ "$UPDATE_FAILURES" != "0" ]; then
+    echo "WARN: $UPDATE_FAILURES component update(s) failed verification/download; previous builds kept where present (see above)."
+fi
 echo "Kali setup finished."

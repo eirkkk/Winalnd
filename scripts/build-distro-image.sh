@@ -235,7 +235,7 @@ chk()  { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 chk "kwin_wayland executable"        "[ -x /usr/bin/kwin_wayland ]"
 chk "startplasma-wayland executable" "[ -x /usr/bin/startplasma-wayland ]"
 chk "KGSL dri driver non-empty"      "[ -s /usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so ]"
-chk "gallium core non-empty"         "[ -s /usr/lib/aarch64-linux-gnu/libgallium-27.0.0-portal20261229.so ]"
+chk "gallium core non-empty"         "find /usr/lib/aarch64-linux-gnu -maxdepth 1 -name 'libgallium-27.0.0-portal*.so' -size +0c -print -quit | grep -q ."
 chk "mesa stamp present"             "[ -s /usr/local/lib/winland/mesa-gpu.sha ]"
 chk "portal complete marker"         "[ -s /.portal-runtime-complete ]"
 chk "portal version marker"          "[ -s /etc/portal-runtime-version ]"

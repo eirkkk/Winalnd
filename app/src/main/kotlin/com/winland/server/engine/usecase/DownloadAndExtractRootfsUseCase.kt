@@ -27,7 +27,8 @@ class DownloadAndExtractRootfsUseCase(
     suspend operator fun invoke(
         context: Context,
         distro: LinuxDistro,
-        onProgress: (DownloadManager.DownloadProgress) -> Unit
+        onProgress: (DownloadManager.DownloadProgress) -> Unit,
+        onExtractStart: () -> Unit = {}
     ): Result {
         val extension = when {
             distro.url.endsWith(".tar.gz") -> ".tar.gz"
@@ -64,6 +65,11 @@ class DownloadAndExtractRootfsUseCase(
         if (!downloaded) {
             return Result(success = false, failurePhase = FailurePhase.DOWNLOAD)
         }
+
+        // Bytes are complete from here on: notify observers (background
+        // download service) so their progress UI switches to extraction
+        // before the SHA re-check + tar unpack begins.
+        onExtractStart()
 
         if (expectedSha != null) {
             val actualSha = sha256File(targetFile)

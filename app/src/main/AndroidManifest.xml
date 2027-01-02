@@ -30,6 +30,10 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- DownloadService runs rootfs downloads (download+verify+extract)
+         as a dataSync foreground service so leaving the dashboard does
+         not kill the transfer. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- The audio bridge records the phone microphone inside the session. A
          RECORD_AUDIO app-op in "foreground" mode is silenced unless the
          foreground service declares the microphone type, so the service runs
@@ -142,6 +146,15 @@
                 <action android:name="android.intent.action.REBOOT" />
             </intent-filter>
         </receiver>
+
+        <!-- Owns rootfs download+extract behind its own ongoing
+             notification (with a Stop action); independent of the
+             dashboard Activity lifecycle. -->
+        <service
+            android:name=".DownloadService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <service
             android:name=".WinlandService"

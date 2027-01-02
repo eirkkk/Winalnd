@@ -29,6 +29,7 @@ import com.winland.server.utils.getUnifiedFilesDir
 import com.winland.server.utils.getUnifiedRootfsDir
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 class WinlandService : LifecycleService() {
@@ -300,7 +301,24 @@ class WinlandService : LifecycleService() {
             // WinlandDesktopActivity and the native session host directly.
             if (intent?.getBooleanExtra("switch_session", false) == true) {
                 Log.i(TAG, "switch_session requested for $activeDistroId")
-                WinlandDesktopActivity.switchGuestSession()
+                // The one-time Mesa provisioning above only runs when this
+                // process first starts, and then for whichever distro was
+                // active at that moment (Ubuntu takes the native-pin
+                // branch and never downloads the Debian layer). A pin
+                // update or a first switch to Kali would otherwise keep
+                // binding the stale layer until a cold restart whose
+                // active distro happens to match. Provision for the
+                // target distro first (the active-distro file already
+                // names it), then perform the switch on the main thread.
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val mesaReady = MesaKgslLayer(this@WinlandService).ensure()
+                    if (!mesaReady) {
+                        Log.w(TAG, "Mesa KGSL layer install failed - session stays on llvmpipe")
+                    }
+                    withContext(Dispatchers.Main) {
+                        WinlandDesktopActivity.switchGuestSession()
+                    }
+                }
             }
             if (intent?.hasExtra("input_mode") == true) {
                 WinlandDesktopActivity.applyInputMode(intent.getIntExtra("input_mode", 1))
